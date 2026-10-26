@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 
 /**
  * Automatic fleet composition (編成) driven by poi's data, not by image recognition.
@@ -761,7 +761,7 @@ async function applyDeck(deckId, shipIds, options = {}) {
       // wrong ship: the client was sorting by 新着, so slot 2 came out as 阿武隈改二 instead of
       // 球磨改.  The order is read from the button's picture and corrected if needed.  Filtering
       // does not change it, so this only has to be done once per picker.
-      const sorted = await formationSort.forceSortMode({ manual: manualRun })
+      const sorted = await formationSort.forceSortOrder({ manual: manualRun })
       if (!sorted.ok) {
         log.warn(`编成失败（第 ${i + 1} 号位）：${sorted.reason}`)
         return { ok: false, placed, reason: sorted.reason }
