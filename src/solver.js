@@ -88,8 +88,23 @@ function solve(spec, pool, options = {}) {
   const byCheap = pool.slice().sort((a, b) => (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0))
   // When the expedition needs drums, spare slots matter more than a level or
   // two: a ship with no free slot simply cannot carry one.
-  const needDrumSlots = Number(spec.gsDrums) > 0 || Number(spec.drums) > 0
-  const freeSlotOf = ship => Math.max(0, (Number(ship.slotCount) || 0) - (Number(ship.slotUsed) || 0))
+  //
+  // Two different strengths, and the difference decides the sort order:
+  //   - `drums` / `drumCarriers` are the *success* requirement.  Miss them and the
+  //     expedition fails outright, so a free slot wins over anything else.
+  //   - `gsDrums` is only the great-success bonus.  Missing it costs a percentage
+  //     point, so a daihatsu-capable ship can still be the better pick.
+  //
+  // Measured: sorting daihatsu capability ahead of free slots picked three ships
+  // with 3/3 slots used for expedition 21, which needs three drum carriers.  Only
+  // two of the five could take a drum, so the plan came out one carrier short and
+  // the expedition would have failed its own requirement.
+  const needSuccessDrumSlots = Number(spec.drums) > 0 || Number(spec.drumCarriers) > 0
+  const needDrumSlots = needSuccessDrumSlots || Number(spec.gsDrums) > 0
+  // How many slots a ship brings to the plan.  The existing loadout is not counted against it:
+  // applying a composition replaces whatever the ship is holding, so a ship at 3/3 can still take
+  // three drums.  Counting only empty slots is what made expedition 21 come up a carrier short.
+  const freeSlotOf = ship => Number(ship.slotCount) || 0
   // ships able to mount 上陸用舟艇 can multiply the expedition payout, so they
   // win spare slots even if they are a little more expensive to send
   const canCarryDaihatsu = ship => {
@@ -98,21 +113,22 @@ function solve(spec, pool, options = {}) {
   }
   // whether the caller wants the fleet built around landing craft at all
   const daihatsuWanted = Number(options.daihatsuBudget) > 0
-  const byFiller = daihatsuWanted
-    ? pool.slice().sort((a, b) => {
-        const dai = Number(canCarryDaihatsu(b)) - Number(canCarryDaihatsu(a))
-        if (dai !== 0) return dai
-        if (needDrumSlots) {
-          const slots = freeSlotOf(b) - freeSlotOf(a)
-          if (slots !== 0) return slots
-        }
-        return (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0)
-      })
-    : needDrumSlots
-      ? pool
-          .slice()
-          .sort((a, b) => freeSlotOf(b) - freeSlotOf(a) || (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0))
-      : byCheap
+  const byFiller = pool.slice().sort((a, b) => {
+    // a free slot is mandatory when the success requirement needs drums
+    if (needSuccessDrumSlots) {
+      const slots = freeSlotOf(b) - freeSlotOf(a)
+      if (slots !== 0) return slots
+    }
+    if (daihatsuWanted) {
+      const dai = Number(canCarryDaihatsu(b)) - Number(canCarryDaihatsu(a))
+      if (dai !== 0) return dai
+    }
+    if (needDrumSlots) {
+      const slots = freeSlotOf(b) - freeSlotOf(a)
+      if (slots !== 0) return slots
+    }
+    return (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0)
+  })
   const used = new Set()
   let picks = []
 
@@ -124,14 +140,30 @@ function solve(spec, pool, options = {}) {
    * hulls for the remaining slots.  Capable ships are taken cheapest-first, and
    * `budget` stops the fleet from being dragged high-level for bonus that is
    * already capped.
+   *
+   * The composition stage reads this order directly, so a ship whose slots are
+   * already full has to be pushed back *here* — `byFiller` only governs the
+   * top-up afterwards.  Measured: with expeditions that require drum carriers,
+   * putting daihatsu capability first produced a fleet of three ships with 3/3
+   * slots used, so only two of the five could take a drum and the requirement
+   * that needs three went unmet.
    */
   const levelAsc = (a, b) => (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0)
   const capable = pool.filter(canCarryDaihatsu).sort(levelAsc)
   const budget = Math.min(4, Number(options.daihatsuBudget) || 0)
-  const daihatsuPicks = capable.slice(0, budget)
-  const byCompo = daihatsuPicks.concat(
-    pool.filter(ship => !daihatsuPicks.includes(ship)).sort(levelAsc),
-  )
+  let daihatsuPicks = capable.slice(0, budget)
+  if (needSuccessDrumSlots) {
+    // a drum that cannot be mounted fails the expedition; a missing daihatsu only costs payout
+    daihatsuPicks = daihatsuPicks.sort((a, b) => freeSlotOf(b) - freeSlotOf(a) || levelAsc(a, b))
+  }
+  const rest = pool
+    .filter(ship => !daihatsuPicks.includes(ship))
+    .sort(
+      needSuccessDrumSlots
+        ? (a, b) => freeSlotOf(b) - freeSlotOf(a) || levelAsc(a, b)
+        : levelAsc,
+    )
+  const byCompo = daihatsuPicks.concat(rest)
 
   /* --- 1. composition ------------------------------------------------- */
   const options_ = spec.compoOptions || []

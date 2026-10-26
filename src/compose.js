@@ -449,20 +449,35 @@ function compose(input) {
   }
 }
 
-/** How many drums this ship could carry (slots that can mount type 30). */
+/**
+ * How many drums this ship could carry.
+ *
+ * Counted against the ship's whole equipment rack, not just its empty slots: the plan is free to
+ * take off whatever the ship is currently holding.  A ship that happens to be carrying three items
+ * can still carry three drums once those are removed, and refusing it on the grounds that it is
+ * "full" is what left expedition 21 one drum carrier short — three of the five picked ships were at
+ * 3/3 and were treated as unable to take a drum at all.
+ *
+ * @param {object} ship
+ * @returns {number} slots that could hold a drum
+ */
 function drumCapacity(ship) {
   if (!equipment.canMount(ship.equipType, equipment.EQUIP_TYPE.DRUM)) return 0
-  return freeSlots(ship)
+  return slotTotal(ship)
 }
 
 function slotTotal(ship) {
   return Number(ship.slotCount) || (Array.isArray(ship.api_slot) ? ship.api_slot.length : 4)
 }
 
+/**
+ * Slots the plan may use.
+ *
+ * Same as `slotTotal`: the existing loadout is not a constraint, because applying the composition
+ * replaces it.
+ */
 function freeSlots(ship) {
-  const total = slotTotal(ship)
-  const used = Number(ship.slotUsed) || 0
-  return Math.max(0, total - used)
+  return slotTotal(ship)
 }
 
 module.exports = {
