@@ -1,0 +1,1415 @@
+'use strict'
+
+/**
+ * Expedition automation without recorded macros.
+ *
+ * Everything is driven by two sources of truth:
+ *   - poi's store tells us *what* should happen (which deck is idle, which
+ *     expedition is assigned to it)
+ *   - calibrated UI anchors tell us *where* the buttons are, and each click is
+ *     guarded by a template check so a drifted screen stops the flow instead of
+ *     clicking into the void
+ *
+ * The final word always comes from the game: `api_req_mission/start` carries the
+ * deck and expedition that really started, and if it is not what we asked for the
+ * flow reports it and stops rather than pretending it worked.
+ */
+
+const bridge = require('./bridge')
+const poi = require('./poi')
+const domain = require('./domain')
+const uiAnchors = require('./ui-anchors')
+const expeditionAreas = require('./data/expedition-areas')
+const { log } = require('./log')
+const { sleep } = require('./util')
+const pacing = require('./pacing')
+
+/** Ceiling for every wait in the flow. */
+const WAIT_MS = 5000
+
+/**
+ * Where the game *is*, according to the game itself.
+ *
+ * Each screen change makes the game request a characteristic member resource, and
+ * those requests are far more trustworthy than pixels: the five-button bottom bar
+ * is drawn on the port, the supply screen and the map screen alike, so a template
+ * vote happily "confirms" the port while the player is looking at 補給.
+ *
+ *   api_port/port                    → the port itself
+ *   api_get_member/chart_additional_info
+ *                                    → the sortie submenu just opened
+ *   api_get_member/mission           → the expedition list
+ *   api_get_member/mapinfo           → the sortie map screen
+ *
+ * Only the most recent event counts, with a generous freshness window.
+ */
+const screenState = { at: 0, path: '', screen: 'unknown' }
+
+const SCREEN_BY_API = [
+  ['api_port/port', 'port'],
+  ['api_get_member/chart_additional_info', 'sortieMenu'],
+  ['api_get_member/mission', 'list'],
+  ['api_get_member/mapinfo', 'sortieMap'],
+  // Opening 入渠 refetches the dock list; that request is the only announcement of
+  // the dock screen, which otherwise has no unique element to match against.
+  ['api_get_member/ndock', 'dock'],
+  // Opening 編成 refetches the preset decks — likewise the only signal that the
+  // formation screen is showing.
+  ['api_get_member/preset_deck', 'formation'],
+  // Opening 任務 refetches the quest list.  This one matters more than it looks: the quest
+  // screen leaves the last API event as "port" while 出撃 is not drawn on it, and that
+  // combination used to be read as "an expedition report is covering the port" — so the
+  // navigator tapped the middle of the screen three times and lost its place.
+  ['api_get_member/questlist', 'quest'],
+]
+
+poi.onResponse(detail => {
+  const path = String((detail && detail.path) || '')
+  for (const [suffix, screen] of SCREEN_BY_API) {
+    if (path.endsWith(suffix)) {
+      screenState.at = Date.now()
+      screenState.path = path
+      screenState.screen = screen
+      break
+    }
+  }
+})
+
+/** The screen the API last announced, if it is still fresh.
+ *
+ * The window is generous on purpose: the expedition list requests
+ * `api_get_member/mission` once on entry and then nothing while the player scrolls,
+ * so a short window would expire while the flow is still on that screen.  A stale
+ * event is corrected as soon as the next click fires a new one.
+ */
+function apiScreen(withinMs = 180000) {
+  if (screenState.at > 0 && Date.now() - screenState.at < withinMs) {
+    return { screen: screenState.screen, at: screenState.at }
+  }
+  return { screen: 'unknown', at: 0 }
+}
+
+/** Forget the cached screen signal, e.g. right before asking the game for it again. */
+function forgetScreen() {
+  screenState.at = 0
+  screenState.path = ''
+  screenState.screen = 'unknown'
+}
+
+/** Keep only the legacy alias used by the recovery path. */
+function sawPortRecently(withinMs = 90000) {
+  const state = apiScreen(withinMs)
+  return state.screen === 'port'
+}
+
+/**
+ * Wait until the game reports the port.
+ *
+ * This is the reliable "are we home?" test: it does not depend on any template, and
+ * the response arrives only after the port screen has loaded.
+ */
+async function waitForPort(timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (sawPortRecently(timeoutMs)) return { ok: true }
+    await sleep(250)
+  }
+  return { ok: false }
+}
+
+/**
+ * How long a single navigation step may take to show its result.
+ *
+ * Shorter than `WAIT_MS` on purpose: a menu that has not appeared in 2.5s means
+ * the click missed, and waiting longer only delays the retry.  The caller can
+ * still retry, and a repeat is capped by the stall detector.
+ */
+const STEP_WAIT_MS = 2500
+
+/**
+ * Where to tap to accept an expedition report.
+ *
+ * Any point works — the whole port is the hit area while a report is pending — so a
+ * spot that is blank on the port is used, to avoid opening a ship or a sea area if a
+ * tap lands after the report has already closed.
+ */
+const REPORT_TAP = { gx: 900, gy: 430 }
+
+/** Anchors the flow needs before it can run. */
+const REQUIRED = {
+  // 遠征 is a second level entry: 母港 → 「出撃」 → 「遠征」
+  portSortie: 'port.sortie',
+  expeditionEntry: 'expedition.entry',
+  decide: 'expedition.decide',
+  start: 'expedition.start',
+  // optional: only clicked when the confirm dialog actually shows it
+  resupply: 'expedition.resupply',
+}
+
+/**
+ * The six buttons along the bottom of the port screen.
+ *
+ * Kept only as calibration targets.  They must NOT be used to identify the port:
+ * the same bar is drawn on the 補給 / 編成 / 海域選択 screens, so matching it said
+ * "we are home" while the player was looking at the supply screen — and the flow
+ * then pressed 出撃 from the wrong place.  The `api_port/port` fetch decides instead.
+ */
+const PORT_BUTTONS = [
+  'port.sortie',
+  'port.formation',
+  'port.supply',
+  'port.remodel',
+  'port.dock',
+  'port.factory',
+]
+
+/**
+ * Wait until an anchor shows up on screen.
+ *
+ * Every navigation step is followed by "wait for the thing that proves the click
+ * landed".  A fixed sleep either wastes time or, worse, races the UI; polling with
+ * a ceiling does neither.  Five seconds is generous for a screen transition and
+ * still fails fast on a stuck client.
+ *
+ * @returns {Promise<{ok: boolean, score: number}>}
+ */
+async function waitFor(name, timeoutMs = WAIT_MS, intervalMs = 350) {
+  const deadline = Date.now() + timeoutMs
+  let last = { ok: false, score: 0 }
+  while (Date.now() < deadline) {
+    // use the hover-tolerant matcher: the cursor may be sitting on the button
+    last = await uiAnchors.verifyStable(bridge, name).catch(() => ({ ok: false, score: 0 }))
+    if (last.ok) return last
+    await sleep(intervalMs)
+  }
+  return last
+}
+
+/** Wait for a screen change that is not an anchor: just give the UI a moment. */
+async function settle(timeoutMs = WAIT_MS) {
+  await sleep(Math.min(timeoutMs, WAIT_MS))
+}
+
+function fleetAnchor(deckId) {
+  return `expedition.fleet${deckId}`
+}
+
+/**
+ * Anchor for one row of the expedition list.
+ *
+ * The screen asks for the expedition first and the fleet second, so the flow has
+ * to click the right row before choosing a deck.
+ */
+function missionAnchor(missionId) {
+  return `expedition.mission${Number(missionId) || 0}`
+}
+
+/** Everything calibrated and usable for dispatching a given deck? */
+function readiness(deckId, missionId) {
+  const missing = []
+  for (const name of [REQUIRED.portSortie, REQUIRED.expeditionEntry, REQUIRED.decide, REQUIRED.start]) {
+    if (!uiAnchors.ready(name)) missing.push(name)
+  }
+  if (missionId && !uiAnchors.ready(missionAnchor(missionId))) missing.push(missionAnchor(missionId))
+  const fleet = fleetAnchor(deckId)
+  if (!uiAnchors.ready(fleet)) missing.push(fleet)
+  return { ok: missing.length === 0, missing }
+}
+
+/**
+ * Which screen are we looking at?
+ *
+ * The whole navigation is driven by this answer instead of by "what did I click
+ * last".  Each state is identified by the anchors that are actually visible:
+ *
+ *   port       出撃 visible, 遠征 not  → the submenu is closed
+ *   sortieMenu 遠征 visible            → the submenu is open
+ *   list       決定 visible            → the expedition list
+ *   unknown    neither                 → some other screen
+ *
+ * Only two of these need an action, and each action moves the state forward by
+ * exactly one step, so a repeated press can no longer close what the previous
+ * press opened.
+ */
+async function detectScreen() {
+  // One screenshot for the whole decision, and *no cursor movement*: the sortie
+  // submenu closes when the pointer leaves it, so parking the cursor here used to
+  // dismiss the menu that was about to be checked.
+  const frame = await uiAnchors.grabFrame(bridge)
+  const seen = {}
+  const check = async name => {
+    if (!uiAnchors.ready(name)) return { ok: false, score: 0 }
+    // Rows scroll, so they are searched across the whole screen; buttons sit still
+    // at a fixed 1200×720 layout, so a local window is enough and much cheaper.
+    const entryInfo = uiAnchors.catalogEntry(name)
+    const options = { frame, ...(entryInfo && entryInfo.row ? {} : { local: true }) }
+    const result = await uiAnchors.verify(bridge, name, options).catch(() => ({ ok: false, score: 0 }))
+    seen[name] = result.score
+    return result
+  }
+
+  // The list first: it is the deepest screen and the only one whose arrival means
+  // "done".  決定 is tried first because one hit is enough, but its patch is not
+  // the only evidence — the sea-area tabs also exist only on that screen, and any
+  // two of them agreeing is just as conclusive when 決定 has gone stale.
+  // 1. The API announced the screen.  This is authoritative and free: the game
+  //    requests a characteristic resource on every screen change, so whenever the
+  //    last event is fresh enough it wins over anything the templates say.
+  const api = apiScreen()
+  if (api.screen === 'list') return { screen: 'list', via: 'api_get_member/mission' }
+  if (api.screen === 'sortieMap') return { screen: 'sortieMap', via: 'api_get_member/mapinfo' }
+
+  // 2. 決定 and the sea-area tabs only exist on the expedition list, so a couple of
+  //    them matching upgrades an older "port" event to "list" (the list itself does
+  //    request api_get_member/mission, but the event may have scrolled away).
+  const decide = await check(REQUIRED.decide)
+  if (decide.ok) return { screen: 'list', scores: seen, via: REQUIRED.decide }
+
+  const areaHits = []
+  for (const area of expeditionAreas.AREAS) {
+    const name = expeditionAreas.areaAnchor(area.key)
+    if (!uiAnchors.ready(name)) continue
+    const result = await check(name)
+    if (result.ok) {
+      areaHits.push(name)
+      if (areaHits.length >= 2) return { screen: 'list', scores: seen, via: 'sector tabs' }
+    }
+  }
+
+  // 2b. The login screen.  It has to be named explicitly, not left as "unknown": every
+  //     navigation step that sees "unknown" wants to dismiss a report or press 母港,
+  //     and on the login screen both of those are stray clicks.  Naming it lets the
+  //     navigator do the only useful thing there — press 開始.
+  if (uiAnchors.ready('login.start')) {
+    const login = await check('login.start')
+    if (login.ok) return { screen: 'login', scores: seen, via: 'login.start' }
+  }
+
+  // 2c. Any screen the API announced that is not the port.  These have no template of
+  //     their own — 任務 and 編成 look like an empty port by the "no 出撃" test — so the
+  //     API signature is the only way to tell the navigator it is somewhere real and
+  //     should not be tapped blindly.
+  if (api.screen === 'quest' || api.screen === 'dock' || api.screen === 'formation') {
+    return { screen: api.screen, scores: seen, via: api.path || 'api' }
+  }
+
+  // 3. 遠征 exists only in the submenu, and it matched a clean 1.00 there.
+  const entry = await check(REQUIRED.expeditionEntry)
+  if (entry.ok) return { screen: 'sortieMenu', scores: seen }
+
+  // 4. The API's last word, but only when the screen agrees with it.
+  //
+  //    This used to be an unconditional `if (api.screen === 'port') return port`,
+  //    which was wrong: pressing 出撃 opens the sortie submenu and the API keeps
+  //    saying "port" until *some* later request arrives.  The flow then believed it
+  //    was still on the port, waited for a 出撃 button that was no longer drawn, and
+  //    gave up — while the submenu was open the whole time.
+  //
+  //    So an API "port" is confirmed by the 出撃 template; a stale "port" with no
+  //    button on screen is reported as unknown, which makes the caller re-read rather
+  //    than act.
+  if (api.screen === 'port') {
+    const sortie = await check(REQUIRED.portSortie)
+    if (sortie.ok) return { screen: 'port', scores: seen, via: 'api_port/port' }
+    return { screen: 'unknown', scores: seen, lastApi: api.screen, staleApi: true }
+  }
+
+  // 5. Last resort: the bottom bar's 出撃 button is on the port, so its presence
+  //    means the port is showing.  Without this, a forgotten API state (the signal
+  //    is cleared whenever the flow deliberately re-reads the screen) made a healthy
+  //    port look unknown and the flow stalled instead of clicking.
+  const sortie = await check(REQUIRED.portSortie)
+  if (sortie.ok) return { screen: 'port', scores: seen, via: REQUIRED.portSortie }
+
+  return { screen: 'unknown', scores: seen, lastApi: api.screen }
+}
+
+/**
+ * The single step a screen allows.
+ *
+ * Pure so it can be tested without a game: the whole navigation is a table
+ * lookup, and every interesting bug in this area has been "the code took a step
+ * the screen did not allow" (pressing 出撃 while the submenu was already open).
+ *
+ * @param {string} screen one of port / sortieMenu / list / unknown
+ * @returns {{action: 'click'|'home'|'done', anchor?: string, label?: string, waitFor?: string}}
+ */
+function actionFor(screen) {
+  if (screen === 'list') return { action: 'done' }
+  if (screen === 'port') {
+    return { action: 'click', anchor: REQUIRED.portSortie, label: '点出撃' }
+  }
+  if (screen === 'sortieMenu') {
+    return { action: 'click', anchor: REQUIRED.expeditionEntry, label: '点遠征' }
+  }
+  // The login screen has exactly one useful action, and pressing 母港 there does
+  // nothing at all (the button does not exist yet).
+  if (screen === 'login') return { action: 'login' }
+  // The quest screen has its own 母港 button, in its own corner.  The port's coordinate
+  // does nothing here, so a run that wandered onto 任務 could never get back.
+  if (screen === 'quest') return { action: 'questHome' }
+  // Escape cannot be used here: this client ignores it outside dialogs, so an
+  // unrecognised screen is handled by pressing 「母港」 instead.
+  return { action: 'home' }
+}
+
+/**
+ * Walk from wherever we are to the expedition list.
+ *
+ * A loop of "look, then take the single step that the current screen allows",
+ * bounded by `maxSteps`.  Because every iteration re-reads the screen, a step that
+ * did not take effect simply results in the same step being chosen again *after
+ * observing the screen*, and a step that already took effect is never repeated —
+ * which is what fixes both the double click and the flow stalling on the port.
+ *
+ * Repeating the same step is only allowed once: if a click does not change the
+ * screen, the cause is a bad anchor or a missed click, and pressing again just
+ * spams the game.  Two stalls in a row means "stop and report", not "keep going".
+ *
+ * @returns {Promise<{ok: boolean, screen: string, steps: string[], reason?: string}>}
+ */
+async function goToExpeditionList(options = {}) {
+  // the budget has to cover waiting for the port button to appear (~8 × 1.2s) plus
+  // the two real steps
+  const maxSteps = options.maxSteps === undefined ? 16 : options.maxSteps
+  const steps = []
+  let lastScreen = ''
+  let lastAction = ''
+  let stalls = 0
+  let recoveryTried = false
+  let waitsForPortButton = 0
+
+  // Wait for the game to be ready before touching anything.  Acting on the loading
+  // screen is what produced the worst failure mode: the flow pressed 母港 into a
+  // half-loaded client, after which 出撃 stopped responding and every later step
+  // clicked into the void.
+  //
+  // "Ready" is judged from the fleet data, not from an API event: the plugin is
+  // usually loaded *after* the port fetch has already happened, so waiting for that
+  // event would stall a perfectly healthy client.  The event is only awaited when
+  // there is no data to go on at all.
+  const hasData = (poi.getFleets() || []).length > 0
+  if (!hasData && apiScreen(180000).screen === 'unknown') {
+    log.info('等待游戏加载完成…')
+    const ready = await waitForPort(12000)
+    if (!ready.ok) {
+      return {
+        ok: false,
+        screen: 'unknown',
+        steps: ['等待游戏加载'],
+        reason: '游戏还没有加载到母港（12s 内没有收到 api_port/port，也没有舰队数据），已停止',
+      }
+    }
+  }
+
+  for (let i = 0; i < maxSteps; i += 1) {
+    const state = await detectScreen()
+    lastScreen = state.screen
+    const step = actionFor(state.screen)
+    log.debug(`当前画面：${state.screen} → ${step.action}${step.anchor ? ` ${step.anchor}` : ''}`)
+
+    if (step.action === 'done') return { ok: true, screen: 'list', steps }
+
+    // A step repeated without the screen changing means the click missed.
+    const signature = `${state.screen}:${step.action}:${step.anchor || ''}`
+    if (signature === lastAction) {
+      stalls += 1
+      if (stalls >= 2) {
+        return {
+          ok: false,
+          screen: lastScreen,
+          steps,
+          reason: `点击 ${step.anchor} 后画面没有变化（连续 ${stalls + 1} 次），锚点可能不准`,
+        }
+      }
+    } else {
+      stalls = 0
+    }
+    lastAction = signature
+
+    // The login screen: nothing else can be done until the game is entered, so press
+    // 開始 here rather than pressing 母港 on a screen that has no such button.
+    if (step.action === 'login') {
+      steps.push('点开始游戏')
+      const started = await clickGameStart(3, 4000)
+      if (!started.ok) {
+        return { ok: false, screen: 'login', steps, reason: '登录页点击「開始」后没能进入游戏' }
+      }
+      lastAction = ''
+      try {
+        await waitForPort(20000)
+      } catch (_) {
+        /* the next iteration re-reads the screen anyway */
+      }
+      continue
+    }
+
+    // The quest screen: its 母港 button is in this screen's own corner, so the port's
+    // coordinate does nothing and would stall the loop.
+    if (step.action === 'questHome') {
+      steps.push('任务页回母港')
+      await bridge
+        .clickGameDirect(100, 695, { source: '任务页「母港」', force: true })
+        .catch(() => {})
+      lastAction = ''
+      await sleep(2000)
+      try {
+        await waitForPort(6000)
+      } catch (_) {
+        /* the next iteration re-reads the screen anyway */
+      }
+      continue
+    }
+
+    if (step.action === 'click') {
+      // The API can report the port while a report toast is still covering it, and
+      // 出撃 is not drawn under that toast.  Pressing anyway lands on the toast and
+      // wastes the whole step, so the button is confirmed present first — a
+      // screenshot alone is fine here, it is the *click* that must not be preceded
+      // by a capture.
+      if (step.anchor === REQUIRED.portSortie) {
+        const present = await uiAnchors.verify(bridge, REQUIRED.portSortie, { local: true }).catch(() => ({ ok: false }))
+        if (!present.ok) {
+          // waiting is not a stalled step, so do not let the repeat detector count it
+          lastAction = ''
+          waitsForPortButton = (waitsForPortButton || 0) + 1
+          if (waitsForPortButton > 8) {
+            return { ok: false, screen: lastScreen, steps, reason: '出撃 按钮一直没有出现（可能被弹窗遮挡），已停止' }
+          }
+          log.debug(`出撃 按钮还没出现（匹配 ${present.score}），等画面稳定`)
+          await pacing.pause(1200)
+          continue
+        }
+        waitsForPortButton = 0
+      }
+      steps.push(step.label)
+      const pressed = await pressOnce(step.anchor)
+      if (pressed.guarded) continue
+      // 出撃 opens a mouse-follow submenu that closes the moment the pointer leaves
+      // it, so the cursor is moved onto the next target immediately and kept there.
+      if (step.anchor === REQUIRED.portSortie) await holdOn(REQUIRED.expeditionEntry)
+      // Give the screen time to change before reading it again.  Waiting for a
+      // specific anchor is not possible here: 決定 only appears once an expedition
+      // row is selected, which is a later step, so the loop just pauses and then
+      // re-reads the screen.  The pause is generous because the client is briefly
+      // unresponsive right after a fleet returns (the report toast plays first).
+      await pacing.pause(2500)
+      continue
+    }
+
+    // Unknown screen.  Before treating it as a real dead end, look again: screen
+    // transitions have a frame or two where nothing matches, and acting on that
+    // transient state fired 「母港」 in the middle of a successful navigation.
+    if (state.screen === 'unknown') {
+      let settled = state
+      for (let retry = 0; retry < 3 && settled.screen === 'unknown'; retry += 1) {
+        await pacing.pause(700)
+        settled = await detectScreen()
+      }
+      if (settled.screen !== 'unknown') {
+        lastScreen = settled.screen
+        // re-run the loop with the corrected reading instead of clicking home
+        continue
+      }
+    }
+
+    // Recovery, in order of what is actually on screen:
+    //   1. an unrecognised screen is usually the expedition-report overlay, which is
+    //      dismissed by tapping it — but only tap when the overlay is *verified* to be
+    //      up.  A blind tap on a loading frame lands on the port behind it and opens
+    //      whatever is under the cursor, which is how the flow used to wander into
+    //      random screens.
+    //   2. only then reach for 「母港」, and only when the API has told us a real
+    //      screen at some point (on a loading frame pressing anything makes it worse)
+    steps.push('清掉弹窗')
+    if (!recoveryTried) {
+      recoveryTried = true
+      let recovered = false
+      for (let tap = 0; tap < 3 && !recovered; tap += 1) {
+        // the overlay must actually be there; otherwise there is nothing to dismiss and
+        // a tap would be a stray click on whatever happens to be underneath
+        if (!(await reportOverlayUp())) break
+        await bridge
+          .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `清除报告弹窗 ${tap + 1}/3`, force: true })
+          .catch(() => {})
+        await pacing.pause(1200)
+        const after = await detectScreen()
+        if (after.screen !== 'unknown') {
+          lastScreen = after.screen
+          log.info(`清除报告弹窗 ${tap + 1} 次后画面恢复为「${after.screen}」`)
+          recovered = true
+        }
+      }
+      if (recovered) {
+        // let the next iteration take the step that the recovered screen allows
+        recoveryTried = false
+        continue
+      }
+      continue
+    }
+
+    steps.push('回母港')
+    const knownScreen = apiScreen(180000).screen !== 'unknown'
+    if (!knownScreen || !uiAnchors.ready('port.home')) {
+      return {
+        ok: false,
+        screen: lastScreen,
+        steps,
+        reason: `当前画面无法识别（遠征 ${(state.scores || {})['expedition.entry'] || 0}），已停止`,
+      }
+    }
+    await pressOnce('port.home').catch(() => {})
+    const home = await waitForPort(8000)
+    if (!home.ok) {
+      return {
+        ok: false,
+        screen: lastScreen,
+        steps,
+        reason: '点击「母港」后没有回到母港（未收到 api_port/port），已停止',
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    screen: lastScreen,
+    steps,
+    reason: `导航失败，当前画面：${lastScreen}`,
+  }
+}
+
+/**
+ * Move the cursor onto an anchor without clicking it.
+ *
+ * Needed because the sortie submenu is a mouse-follow menu: moving the pointer off
+ * it closes it, so after opening the menu the cursor has to sit on the item that is
+ * about to be pressed.
+ */
+async function holdOn(name) {
+  const anchor = uiAnchors.load()[name]
+  if (!anchor) return
+  try {
+    const wc = bridge.getGameWebContents()
+    if (!wc) return
+    const view = await bridge.gameViewportSize(wc)
+    wc.sendInputEvent({
+      type: 'mouseMove',
+      x: Math.round((anchor.gx / bridge.GAME_WIDTH) * view.width),
+      y: Math.round((anchor.gy / bridge.GAME_HEIGHT) * view.height),
+    })
+    await sleep(80)
+  } catch (_) {
+    /* best effort */
+  }
+}
+
+/**
+ * Press an anchor, tolerating the repeat guard.
+ *
+ * The per-anchor guard exists to stop a *double* press.  Inside the navigation
+ * loop the guard firing means the step was already performed moments ago, so the
+ * correct response is to go back and re-read the screen rather than fail.
+ */
+async function pressOnce(name) {
+  bridge.assertNotStopped()
+  try {
+    // No screenshot before the click.  `capturePage()` right before a synthetic
+    // click makes the click land nowhere — measured directly: with a capture the
+    // 出撃 menu never opens, without one it opens every time.  The state machine
+    // already verifies the *result* of every press, so a pre-check adds nothing.
+    await uiAnchors.click(bridge, name, { verify: false, guardMs: 0, coordFallback: true })
+    return { pressed: true }
+  } catch (err) {
+    if (/拒绝重复点击/.test(err.message)) {
+      log.warn(`${err.message} —— 重新检查画面`)
+      return { pressed: false, guarded: true }
+    }
+    throw err
+  }
+}
+
+/**
+ * Press one button with verification, coordinate fallback and a readable log.
+ *
+ * Every press in the dispatch tail goes through here so that a stale patch cannot
+ * silently skip a step and so that the log always says what was actually done.
+ *
+ * @param {string} name anchor name
+ * @param {string} label human readable step name, for the log
+ * @param {object} [options] `{ optional: true }` swallows a missing anchor
+ * @returns {Promise<{pressed: boolean, score?: number}>}
+ */
+async function pressStep(name, label, options = {}) {
+  if (!uiAnchors.ready(name)) {
+    if (options.optional) return { pressed: false }
+    throw new Error(`缺少校准锚点：${name}`)
+  }
+  try {
+    // Skipping the pre-check on purpose: a `capturePage()` immediately before a
+    // synthetic click swallows the click (verified: the same coordinate opens the
+    // menu without a capture and does nothing with one).  The caller verifies the
+    // outcome instead.
+    const result = await uiAnchors.click(bridge, name, {
+      verify: false,
+      coordFallback: true,
+      guardMs: options.guardMs === undefined ? 0 : options.guardMs,
+    })
+    log.info(`${label}：点击 (${result.clicked.gx}, ${result.clicked.gy})`)
+    return { pressed: true }
+  } catch (err) {
+    if (options.optional) {
+      log.debug(`${label}：跳过（${err.message}）`)
+      return { pressed: false }
+    }
+    throw err
+  }
+}
+
+/**
+ * Find the target expedition row.
+ *
+ * The list is split into sea-area tabs and only one area shows at a time, so the
+ * row may need a sector switch first.  The order matters: search **what is already
+ * on screen** before touching any tab.  Clicking a sector unconditionally used to
+ * reset the list and (worse) race with the rest of the flow, so the same row was
+ * "found" and clicked five times in a row while the selection kept being cleared.
+ */
+async function findMissionRow(missionId, options = {}) {
+  const anchorName = missionAnchor(missionId)
+  const search = async () => {
+    const found = await uiAnchors.locateRow(bridge, anchorName)
+    if (found) return found
+    return uiAnchors.findRowWithScroll(bridge, anchorName, options)
+  }
+
+  // 1) the derived sector first.  Clicking the tab that the expedition belongs to is
+  // one click and puts the row close to the top of the list, whereas searching the
+  // wrong sector costs a full time budget before the same tab is pressed anyway.
+  const derived = expeditionAreas.areaOf(missionId)
+  if (derived && uiAnchors.ready(expeditionAreas.areaAnchor(derived.key))) {
+    const tab = expeditionAreas.areaAnchor(derived.key)
+    try {
+      await uiAnchors.click(bridge, tab, { verify: false, guardMs: 0 })
+      await pacing.pause(700)
+    } catch (err) {
+      log.debug(`分区 ${derived.name} 不可用：${err.message}`)
+    }
+    const found = await search()
+    if (found) {
+      log.info(`在「${derived.name}」找到远征 #${missionId}（匹配 ${found.score}）`)
+      return found
+    }
+  } else {
+    const here = await search()
+    if (here) {
+      log.info(`在当前分区找到远征 #${missionId}（匹配 ${here.score}）`)
+      return here
+    }
+  }
+
+  // 2) still nothing: walk every other calibrated sector
+  const calibrated = expeditionAreas
+    .areasFor(missionId)
+    .filter(area => area !== derived && uiAnchors.ready(expeditionAreas.areaAnchor(area.key)))
+  for (const area of calibrated) {
+    try {
+      await uiAnchors.click(bridge, expeditionAreas.areaAnchor(area.key), { verify: false, guardMs: 0 })
+    } catch (err) {
+      log.debug(`分区 ${area.name} 不可用：${err.message}`)
+      continue
+    }
+    await pacing.pause(700)
+    const found = await search()
+    if (found) {
+      log.info(`在「${area.name}」找到远征 #${missionId}`)
+      return found
+    }
+  }
+  return null
+}
+/**
+ * One flow at a time, enforced here rather than only in the engine.
+ *
+ * A dispatch takes ~20 seconds while the scheduler fires every 1.2s, and the panel
+ * and console can call in too.  Without this, two dispatches clicked the same
+ * buttons: one pressed 補給, the other's 遠征開始 landed during the supply animation
+ * and did nothing, and both reported failure on a game that was fine.
+ */
+let flowInProgress = null
+let flowStartedAt = 0
+const FLOW_STALE_MS = 120000
+
+function beginFlow(name) {
+  if (flowInProgress && Date.now() - flowStartedAt < FLOW_STALE_MS) {
+    return { ok: false, holder: flowInProgress }
+  }
+  flowInProgress = name
+  flowStartedAt = Date.now()
+  return { ok: true }
+}
+
+function endFlow(name) {
+  if (flowInProgress === name) {
+    flowInProgress = null
+    flowStartedAt = 0
+  }
+}
+
+/**
+ * Dispatch one expedition.
+ *
+ * @param {number} deckId deck to send (2..4)
+ * @param {number} missionId expected expedition id
+ * @returns {Promise<{ok: boolean, started?: object, reason?: string}>}
+ */
+async function dispatch(deckId, missionId) {
+  return withFlow('dispatch', () => dispatchInner(deckId, missionId))
+}
+
+async function dispatchInner(deckId, missionId) {
+  // last line of defence: this function physically clicks the game, so it refuses
+  // to run while the master switch is off
+  const live = require('./settings').settings.get()
+  if (!live.master) {
+    return { ok: false, reason: '总开关已关闭，未执行' }
+  }
+  const ready = readiness(deckId, missionId)
+  if (!ready.ok) {
+    return { ok: false, reason: `缺少校准锚点：${ready.missing.join('、')}` }
+  }
+
+  // the game must agree that this deck is idle
+  const deck = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
+  if (!deck) return { ok: false, reason: `找不到第 ${deckId} 舰队` }
+  if (Number(deck.api_mission && deck.api_mission[0]) !== 0) {
+    return { ok: false, reason: `第 ${deckId} 舰队不在待机状态` }
+  }
+
+  // No server-call listener here: this client does not deliver a usable
+  // `api_req_mission/start` to the plugin, so success is read from poi's fleet state
+  // once 遠征開始 has been pressed (see `waitForDispatch`).
+
+  // Walk to the expedition list with the state machine: read the screen, take the
+  // single step it allows, repeat.  This replaced a click-then-hope sequence that
+  // could press 出撃 twice (closing the submenu it had just opened) and then stall
+  // on the port.
+  const nav = await goToExpeditionList()
+  if (!nav.ok) {
+    return {
+      ok: false,
+      reason: `${nav.reason}（步骤：${nav.steps.join(' → ') || '无'}），已停止`,
+    }
+  }
+  log.info(`已进入远征一览（${nav.steps.join(' → ') || '无需导航'}）`)
+
+  // The list is split into sea-area tabs and scrolls inside each, so the row has
+  // to be *found*: switch area, search, scroll, and only click the position the
+  // template actually matched.  A merely similar row is rejected rather than
+  // clicked.
+  const row = await findMissionRow(missionId, {
+    // short per-sector budget: the row is either near the current scroll position
+    // or it is in another sector, and scrolling for a minute in the wrong sector
+    // makes the whole dispatch look hung
+    budgetMs: 6000,
+    step: 240,
+    scrollPoint: { gx: 300, gy: 430 },
+  })
+  if (!row) {
+    return {
+      ok: false,
+      reason: `远征列表里找不到 #${missionId}（分区与滚动搜索后仍无可靠匹配，已停止）`,
+    }
+  }
+  log.info(`找到远征 #${missionId} 行：( ${row.gx}, ${row.gy}）匹配 ${row.score}`)
+  await bridge.clickGameDirect(row.gx, row.gy, { source: `远征 #${missionId} 行` })
+  await settle(700)
+
+  // … then 決定 confirms the expedition pick, the fleet tab follows, and only then
+  // does 遠征開始 appear.  Each press is verified and falls back to the recorded
+  // coordinate, because these bottom-bar patches rot against the animated sea.
+  await pressStep(REQUIRED.decide, '決定')
+  await settle(700)
+
+  await pressStep(fleetAnchor(deckId), `第 ${deckId} 艦隊 tab`)
+
+  const startReady = await waitFor(REQUIRED.start)
+  if (!startReady.ok) {
+    return { ok: false, reason: '没有找到「遠征開始」按钮，已停止' }
+  }
+
+  // The confirm screen has its own 補給 button, and it is pressed every time so the
+  // fleet always leaves topped up.  The supply animation then runs for 2–3 seconds
+  // and needs nothing at all: no clicks, no checks — anything done during it lands
+  // on a moving target.  So: press 補給 once, wait it out, then press 遠征開始
+  // exactly once.
+  if (uiAnchors.ready(REQUIRED.resupply)) {
+    const supplied = await pressStep(REQUIRED.resupply, '補給', { optional: true, guardMs: 6000 })
+    if (supplied.pressed) {
+      log.info('已点击「補給」，等待补给动画（约 3.5s，期间不做任何操作）')
+      await pacing.pause(3500)
+    }
+  }
+
+  await pressStep(REQUIRED.start, '遠征開始', { guardMs: 6000 })
+
+  // Success is judged by the fleet state alone: this client does not emit a usable
+  // `api_req_mission/start`, so waiting for that event reported failure on
+  // dispatches that had actually worked.  The store is the truth — the deck reports
+  // `state === 1` and the expedition we asked for.
+  const confirm = await waitForDispatch(deckId, missionId, 10000)
+
+  // Always finish on the port.  The expesition screens are left open otherwise, and
+  // the *next* flow then starts from the wrong place — that is what made a second
+  // dispatch in the same batch click into a stale screen.
+  await returnToPort()
+
+  if (!confirm.ok) {
+    return { ok: false, reason: confirm.reason }
+  }
+  if (confirm.mission && missionId && confirm.mission !== Number(missionId)) {
+    log.error(`派出的是第 ${confirm.mission} 号远征，不是预期的 ${missionId}！请手动确认`)
+    return { ok: false, reason: `派出了 #${confirm.mission}，预期 #${missionId}` }
+  }
+  log.info(`第 ${deckId} 舰队已派出远征 #${confirm.mission || missionId}`)
+  return { ok: true, mission: confirm.mission || Number(missionId) }
+}
+
+/**
+ * Make sure the game is back on the port.
+ *
+ * Taps are only sent while an overlay is actually covering the port.  Tapping blind
+ * landed on the bare port and opened whatever happened to be under the cursor, so the
+ * flow started wandering into random screens after every returning fleet.
+ *
+ * @returns {Promise<{ok: boolean, via?: string}>}
+ */
+async function returnToPort(maxSteps = 3) {
+  if (await portIsShowing()) {
+    log.info('已在母港')
+    return { ok: true, via: REQUIRED.portSortie }
+  }
+
+  // The login screen is not a place this can navigate out of — starting the game is the
+  // `game-start` task's job.  Reporting failure here (instead of tapping around) keeps a
+  // half-loaded client from being poked at.
+  if (await gameNotStarted()) {
+    log.warn('还在登录页，先不导航')
+    return { ok: false, via: 'login', reason: '游戏尚未进入' }
+  }
+
+  // The quest screen has its own 母港 button, in its own bottom-left corner.  The port's
+  // coordinate does nothing there, so this is handled explicitly rather than falling
+  // through to the generic 「母港」 press below.
+  if (apiScreen().screen === 'quest') {
+    await bridge.clickGameDirect(100, 695, { source: '任务页「母港」', force: true }).catch(() => {})
+    await pacing.pause(1500)
+    if (await portIsShowing()) {
+      log.info('从任务页返回母港')
+      return { ok: true, via: 'quest home' }
+    }
+  }
+
+  // 1) an overlay (the expedition report) — tap it away, but only while it is there
+  for (let tap = 0; tap < 6; tap += 1) {
+    if (!(await reportOverlayUp())) break
+    await bridge
+      .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `清除报告 ${tap + 1}/6`, force: true })
+      .catch(() => {})
+    await pacing.pause(1200)
+    if (await portIsShowing()) {
+      log.info(`清除报告 ${tap + 1} 次后回到母港`)
+      return { ok: true, via: 'report taps' }
+    }
+  }
+  if (await portIsShowing()) {
+    log.info('已在母港')
+    return { ok: true, via: REQUIRED.portSortie }
+  }
+
+  // 2) an ordinary sub-screen: the 「母港」 button works there
+  for (let i = 0; i < maxSteps; i += 1) {
+    if (!uiAnchors.ready('port.home')) break
+    await uiAnchors.click(bridge, 'port.home', { verify: false }).catch(() => {})
+    await pacing.pause(1400)
+    // the 「母港」 click leaves the pointer sitting on the button, and the port
+    // highlights whatever it rests on — a highlighted neighbour stopped the 出撃
+    // template from matching and the next flow thought it was still away.
+    await bridge.hoverAway().catch(() => {})
+    if (await portIsShowing()) {
+      log.info('已回到母港')
+      return { ok: true, via: REQUIRED.portSortie }
+    }
+  }
+  log.warn('没能确认回到母港')
+  return { ok: false }
+}
+
+/**
+ * Wait until poi's fleet data shows the deck sailing the expected expedition.
+ *
+ * Polling the store is more reliable than listening for the server call, which this
+ * client does not always deliver to the plugin.
+ *
+ * @returns {Promise<{ok: boolean, mission?: number, reason?: string}>}
+ */
+async function waitForDispatch(deckId, missionId, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs
+  let last = { state: 0, mission: 0 }
+  while (Date.now() < deadline) {
+    const deck = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
+    const raw = deck && deck.api_mission
+    last = { state: raw ? Number(raw[0]) : 0, mission: raw ? Number(raw[1]) : 0 }
+    if (last.state === 1 && (!missionId || last.mission === Number(missionId))) {
+      return { ok: true, mission: last.mission }
+    }
+    await sleep(400)
+  }
+  return {
+    ok: false,
+    mission: last.mission,
+    reason: `点击遠征開始后舰队状态没有变化（state=${last.state}，远征=${last.mission}），派遣可能没生效`,
+  }
+}
+
+/**
+ * The game's own start button on the login screen.
+ *
+ * At 100% zoom the login panel is at a fixed place, and the button is the only
+ * interactive thing on that screen, so a coordinate is enough.  It is kept as a
+ * constant rather than an anchor because the screen cannot be calibrated in the
+ * usual way: it only exists before the plugin's data is loaded.
+ */
+const LOGIN_START = { gx: 915, gy: 600 }
+
+/**
+ * Is the game sitting on its login screen?
+ *
+ * Decided by looking at the screen, not by guessing from API events or cached data.
+ * The 開始 button is captured as the `login.start` anchor, so "that button is on
+ * screen" *is* the definition of "not started yet".  Fleet data is useless here:
+ * poi keeps the previous session's fleets, so a client parked on its login screen
+ * still reports four decks — which is exactly how the flow ended up hammering the
+ * port buttons on a screen that had none.
+ *
+ * One local template match per call, so it is cheap enough for every tick.
+ */
+async function gameNotStarted() {
+  if (!uiAnchors.ready('login.start')) {
+    // no anchor captured: fall back to "no data at all", the only other hint we have
+    return !(poi.getFleets() || []).length && apiScreen(180000).screen === 'unknown'
+  }
+  const hit = await uiAnchors.verify(bridge, 'login.start', { local: true }).catch(() => ({ ok: false }))
+  return Boolean(hit.ok)
+}
+
+/**
+ * Press the login screen's start button until the port loads.
+ *
+ * @returns {Promise<{ok: boolean, taps: number, reason?: string}>}
+ */
+async function clickGameStart(maxTaps = 6, intervalMs = 4000) {
+  if (!(await gameNotStarted())) return { ok: true, taps: 0, alreadyStarted: true }
+
+  // the first tap may only be needed to focus the window, so the sequence always
+  // starts with a harmless move to the button
+  for (let i = 0; i < maxTaps; i += 1) {
+    await bridge.clickGameDirect(LOGIN_START.gx, LOGIN_START.gy, {
+      source: `登录页開始 ${i + 1}/${maxTaps}`,
+      force: true,
+    }).catch(() => {})
+    log.info(`点击登录页「開始」(${LOGIN_START.gx}, ${LOGIN_START.gy})，等待进入游戏…`)
+    await sleep(intervalMs)
+    if (!(await gameNotStarted())) {
+      log.info(`登录成功，已进入游戏（点击 ${i + 1} 次）`)
+      return { ok: true, taps: i + 1 }
+    }
+  }
+  return {
+    ok: false,
+    taps: maxTaps,
+    reason: `点击登录页 ${maxTaps} 次后「開始」按钮仍在画面上`,
+  }
+}
+
+/**
+ * Make the client notice a finished expedition.
+ *
+ * When a timer reaches zero the game keeps showing the fleet as "sailing" until
+ * something makes it refetch the port.  Opening 出撃 and coming straight back to
+ * 母港 is that something: the port request goes out and `api_mission` flips to the
+ * returned state.
+ *
+ * @returns {Promise<{ok: boolean, reason?: string}>}
+ */
+/**
+ * Run one flow body under the shared lock.
+ *
+ * Every public entry point (`dispatch`, `recall`, `resupply`, `refresh`) goes
+ * through here so two flows can never click the game at the same time, no matter who
+ * calls them.
+ */
+async function withFlow(name, body) {
+  const lock = beginFlow(name)
+  if (!lock.ok) return { ok: false, reason: `已有流程在执行（${lock.holder}），跳过本次${name}` }
+  try {
+    return await body()
+  } finally {
+    endFlow(name)
+  }
+}
+
+async function refreshExpeditionState() {
+  return withFlow('refresh', refreshExpeditionStateInner)
+}
+
+async function refreshExpeditionStateInner() {
+  const decksBefore = (poi.getFleets() || []).map(f => ({
+    id: Number(f.api_id),
+    state: f.api_mission ? Number(f.api_mission[0]) : 0,
+  }))
+
+  // Order matters: refresh the port *first*, and only then tap the middle.
+  //
+  // Tapping first did nothing useful — the report is what the game shows *after* it
+  // has noticed the fleet came home, and it had not noticed yet.  The 出撃 round trip
+  // is what makes it notice, so that comes first; the taps clear the report that
+  // appears in its wake.
+  const nav = await goToExpeditionList({ maxSteps: 4 })
+  if (!nav.ok) {
+    // even a partial navigation already asked the game for fresh data; the fleet
+    // state below decides whether it worked
+    log.warn(`刷新远征状态：导航未完成（${nav.reason || ''}）`)
+  }
+  // Do NOT forget the screen state here: clearing it made the *next* flow believe
+  // the game was still loading and stall on the port it was already sitting on.
+  await returnToPort()
+
+  // The proof is the data, not the response: a fleet whose timer had run out must no
+  // longer be reported as sailing.
+  const refreshed = await waitForDeckRefresh(decksBefore, 8000)
+  if (!refreshed.ok) {
+    log.warn('刷新远征状态：舰队状态没有变化')
+    return { ok: false, reason: '进出撃后舰队状态没有刷新' }
+  }
+  log.info(`远征状态已刷新（${refreshed.changed.join('、')}）`)
+
+  // Give the report a moment to appear before tapping: it is drawn a beat after the
+  // state flips, and tapping an empty screen does nothing.
+  await pacing.pause(1500)
+  log.info('刷新后点画面中央清掉报告')
+  await dismissResultScreens()
+  return { ok: true }
+}
+
+/**
+ * Wait until poi's fleet data stops reporting an expired expedition as sailing.
+ *
+ * @param {Array<{id: number, state: number}>} before snapshot taken before the visit
+ */
+async function waitForDeckRefresh(before, timeoutMs = 6000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const changed = []
+    for (const entry of before) {
+      const deck = (poi.getFleets() || []).find(f => Number(f.api_id) === entry.id)
+      const state = deck && deck.api_mission ? Number(deck.api_mission[0]) : 0
+      if (state !== entry.state) changed.push(`第${entry.id}舰队 ${entry.state}→${state}`)
+    }
+    if (changed.length) return { ok: true, changed }
+    await sleep(400)
+  }
+  return { ok: false, changed: [] }
+}
+
+/**
+ * Dismiss the expedition-results screens.
+ *
+ * A returning fleet plays a report first, and that report is walked through with taps on
+ * its own advance area.  Every tap is conditioned on the overlay being *verified* up:
+ * tapping past it lands on the bare port and opens whatever is under the cursor, which
+ * is how the flow used to wander into other screens after a fleet came home.
+ */
+async function dismissResultScreens() {
+  // The report needs at most a few taps; the cap only guards against a template that
+  // never stops matching.
+  const MAX_TAPS = 5
+  for (let tap = 0; tap < MAX_TAPS; tap += 1) {
+    if (!(await reportOverlayUp())) {
+      if (await portIsShowing()) {
+        log.info(tap === 0 ? '没有报告需要清除，已在母港' : `清除报告 ${tap} 次后回到母港`)
+        return { ok: true, via: 'report taps', taps: tap }
+      }
+      break
+    }
+    await bridge
+      .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `清除报告 ${tap + 1}/${MAX_TAPS}`, force: true })
+      .catch(() => {})
+    await pacing.pause(1200)
+  }
+  if (await portIsShowing()) return { ok: true, via: 'report taps' }
+  // the API may know the port even when the template is obscured (a report toast can
+  // be drawn over the bottom bar); accept it only after the taps above failed
+  const home = await waitForPort(4000)
+  if (home.ok && (await portIsShowing())) {
+    log.info('已回到母港')
+    return home
+  }
+  log.warn('仍在远征结果页')
+  return { ok: false }
+}
+
+/**
+ * Positive test for the port.
+ *
+ * Two sources, and the API is asked first because it is the client's own statement about where it
+ * is.  A template match answers a narrower question — "is the 出撃 button drawn right now?" — and it
+ * can say no on a screen that is unmistakably the port: the button is animated, so a pointer resting
+ * near it, or a frame caught mid-transition, breaks the match.  Measured: after composing a fleet and
+ * pressing 母港, `api_port/port` had arrived and this still returned false, so `returnToPort` pressed
+ * 母港 a second time — which left the port for a sub-screen — and the flow reported it could not get
+ * home while sitting on the port.
+ *
+ * The template is still needed: several screens the flow can stand on fire no response at all (the
+ * supply screen, the sortie map), and there `apiScreen()` keeps reporting the last screen that did.
+ * So a template hit is accepted on its own, and a template miss is only believed when the API agrees
+ * there is somewhere else to be.
+ *
+ * The threshold stays strict for the same reason as before: on the real port this template scores
+ * 1.00 and the expedition-results page ~0.72, so relaxing it would "find" the port on the results
+ * page and strand the flow there.
+ *
+ * @returns {Promise<boolean>}
+ */
+async function portIsShowing() {
+  const screen = (apiScreen() || {}).screen
+  // The client said 母港.  Nothing on a sub-screen contradicts it as directly as this does, and the
+  // cost of believing it wrongly is one press of 出撃 from a screen that has no 出撃 on it.
+  if (screen === 'port') return true
+
+  if (!uiAnchors.ready(REQUIRED.portSortie)) return false
+  await bridge.hoverAway().catch(() => {})
+  const hit = await uiAnchors
+    .verify(bridge, REQUIRED.portSortie, { local: true })
+    .catch(() => ({ ok: false }))
+  return Boolean(hit.ok)
+}
+
+/**
+ * Is the full-screen report page covering the game?
+ *
+ * The report appears in two stages: first a small bubble in the port's corner — the
+ * port's bottom bar is still fully drawn and usable — and then, after one tap, a
+ * full-screen page with no bottom bar at all.
+ *
+ * So the discriminator is simply whether the 出撃 button is on screen: present means
+ * "port (bubble stage or already back)", absent means "the full-screen page is up".
+ * Tapping during the bubble stage is what used to throw the flow into random screens.
+ */
+/**
+ * Is an expedition report overlay covering the port?
+ *
+ * The test is "the 出撃 button is not on screen", which is right for the two states that
+ * matter — a full-screen report hides it, the port shows it.  But it is *not* evidence of
+ * a report on its own.  The login screen, a loading frame and any other sub-screen also
+ * fail to show 出撃, and tapping those does something else entirely — right after login
+ * this produced six taps that opened the sortie submenu.
+ *
+ * So a report is only believed when the client has told us it is somewhere it could be:
+ * the last API event must be the port (that is the state a returning fleet leaves behind),
+ * the login screen is ruled out, and no other anchor matching strongly says "different
+ * screen".  Anything else is "unknown", and the caller re-reads instead of tapping.
+ */
+async function reportOverlayUp() {
+  if (!uiAnchors.ready(REQUIRED.portSortie)) return true
+
+  // the login screen shows no 出撃 and is never a report
+  if (await gameNotStarted()) return false
+
+  // Screens that have their own API signature are never a report, even though none of
+  // them draws 出撃.  The quest screen in particular looks exactly like a covered port by
+  // the "no 出撃" test, and tapping it blindly cost three stray clicks per quest action.
+  const announced = apiScreen().screen
+  if (announced !== 'port') return false
+
+  await bridge.hoverAway().catch(() => {})
+  const hit = await uiAnchors
+    .verify(bridge, REQUIRED.portSortie, { local: true })
+    .catch(() => ({ ok: false, score: 0 }))
+  if (hit.ok) return false
+
+  // A weak score means "some other screen", not "the port is covered by a report".
+  // Only a port-shaped screen that is missing the button counts as a report.
+  const other = await uiAnchors
+    .verify(bridge, REQUIRED.expeditionEntry, { local: true })
+    .catch(() => ({ ok: false, score: 0 }))
+  // 遠征 matches weakly on several screens; a strong match means an expedition screen
+  if (other.ok && Number(other.score || 0) >= 0.9) return false
+  return true
+}
+
+/**
+ * Collect a completed expedition.
+ *
+ * A fleet whose `api_mission` state is 2 has come home but the result has not been
+ * acknowledged yet, and the rewards only arrive when the player opens the report.
+ * The game's own `api_req_mission/result` is the proof that it worked, so the flow
+ * waits for it instead of assuming the click landed.
+ */
+async function recall(deckId) {
+  return withFlow('recall', () => recallInner(deckId))
+}
+
+/**
+ * Collect a returned expedition.
+ *
+ * Two cases, both decided from poi's fleet state — no template matching is needed to
+ * know whether a report is waiting:
+ *
+ *   • state 2 — the fleet is home and its report has not been accepted.  A 報告 button
+ *     sits in the port's top-right corner, but tapping *anywhere* accepts it, so one
+ *     tap at (900,430) opens the report and a second closes it, two seconds apart.
+ *   • state 1 with the timer expired — the client has not noticed yet.  Open 出撃 and
+ *     come straight back to 母港 so it refetches the port.
+ *
+ * The expedition list is not involved in either case.  The old implementation went
+ * 出撃 → 遠征 → fleet tab → 報告, which was wrong twice over: the list has no report
+ * button, and pressing a fleet tab only reset it.
+ */
+async function recallInner(deckId) {
+  const entered = await returnToPort()
+  if (!entered.ok) return { ok: false, reason: '回收前没能回到母港' }
+
+  const deck = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
+  const mission = deck ? poi.fleetMission(deck) : { state: 0, id: 0 }
+
+  if (mission.state === 2) {
+    // Three stages, and only the middle one hides the port:
+    //
+    //   1. port with a report bubble in the corner — 出撃 is visible here
+    //   2. full-screen report page            — 出撃 is *not* visible here
+    //   3. port again
+    //
+    // So the first tap opens the report, and two more taps walk it back to the port.
+    // The fleet state is used as the final proof, because a screenshot cannot tell
+    // stage 1 from stage 3 and the report may already have been accepted by the player.
+    // Each tap is gated on what is actually on screen, and the loop stops as soon as the
+    // fleet's state says the result was received — the old fixed three-tap sequence kept
+    // clicking after the report was gone, and those clicks landed on the port.
+    const result = poi.onceResponse(detail => detail.path.endsWith('api_req_mission/result'), 12000)
+    result.catch(() => {})
+    let accepted = false
+    for (let i = 0; i < 3 && !accepted; i += 1) {
+      // stop the moment the fleet is no longer waiting for its report
+      const now = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
+      if (now && poi.fleetMission(now).state !== 2) {
+        accepted = true
+        break
+      }
+      await bridge
+        .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `远征报告 ${i + 1}/3`, force: true })
+        .catch(() => {})
+      await pacing.pause(2000)
+    }
+
+    let response = null
+    try {
+      response = await result
+    } catch (err) {
+      log.warn('没有等到 api_req_mission/result')
+    }
+    const body = (response && response.body) || {}
+
+    // confirm from data first, then make sure the port is really showing
+    const settled = await waitForStateChange(deckId, 2, 6000)
+    if (settled.ok && (await portIsShowing())) {
+      log.info(`第 ${deckId} 舰队远征报告已领（${body.api_quest_name || '结果已返回'}）`)
+      return { ok: true, via: 'report', result: body }
+    }
+    const home = await returnToPort()
+    if (!home.ok) {
+      return {
+        ok: false,
+        reason: settled.ok ? '报告已领但没能回到母港' : `点击报告后第 ${deckId} 舰队仍是待回收状态`,
+        result: body,
+      }
+    }
+    log.info(`第 ${deckId} 舰队远征报告已领（${body.api_quest_name || '结果已返回'}）`)
+    return { ok: true, via: 'report', result: body }
+  }
+
+  // nothing to collect yet: make the client refetch the port
+  log.info(`第 ${deckId} 舰队没有待领报告，进出撃刷新状态`)
+  const refresh = await refreshExpeditionStateInner()
+  return refresh.ok ? { ok: true, via: 'refresh' } : { ok: false, reason: refresh.reason }
+}
+
+/**
+ * Wait until a deck leaves a given expedition state.
+ *
+ * Used instead of a screenshot check after accepting a report: the report is drawn on
+ * top of a fully visible port, so "can I see the port" is true the whole time and says
+ * nothing about whether the report was accepted.
+ */
+async function waitForStateChange(deckId, fromState, timeoutMs = 6000) {
+  const deadline = Date.now() + timeoutMs
+  let last = fromState
+  while (Date.now() < deadline) {
+    const deck = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
+    last = deck ? poi.fleetMission(deck).state : 0
+    if (last !== fromState) return { ok: true, state: last }
+    await sleep(300)
+  }
+  return { ok: false, state: last }
+}
+
+
+/** Recall is not a server call: the fleet comes back by itself, so nothing to do. */
+async function resupply(deckId) {
+  return withFlow('resupply', () => resupplyInner(deckId))
+}
+
+async function resupplyInner(deckId) {
+  if (!uiAnchors.ready('port.supply')) return { ok: false, reason: '缺少校准锚点：port.supply' }
+  // 補給 lives on the port; if we are elsewhere, go home with the 「母港」 button
+  // (Escape does not work in this client)
+  for (let i = 0; i < 5; i += 1) {
+    const state = await detectScreen()
+    if (state.screen === 'port') break
+    if (!uiAnchors.ready('port.home')) return { ok: false, reason: '不在母港，且没有校准「母港」按钮' }
+    await uiAnchors.click(bridge, 'port.home', { verify: false }).catch(() => {})
+    await pacing.pause(900)
+  }
+  const supply = await waitFor('port.supply')
+  if (!supply.ok) return { ok: false, reason: '找不到「補給」按钮' }
+  await uiAnchors.click(bridge, 'port.supply', { verify: false })
+  await settle(800)
+  return { ok: true }
+}
+
+module.exports = {
+  dispatch,
+  resupply,
+  recall,
+  detectScreen,
+  goToExpeditionList,
+  actionFor,
+  waitFor,
+  waitForPort,
+  dismissResultScreens,
+  reportOverlayUp,
+  portIsShowing,
+  returnToPort,
+  clickGameStart,
+  gameNotStarted,
+  LOGIN_START,
+  refreshExpeditionState,
+  sawPortRecently,
+  forgetScreen,
+  apiScreen,
+  pressStep,
+  WAIT_MS,
+  readiness,
+  REQUIRED,
+  fleetAnchor,
+  missionAnchor,
+}

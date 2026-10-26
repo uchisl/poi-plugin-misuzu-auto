@@ -1,0 +1,414 @@
+'use strict'
+
+/**
+ * Automatic docking (入渠) without recorded macros.
+ *
+ * Flow, per damaged ship:
+ *
+ *   母港 → 「入渠」 → pick one of the *first three* slots → pick the ship →
+ *   入渠開始 → back to the port
+ *
+ * Why only three slots: the fourth is left to the player, who may be holding it for
+ * a ship of their own choosing.  The plugin therefore treats slots 1–3 as "mine" and
+ * never touches the fourth.
+ *
+ * Success is judged from poi's dock data (`api_ndock`), not from a server response:
+ * the client does not hand this plugin a usable `api_req_nyukyo/start` event, and
+ * guessing from clicks produced false failures.
+ */
+
+const bridge = require('./bridge')
+const poi = require('./poi')
+const domain = require('./domain')
+const uiAnchors = require('./ui-anchors')
+const expeditionFlow = require('./expedition-flow')
+const { log } = require('./log')
+const { sleep } = require('./util')
+const pacing = require('./pacing')
+
+/** Dock slots the plugin is allowed to use.  The fourth belongs to the player. */
+const DOCK_SLOTS = [1, 2, 3]
+const AUTO_SLOTS = DOCK_SLOTS.length
+
+/**
+ * Fixed coordinates of the docking screen at 100% zoom.
+ *
+ * Measured from the running client, so no calibration is needed — the 入渠 layout
+ * does not move.  The docks are stacked *vertically*: slot 1 sits at (380, 245) and
+ * slot 2 at (380, 370), i.e. one pitch of 125 px apart.
+ */
+const DOCK_UI = {
+  entry: { gx: 182, gy: 540 },
+  slot1: { gx: 380, gy: 245 },
+  /** vertical distance between two dock slots */
+  slotPitch: 125,
+  shipList1: { gx: 800, gy: 205 },
+  /** vertical distance between two rows of the repair list */
+  shipRowPitch: 45,
+  confirm: { gx: 1020, gy: 655 },
+  /** second confirmation dialog that appears after 入渠開始 */
+  confirm2: { gx: 760, gy: 600 },
+}
+
+/** Wait ceiling for a screen change, matching the expedition flow. */
+const WAIT_MS = 6000
+
+/**
+ * One flow at a time across the whole plugin.
+ *
+ * Shared with the expedition flow through a tiny module-level lock: docking and
+ * dispatching both click the same bottom bar, and running them together is exactly
+ * how buttons end up pressed twice.
+ */
+let dockRunning = false
+
+async function waitFor(name, timeoutMs = WAIT_MS, intervalMs = 350) {
+  const deadline = Date.now() + timeoutMs
+  let last = { ok: false, score: 0 }
+  while (Date.now() < deadline) {
+    last = await uiAnchors.verify(bridge, name, { local: true }).catch(() => ({ ok: false, score: 0 }))
+    if (last.ok) return last
+    await sleep(intervalMs)
+  }
+  return last
+}
+
+/** Press an anchor once, without a screenshot first (a capture swallows the click). */
+async function press(name, label) {
+  bridge.assertNotStopped()
+  const result = await uiAnchors.click(bridge, name, { verify: false, coordFallback: true, guardMs: 0 })
+  log.info(`${label}：点击 (${result.clicked.gx}, ${result.clicked.gy})`)
+  return result
+}
+
+/** Which of the automatic slots are free, according to the game. */
+function freeAutoSlots() {
+  const docks = poi.getDockStatus() || []
+  return docks.filter(dock => DOCK_SLOTS.includes(Number(dock.id)) && !dock.shipId)
+}
+
+/** Docks whose timer has run out but whose ship the client still reports. */
+function finishedSlots() {
+  const docks = poi.getDockStatus() || []
+  return docks.filter(dock => dock.due)
+}
+
+/**
+ * Make the client notice repairs that have finished.
+ *
+ * A dock keeps reporting its ship after the timer expires; the game only clears it when
+ * it refetches the port.  Opening 出撃 and coming straight back does exactly that, the
+ * same visit the expedition flow uses for its own refresh.
+ *
+ * @returns {Promise<{ok: boolean, changed: boolean, reason?: string}>}
+ */
+async function refreshDockState() {
+  const before = (poi.getDockStatus() || []).map(dock => `${dock.id}:${dock.shipId}`).join(',')
+  const flow = require('./expedition-flow')
+  log.info('入渠计时已到，进出撃刷新状态')
+  const result = await flow.refreshExpeditionState()
+  const after = (poi.getDockStatus() || []).map(dock => `${dock.id}:${dock.shipId}`).join(',')
+  if (before !== after) {
+    log.info('入渠栏位已刷新（有舰娘出渠）')
+    return { ok: true, changed: true }
+  }
+  return { ok: Boolean(result && result.ok), changed: false, reason: result && result.reason }
+}
+
+/**
+ * How many ships still need a dock.
+ *
+ * The *order* is the game's business: its repair list is already sorted worst-damage
+ * first, and the plugin simply presses the first entry.  So this only answers "is
+ * there anything to do", it does not try to reproduce the game's ordering.
+ *
+ * The scan covers every ship in the roster, not just the ones in a deck: a ship
+ * resting outside a fleet can be damaged too, and it is a legitimate repair target.
+ * Ships currently *sailing* are excluded — docking them would rip a ship out of a
+ * fleet that is on an expedition.
+ */
+function shipsNeedingRepair(thresholdPercent) {
+  const threshold = Number(thresholdPercent) || 50
+  const docked = dockedShipIds()
+  const sailing = sailingShipIds()
+  const out = []
+  for (const ship of domain.candidateShips() || []) {
+    const maxHp = Number(ship.maxHp) || 0
+    const hp = Number(ship.hp) || 0
+    if (!maxHp) continue
+    const ratio = (hp / maxHp) * 100
+    if (ratio >= threshold) continue
+    if (docked.has(Number(ship.id))) continue
+    if (sailing.has(Number(ship.id))) continue
+    out.push({ id: Number(ship.id), name: ship.name || `#${ship.id}`, ratio })
+  }
+  return out
+}
+
+/** Ships belonging to a deck that is currently away on an expedition. */
+function sailingShipIds() {
+  const out = new Set()
+  for (const deck of poi.getFleets() || []) {
+    const mission = poi.fleetMission(deck)
+    // state 1 = sailing, 2 = returned but not yet reported
+    if (mission.state !== 1 && mission.state !== 2) continue
+    for (const id of deck.api_ship || []) {
+      const n = Number(id)
+      if (n > 0) out.add(n)
+    }
+  }
+  return out
+}
+
+/** Backwards-compatible alias used by the panel. */
+function damagedShips(thresholdPercent) {
+  return shipsNeedingRepair(thresholdPercent)
+}
+
+/**
+ * Which list row holds a given ship.
+ *
+ * The repair list is ordered by damage, and — importantly — it still contains ships
+ * that are *already* in a dock.  So the row index must be counted against every
+ * damaged ship, not just the repairable ones: a docked ship keeps its place at the
+ * top, and skipping it would make the flow press the wrong row.
+ *
+ * @param {number} shipId target ship
+ * @param {number} thresholdPercent damage threshold the list is filtered by
+ * @returns {number} 0-based row index, or -1 when the ship is not in the list
+ */
+function repairListRow(shipId, thresholdPercent) {
+  const threshold = Number(thresholdPercent) || 50
+  const rows = (domain.candidateShips() || [])
+    .filter(ship => {
+      const maxHp = Number(ship.maxHp) || 0
+      if (!maxHp) return false
+      return (Number(ship.hp) / maxHp) * 100 < threshold
+    })
+    .slice()
+    .sort((a, b) => Number(a.hp) / Number(a.maxHp) - Number(b.hp) / Number(b.maxHp))
+  return rows.findIndex(ship => Number(ship.id) === Number(shipId))
+}
+
+/** Is the game showing the dock screen? */
+async function detectDockScreen() {
+  // No anchors are needed: the dock screen is recognised by whether the fleet
+  // summary (port) is gone.  A screenshot of the top-left resource bar decides it.
+  const frame = await uiAnchors.grabFrame(bridge)
+  const portButton = uiAnchors.ready('port.sortie')
+    ? await uiAnchors.verify(bridge, 'port.sortie', { frame, local: true }).catch(() => ({ ok: false }))
+    : { ok: false }
+  if (portButton.ok) return { screen: 'port' }
+  return { screen: 'other' }
+}
+
+/** Click a fixed game-space point. */
+async function tap(point, label) {
+  bridge.assertNotStopped()
+  await bridge.clickGameDirect(point.gx, point.gy, { source: label, force: true })
+  // Park the cursor: a button left under the pointer animates, and the next screen's
+  // template match reads that animation as 'not the screen I expected'.
+  await bridge.hoverAway().catch(() => {})
+  return point
+}
+
+/** Get from the port into the docking screen. */
+async function goToDock(maxSteps = 6) {
+  let clicks = 0
+  for (let i = 0; i < maxSteps; i += 1) {
+    // Only `api_get_member/ndock` proves we arrived — the dock screen has no element
+    // unique enough to template, and guessing from pixels made the flow press slot 1
+    // while still on the port.
+    if (expeditionFlow.apiScreen().screen === 'dock') {
+      log.info('已进入入渠界面（api_get_member/ndock）')
+      return { ok: true, screen: 'dock' }
+    }
+
+    // The 入渠 button only exists on the port.  If the port is not showing, go home
+    // first instead of clicking a coordinate that means something else.
+    const state = await detectDockScreen()
+    if (state.screen !== 'port') {
+      await expeditionFlow.returnToPort().catch(() => {})
+      await pacing.pause(1000)
+      continue
+    }
+
+    if (clicks >= 2) {
+      // pressing 入渠 repeatedly is pointless; give the client a moment to answer
+      await pacing.pause(1500)
+      continue
+    }
+    await tap(DOCK_UI.entry, '母港「入渠」')
+    clicks += 1
+    await pacing.pause(2000)
+  }
+  return {
+    ok: false,
+    reason: expeditionFlow.apiScreen().screen === 'dock' ? '' : '没有进入入渠界面（未收到 api_get_member/ndock）',
+  }
+}
+
+/**
+ * Repair the worst-damaged ship into one dock slot.
+ *
+ * The target is *not* chosen here: the game's repair list is already sorted with the
+ * most damaged ship first, so the flow presses the first row and lets the client
+ * decide.  That is both simpler and always agrees with what the player sees.
+ *
+ * @param {number} slot dock slot number (1..3)
+ * @returns {Promise<{ok: boolean, picked?: string, reason?: string}>}
+ */
+async function dockShip(slot, thresholdPercent) {
+  // Refuse to click blind: the slot/ship/confirm coordinates only mean something on
+  // the dock screen, and pressing them from the port hits unrelated buttons.
+  if (expeditionFlow.apiScreen().screen !== 'dock') {
+    const entered = await goToDock()
+    if (!entered.ok) return { ok: false, reason: entered.reason }
+  }
+
+  // Pick the worst ship that is not already docked.  The list still shows docked
+  // ships at the top, so the row to press is the target's index among *all* damaged
+  // ships — pressing row 1 again would re-select the ship docked a moment ago.
+  const target = shipsNeedingRepair(thresholdPercent)
+    .slice()
+    .sort((a, b) => a.ratio - b.ratio)[0]
+  if (!target) return { ok: false, reason: '没有需要修理的舰娘' }
+  const row = repairListRow(target.id, thresholdPercent)
+  if (row < 0) return { ok: false, reason: `在修理列表里找不到 ${target.name}` }
+
+  const before = dockedShipIds()
+
+  // the docks are stacked vertically: slot N sits (N-1) pitches below slot 1
+  const slotPoint = {
+    gx: DOCK_UI.slot1.gx,
+    gy: DOCK_UI.slot1.gy + (slot - 1) * DOCK_UI.slotPitch,
+  }
+  await tap(slotPoint, `入渠栏位 ${slot}`)
+  await pacing.pause(1400)
+
+  const rowPoint = {
+    gx: DOCK_UI.shipList1.gx,
+    gy: DOCK_UI.shipList1.gy + row * DOCK_UI.shipRowPitch,
+  }
+  await tap(rowPoint, `选择列表第 ${row + 1} 行：${target.name}`)
+  await pacing.pause(1200)
+
+  await tap(DOCK_UI.confirm, '入渠開始')
+  await pacing.pause(1400)
+
+  // 入渠開始 raises a second confirmation dialog; the repair only starts once that
+  // is accepted, which is why pressing 入渠開始 alone left the docks empty.
+  await tap(DOCK_UI.confirm2, '确认入渠（二次确认）')
+  await pacing.pause(1400)
+
+  const confirmed = await waitForDockStart(null, before, 8000)
+  if (!confirmed.ok) return { ok: false, reason: confirmed.reason }
+
+  // report which ship actually went in, so the log is readable
+  const docks = poi.getDockStatus() || []
+  const occupied = docks.find(dock => Number(dock.id) === Number(slot))
+  const shipId = occupied ? Number(occupied.shipId) : 0
+  const ship = shipId ? (domain.candidateShips() || []).find(s => Number(s.id) === shipId) : null
+  const picked = ship ? ship.name : shipId ? `#${shipId}` : ''
+  log.info(`入渠完成：${picked || '舰娘'} → 栏位 ${slot}`)
+  return { ok: true, picked }
+}
+
+function dockedShipIds() {
+  const docks = poi.getDockStatus() || []
+  return new Set(docks.map(dock => Number(dock.shipId)).filter(Boolean))
+}
+
+/** Wait until poi reports the ship occupying a dock. */
+async function waitForDockStart(shipId, before, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const docks = poi.getDockStatus() || []
+    if (shipId) {
+      const docked = docks.find(dock => Number(dock.shipId) === Number(shipId))
+      if (docked) return { ok: true, dockId: Number(docked.id) }
+    }
+    // a dock that was empty before and is occupied now is proof enough
+    if (dockedShipIds().size > before.size) return { ok: true, dockId: 0 }
+    await sleep(400)
+  }
+  return { ok: false, reason: '入渠后游戏数据没有出现该舰娘，可能没有真的开始修理' }
+}
+
+/**
+ * Repair everything that needs it, within the three automatic slots.
+ *
+ * @returns {Promise<{ok: boolean, repaired: string[], reason?: string}>}
+ */
+async function repairAll(thresholdPercent) {
+  if (dockRunning) return { ok: false, repaired: [], reason: '入渠流程已在执行' }
+  const live = require('./settings').settings.get()
+  if (!live.master) return { ok: false, repaired: [], reason: '总开关已关闭，未执行' }
+  dockRunning = true
+  const repaired = []
+  try {
+    const free = freeAutoSlots()
+    if (!free.length) return { ok: false, repaired, reason: '前三个入渠栏位都在使用中' }
+    // The game's repair list is already ordered worst-damage first, so the plugin
+    // fills each free slot by simply taking the first entry.  It never sorts or
+    // picks by name — that ordering is the client's job, not ours.
+    const needed = shipsNeedingRepair(thresholdPercent)
+    if (!needed.length) return { ok: false, repaired, reason: '没有需要修理的舰娘' }
+
+    const entered = await goToDock()
+    if (!entered.ok) return { ok: false, repaired, reason: entered.reason }
+
+    for (let i = 0; i < free.length; i += 1) {
+      const slot = Number(free[i].id)
+      if (!DOCK_SLOTS.includes(slot)) continue
+      const result = await dockShip(slot, thresholdPercent)
+      if (result.ok) repaired.push(result.picked || `栏位 ${slot}`)
+      else {
+        log.warn(`入渠失败（栏位 ${slot}）：${result.reason}`)
+        if (!repaired.length) return { ok: false, repaired, reason: result.reason }
+        break
+      }
+    }
+    return { ok: repaired.length > 0, repaired }
+  } finally {
+    dockRunning = false
+    // leave the game on the port so the next flow starts clean
+    if (uiAnchors.ready('port.home')) {
+      await uiAnchors.click(bridge, 'port.home', { verify: false }).catch(() => {})
+      await sleep(600)
+    }
+  }
+}
+
+/** Is the plugin allowed to use this slot? */
+function isAutoSlot(slotId) {
+  return DOCK_SLOTS.includes(Number(slotId))
+}
+
+/**
+ * Is a docking flow running right now?
+ *
+ * The engine's idle tidy-up asks this before pressing 「母港」.  It previously only
+ * knew about its own flows, so it pressed 母港 in the middle of a dock cycle and the
+ * next ship never went in.
+ */
+function isBusy() {
+  return dockRunning
+}
+
+module.exports = {
+  DOCK_SLOTS,
+  AUTO_SLOTS,
+  isAutoSlot,
+  isBusy,
+  repairAll,
+  dockShip,
+  repairListRow,
+  shipsNeedingRepair,
+  damagedShips,
+  freeAutoSlots,
+  finishedSlots,
+  refreshDockState,
+  detectDockScreen,
+  goToDock,
+}

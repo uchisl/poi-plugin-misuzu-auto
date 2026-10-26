@@ -1,0 +1,424 @@
+'use strict'
+
+/**
+ * Driving the quest screen.
+ *
+ * The split is deliberate:
+ *
+ *   - **What to do** comes from data. `api_get_member/questlist` reports every quest with
+ *     its number, category, type and state, and `api_req_quest/start` /
+ *     `api_req_quest/clearitemget` report the results.  None of that has to be read off
+ *     the screen.
+ *   - **Where to press** comes from the fixed layout.  A quest row is itself the button,
+ *     so pressing row *n* of page *p* acts on whichever quest the client put there.
+ *
+ * The two are joined by the list order: `api_get_member/questlist` returns the quests in
+ * the same order they are drawn, so the *n*-th quest in a tab's list is the *n*-th row.
+ * That ordering is verified after the fact — every press is followed by an API call whose
+ * body says which quest it applied to, and a mismatch is reported instead of being
+ * assumed good.
+ */
+
+const poi = require('./poi')
+const bridge = require('./bridge')
+const uiAnchors = require('./ui-anchors')
+const pacing = require('./pacing')
+const { log } = require('./log')
+const { sleep } = require('./util')
+const questData = require('./quest-data')
+const questPlan = require('./quest-plan')
+const questUi = require('./quest-ui')
+
+/** Guard so quest flows never overlap. */
+let busy = false
+function isBusy() {
+  return busy
+}
+
+/** Click a fixed game-space point. */
+async function tap(point, label) {
+  bridge.assertNotStopped()
+  await bridge.clickGameDirect(point.gx, point.gy, { source: label, force: true })
+  // Park the cursor: a button left under the pointer animates, and the next screen's
+  // template match reads that animation as 'not the screen I expected'.
+  await bridge.hoverAway().catch(() => {})
+  return point
+}
+
+/** The last quest-list response seen, cached so a tab read is not paid twice. */
+let lastList = null
+
+/**
+ * Remember every quest list the client reports.
+ *
+ * Installed once.  The game sends one of these per tab, and each carries the whole tab in
+ * `api_list`, so this is where the row-to-quest mapping comes from.
+ */
+function installQuestWatcher() {
+  if (installQuestWatcher.done) return
+  installQuestWatcher.done = true
+  poi.onResponse(detail => {
+    if (!detail || !detail.path) return
+    if (!detail.path.endsWith('api_get_member/questlist')) return
+    const body = detail.body || {}
+    const list = Array.isArray(body.api_list) ? body.api_list : []
+    lastList = {
+      at: Date.now(),
+      tabId: Number(body.api_tab_id) || 0,
+      quests: list.map(item => questData.normalise(item)),
+      activeNum: Number(body.api_count) || 0,
+    }
+    // feed the shared cache too, so the engine's task and the panel see the same list
+    questData.remember(list)
+  })
+}
+
+/**
+ * Enter the quest screen and clear the artwork that covers it.
+ *
+ * The illustration down the right-hand side is drawn on top and eats every click aimed at
+ * the list, so nothing works until it is dismissed.  A tap anywhere closes it, over about
+ * two seconds; this waits out the animation before returning, so the caller can press a
+ * tab or a row straight away.
+ *
+ * @returns {Promise<{ok: boolean, listed: boolean, reason?: string}>}
+ */
+async function openQuestScreen() {
+  installQuestWatcher()
+  const before = Date.now()
+  await tap(questUi.QUEST_ENTRY, '母港「任務」')
+  await pacing.pause(1200)
+
+  // dismissing the artwork also happens to be what makes the client send its first list,
+  // so the same tap serves both purposes
+  await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
+  await sleep(questUi.QUEST_DISMISS_MS)
+
+  const deadline = Date.now() + 4000
+  while (Date.now() < deadline) {
+    if (lastList && lastList.at >= before) return { ok: true, listed: true }
+    await sleep(250)
+  }
+  // the screen is usable even when the list did not arrive; the caller decides what to do
+  return { ok: true, listed: false }
+}
+
+/**
+ * Ask for a fresh quest list by opening the quest screen.
+ *
+ * There is no way to request the list directly; the client asks for it when the screen is
+ * opened.  A short wait follows for the response, because the screen is drawn before the
+ * data arrives.
+ *
+ * @returns {Promise<{ok: boolean, quests?: object[], reason?: string}>}
+ */
+async function refreshQuestList(timeoutMs = 6000) {
+  const opened = await openQuestScreen()
+  if (!opened.ok) return { ok: false, reason: opened.reason }
+  if (opened.listed) return { ok: true, quests: (lastList && lastList.quests) || [], tabId: lastList && lastList.tabId }
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (lastList) return { ok: true, quests: lastList.quests, tabId: lastList.tabId }
+    await sleep(300)
+  }
+  return { ok: false, reason: '没有收到任务列表（api_get_member/questlist）' }
+}
+
+/**
+ * Open one category tab and read the quests it holds.
+ *
+ * @param {string} key tab key from `quest-ui`
+ * @returns {Promise<{ok: boolean, quests: object[], reason?: string}>}
+ */
+async function readTab(key) {
+  const entry = questUi.tab(key)
+  if (!entry) return { ok: false, quests: [], reason: `没有「${key}」这个分类` }
+  installQuestWatcher()
+  const before = Date.now()
+  await tap({ gx: entry.gx, gy: entry.gy }, `任务分类「${entry.label}」`)
+  await pacing.pause(1200)
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    if (lastList && lastList.at >= before) return { ok: true, quests: lastList.quests }
+    await sleep(250)
+  }
+  // switching to the category that is already showing sends nothing; the caller's list is
+  // still valid in that case, so this is reported rather than treated as a failure
+  return { ok: false, quests: [], reason: `「${entry.label}」没有返回任务列表` }
+}
+
+/**
+ * Open a page of the current tab and press one row.
+ *
+ * The page is reached through the pager, the same one the ship picker uses.  The row index
+ * is *within the page*, because that is what the screen shows.
+ *
+ * @param {number} index 0-based index into the tab's list
+ * @param {string} source label for the click log
+ */
+async function pressRow(index, source) {
+  const page = questUi.pageOf(index)
+  const paged = await goToPage(page)
+  if (!paged.ok) return { ok: false, reason: paged.reason }
+  await tap(questUi.rowPoint(index), `${source}（第 ${page} 页第 ${(index % questUi.ROWS_PER_PAGE) + 1} 行）`)
+  return { ok: true }
+}
+
+/**
+ * Turn the quest pager to a page, verifying from the numbers rather than trusting the tap.
+ *
+ * The bar is read the same way as the ship picker's; only the geometry differs.
+ *
+ * @param {number} page 1-based
+ */
+async function goToPage(page) {
+  const pager = require('./formation-pager')
+  for (let guard = 0; guard < 5; guard += 1) {
+    const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
+    if (!frame) return { ok: false, reason: '抓不到画面' }
+    const bar = pager.readPager(frame, questUi.QUEST_PAGER)
+    if (!bar || !bar.leftPage) {
+      // a freshly opened tab always starts on page 1, so page 1 needs no pager
+      if (page === 1) return { ok: true, assumed: 'page1' }
+      await sleep(600)
+      continue
+    }
+    if (bar.currentPage === page) return { ok: true }
+    const slot = pager.slotForPage(bar, page)
+    if (slot < 0) {
+      const forward = page > bar.currentPage
+      const step = forward ? questUi.QUEST_PAGER.xs.length - 1 : 0
+      await tap({ gx: questUi.QUEST_PAGER.xs[step], gy: questUi.QUEST_PAGER.y }, `任务翻页 → 第 ${bar.leftPage + step} 页`)
+      await pacing.pause(900)
+      continue
+    }
+    await tap({ gx: questUi.QUEST_PAGER.xs[slot], gy: questUi.QUEST_PAGER.y }, `任务页码 → 第 ${page} 页`)
+    await pacing.pause(900)
+  }
+  return { ok: false, reason: `没能翻到第 ${page} 页` }
+}
+
+/**
+ * Collect one finished quest's reward.
+ *
+ * `api_req_quest/clearitemget` is the request and carries no quest number, so — exactly as
+ * for accepting — the proof is the quest's own state afterwards: a collected quest leaves
+ * the list entirely.
+ *
+ * @param {object} quest normalised quest
+ * @param {number} index its 0-based position in the tab it is shown under
+ */
+async function claimReward(quest, index) {
+  const response = poi.onceResponse(
+    detail => detail && detail.path && detail.path.endsWith('api_req_quest/clearitemget'),
+    12000,
+  )
+  response.catch(() => {})
+  const pressed = await pressRow(index, `领取 ${questData.label(quest)}`)
+  if (!pressed.ok) return { ok: false, reason: pressed.reason }
+
+  let responded = false
+  try {
+    await response
+    responded = true
+  } catch (_) {
+    /* the state check below is what actually decides */
+  }
+
+  // a collected quest is removed from the list rather than flagged, hence `null`
+  const settled = await waitForQuestState(quest.no, null, 8000)
+  if (settled.ok) {
+    log.info(`任务奖励已领取：${questData.label(quest)}`)
+    return { ok: true, questNo: quest.no }
+  }
+  return {
+    ok: false,
+    reason: responded
+      ? `请求已被受理，但${settled.reason}`
+      : `点击「${questData.label(quest)}」后既没有收到领奖响应，状态也没有变化`,
+  }
+}
+
+/**
+ * Confirm that a quest really changed state, by re-reading the list.
+ *
+ * Neither `api_req_quest/start` nor `api_req_quest/clearitemget` says *which* quest it
+ * applied to — their bodies carry only `api_result` and `api_result_msg`.  An earlier
+ * version of this file filled the missing number in from the quest it meant to act on,
+ * which meant the check always passed and reported success even when nothing had happened.
+ *
+ * The only trustworthy proof is the quest's own `api_state` afterwards:
+ *
+ *   accept  → the quest must move from 1 (未接取) to 2 (進行中)
+ *   collect → the quest must leave the list, or at least drop out of state 3
+ *
+ * @param {number} no quest number
+ * @param {number} expected the state it must reach
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ok: boolean, state?: number, reason?: string}>}
+ */
+async function waitForQuestState(no, expected, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs
+  let last = null
+  while (Date.now() < deadline) {
+    const found = questData.known().find(item => Number(item.no) === Number(no))
+    last = found ? found.state : null
+    if (expected === null) {
+      // collected quests disappear; treat "gone" as the success case
+      if (!found) return { ok: true, state: null }
+    } else if (last === expected) {
+      return { ok: true, state: last }
+    }
+    await sleep(400)
+  }
+  return { ok: false, state: last, reason: `#${no} 状态没有变成 ${expected}（当前 ${last === null ? '已消失' : last}）` }
+}
+
+/**
+ * Accept one quest.
+ *
+ * `api_req_quest/start` is the request; the quest's own state is the proof.
+ *
+ * @param {object} quest normalised quest
+ * @param {number} index its 0-based position in the tab it is shown under
+ */
+async function acceptQuest(quest, index) {
+  const response = poi.onceResponse(detail => detail && detail.path && detail.path.endsWith('api_req_quest/start'), 12000)
+  response.catch(() => {})
+  const pressed = await pressRow(index, `接取 ${questData.label(quest)}`)
+  if (!pressed.ok) return { ok: false, reason: pressed.reason }
+
+  let responded = false
+  try {
+    await response
+    responded = true
+  } catch (_) {
+    /* fall through: the state check below is what actually decides */
+  }
+
+  // the click may land a moment before the client catches up, hence the wait
+  const settled = await waitForQuestState(quest.no, questData.STATE.IN_PROGRESS, 8000)
+  if (settled.ok) {
+    log.info(`已接取任务：${questData.label(quest)}`)
+    return { ok: true, questNo: quest.no }
+  }
+  return {
+    ok: false,
+    reason: responded
+      ? `请求已被受理，但${settled.reason}`
+      : `点击「${questData.label(quest)}」后既没有收到接取响应，状态也没有变化`,
+  }
+}
+
+/**
+ * Leave the quest screen and go back to the port.
+ *
+ * The quest screen has its own 母港 button in its bottom-left corner; the port's 母港
+ * coordinate does nothing here.  Every quest action ends with this, because leaving the
+ * client on the quest screen stops every other flow from finding the port.
+ *
+ * @returns {Promise<{ok: boolean}>}
+ */
+async function leaveQuestScreen() {
+  try {
+    await tap(questUi.QUEST_HOME, '任务页「母港」')
+    await pacing.pause(1500)
+    const flow = require('./expedition-flow')
+    // the port is the proof, not the click
+    return { ok: await flow.portIsShowing().catch(() => true) }
+  } catch (err) {
+    log.warn(`离开任务页失败：${err && err.message}`)
+    return { ok: false }
+  }
+}
+
+/**
+ * Locate a quest in the tab that shows it.
+ *
+ * @returns {{tab: string, index: number}|null} the tab key and 0-based index within it
+ */
+function locate(quests, target) {
+  const index = quests.findIndex(item => Number(item.no) === Number(target.no))
+  if (index < 0) return null
+  // the tab is chosen by type; 単発 covers the one-off quests, everything else falls to 全部
+  const entry = questUi.tabForType(target.type)
+  return { tab: entry ? entry.key : 'all', index }
+}
+
+/**
+ * Do one thing: collect a finished quest, or accept a new one.
+ *
+ * Called by the engine once per tick, so it does exactly one action and returns.  The
+ * decision of *which* action is `quest-plan`, which is pure and separately tested.
+ *
+ * @param {{maxAccept?: number}} [options]
+ * @returns {Promise<{ok: boolean, action?: string, quest?: object, reason?: string}>}
+ */
+async function runOne(options = {}) {
+  if (busy) return { ok: false, reason: '任务流程已在执行' }
+  const live = require('./settings').settings.get()
+  if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
+  busy = true
+  try {
+    // the list has to be current: a quest accepted or collected since the last read would
+    // make the row mapping wrong, and the whole design rests on that mapping
+    const fresh = await refreshQuestList()
+    if (!fresh.ok) return { ok: false, reason: fresh.reason }
+
+    const decision = questPlan.nextAction(fresh.quests, {
+      freeSlots: questData.freeSlots(),
+      maxAccept: options.maxAccept || 1,
+    })
+    if (!decision) {
+      log.info('没有需要处理的任务')
+      return { ok: true, action: 'none' }
+    }
+
+    const spot = locate(fresh.quests, decision.quest)
+    if (!spot) return { ok: false, reason: `列表里找不到 ${questData.label(decision.quest)}` }
+
+    // re-read on the chosen tab, because the row index must come from the list the tab
+    // actually shows rather than from the combined one
+    const tabRead = await readTab(spot.tab)
+    if (tabRead.ok) {
+      const local = tabRead.quests.findIndex(item => Number(item.no) === Number(decision.quest.no))
+      if (local >= 0) spot.index = local
+    }
+
+    const result =
+      decision.action === 'claim'
+        ? await claimReward(decision.quest, spot.index)
+        : await acceptQuest(decision.quest, spot.index)
+
+    if (!result.ok) {
+      log.warn(`任务操作失败：${result.reason}`)
+      // still go home: leaving the client on the quest screen blocks every other flow
+      await leaveQuestScreen()
+      return { ok: false, action: decision.action, quest: decision.quest, reason: result.reason }
+    }
+    await leaveQuestScreen()
+    return { ok: true, action: decision.action, quest: decision.quest }
+  } finally {
+    busy = false
+  }
+}
+
+module.exports = {
+  QUEST_ENTRY: questUi.QUEST_ENTRY,
+  QUEST_DISMISS_TAP: questUi.QUEST_DISMISS_TAP,
+  QUEST_TABS: questUi.QUEST_TABS,
+  QUEST_ROWS: questUi.QUEST_ROWS,
+  ROWS_PER_PAGE: questUi.ROWS_PER_PAGE,
+  QUEST_PAGER: questUi.QUEST_PAGER,
+  isBusy,
+  installQuestWatcher,
+  openQuestScreen,
+  refreshQuestList,
+  readTab,
+  goToPage,
+  claimReward,
+  acceptQuest,
+  waitForQuestState,
+  locate,
+  runOne,
+}

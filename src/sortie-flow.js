@@ -1,0 +1,1015 @@
+﻿'use strict'
+
+/**
+ * Remote sorties.
+ *
+ * The shape of a run is fixed by the client: 母港 → 出撃 → 海域 → 決定 → 艦隊 → 出撃 → 陣型
+ * → battle → 戦闘結果 → 進撃/撤退 → 母港.  What varies is how many taps each screen needs:
+ * the battle-result sequence is longer when a ship drops, and a compass animation has to be
+ * cleared before the next step.  So nothing here counts taps.  Each wait watches for the
+ * thing it is actually waiting for:
+ *
+ *   - an API response (`api_req_map/start`, `api_req_sortie/battle`, …), which is the
+ *     client's own announcement that a step happened;
+ *   - or, where the client sends nothing, a change in what is on screen.
+ *
+ * The 大破 rule is enforced in `sortie-plan` before every advance, and this module refuses
+ * to press 進撃 when it says retreat.
+ */
+
+const poi = require('./poi')
+const bridge = require('./bridge')
+const uiAnchors = require('./ui-anchors')
+const pacing = require('./pacing')
+const domain = require('./domain')
+const guard = require('./guard')
+const { log } = require('./log')
+const { sleep } = require('./util')
+const sortieUi = require('./sortie-ui')
+const sortiePlan = require('./sortie-plan')
+const battleDamage = require('./battle-damage')
+const { resultNextShowing, RESULT_NEXT_AT } = require('./result-next')
+const choiceScreen = require('./choice-screen')
+const { compassShowing, compassTap } = require('./compass-screen')
+const nightScreen = require('./night-screen')
+const fs = require('fs')
+const path = require('path')
+const png = require('./vision/png')
+const { match } = require('./vision/match')
+
+/**
+ * How close the prompt has to match before the formation screen is believed to be up.
+ *
+ * Measured across 37 saved frames: the three formation screenshots score 1.000 at (414,604)
+ * and every other frame scores 0.000.  Anything above a shallow threshold separates them, so
+ * this is set high enough that a partially drawn prompt does not count — a half-faded prompt
+ * means the screen is still animating, and pressing then loses the press.
+ */
+const FORMATION_PROMPT_SCORE = 0.8
+
+const FORMATION_PROMPT_FILE = path.join(__dirname, '..', 'assets', 'templates', 'formation-prompt.png')
+
+let formationPromptCache
+
+/**
+ * The prompt template, loaded once.
+ *
+ * Returns `null` when the file is missing, which makes the caller refuse to act rather than
+ * fall back to a colour count that is known to misfire.
+ */
+function formationPrompt() {
+  if (formationPromptCache !== undefined) return formationPromptCache
+  try {
+    if (!fs.existsSync(FORMATION_PROMPT_FILE)) {
+      log.warn('阵型提示模板缺失：assets/templates/formation-prompt.png')
+      formationPromptCache = null
+      return null
+    }
+    formationPromptCache = png.decode(fs.readFileSync(FORMATION_PROMPT_FILE))
+  } catch (err) {
+    log.warn(`阵型提示模板读取失败：${err.message}`)
+    formationPromptCache = null
+  }
+  return formationPromptCache
+}
+
+
+/** Guard so two sorties never overlap. */
+let busy = false
+function isBusy() {
+  return busy
+}
+
+/**
+ * True while a run was started by hand.
+ *
+ * The master switch governs automatic behaviour; a button the player pressed is an
+ * explicit instruction, so its clicks pass through the bridge's `manual` escape.
+ */
+let manualRun = false
+
+/** Click a fixed game-space point. */
+async function tap(point, label) {
+  bridge.assertNotStopped()
+  if (!point) throw new Error(`坐标未测量：${label}`)
+  await bridge.clickGameDirect(point.gx, point.gy, { source: label, force: true, manual: manualRun })
+  await bridge.hoverAway().catch(() => {})
+  return point
+}
+
+/** Paths that mean "the sortie really started". */
+const SORTIE_START_PATHS = ['api_req_map/start', 'api_req_map/next']
+/** Paths that mean "the fight is over" — the client's own announcement, not the start. */
+const RESULT_PATHS = ['api_req_sortie/battleresult', 'api_req_combined_battle/battleresult']
+/**
+ * Every response path that belongs to a fight.
+ *
+ * This is the one list; `guard.js` keeps its own copy for the damage check, and the two are
+ * asserted to agree by a test, because a path missing from here is silently dropped by the
+ * watchers — `battleresult` was missing until it was noticed that the result counter stayed at
+ * zero for every battle.
+ */
+const BATTLE_PATHS = [
+  'api_req_sortie/battle',
+  'api_req_sortie/ld_airbattle',
+  'api_req_sortie/airbattle',
+  'api_req_battle_midnight/battle',
+  'api_req_battle_midnight/sp_midnight',
+  'api_req_combined_battle/battle',
+  'api_req_combined_battle/battle_water',
+  'api_req_combined_battle/ld_airbattle',
+  'api_req_combined_battle/midnight_battle',
+  'api_req_combined_battle/sp_midnight',
+  'api_req_combined_battle/ec_battle',
+  'api_req_combined_battle/ec_midnight_battle',
+  'api_req_air_corps/airbattle',
+  // The result packets are part of the fight too.  Leaving them out made the result counter
+  // read zero for every battle and kept `rememberBattle` from ever being called, so the panel
+  // kept showing poi's pre-battle HP.
+  'api_req_sortie/battleresult',
+  'api_req_combined_battle/battleresult',
+]
+
+/** Resolve when one of the given path suffixes arrives, or reject on timeout. */
+function waitForResponse(suffixes, timeoutMs) {
+  return poi.onceResponse(
+    detail => {
+      const path = String((detail && detail.path) || '')
+      return suffixes.some(suffix => path.endsWith(suffix))
+    },
+    timeoutMs,
+  )
+}
+
+/** Would this response be a battle (midnight included)? */
+function isBattlePath(path) {
+  const p = String(path || '')
+  return BATTLE_PATHS.some(suffix => p.endsWith(suffix))
+}
+
+/**
+ * The fleet's ships as the guard needs them.
+ *
+ * poi's `info.ships` is only refreshed when the client receives a full port snapshot, so
+ * right after a battle it still holds the *pre-battle* HP.  Measured directly: during the
+ * result screens it reported 有明 16/16 while the game showed 7/16; only once the fleet was
+ * back at the 母港 did the store catch up.  Deciding to advance on that reading would let a
+ * 大破 fleet keep going, which is the one mistake that sinks ships.
+ *
+ * So the battle response is used instead.  `api_fnowhps` carries our ships' HP *after* the
+ * fight and `api_fdam` the damage dealt, both indexed in deck order — the same data the
+ * 未卜先知 plugin shows while the battle is still playing.
+ */
+function fleetShips(deckId) {
+  const roster = poi.getShips() || {}
+  const ids = domain.deckShipIds(deckId)
+  // the freshest battle numbers, if a battle has been seen for this fleet
+  const latest = lastBattle && lastBattle.deckId === Number(deckId) ? lastBattle : null
+  return ids.map((id, index) => {
+    const ship = roster[id] || roster[String(id)] || {}
+    const master = domain.getDeckShips(deckId).find(item => Number(item.api_id) === Number(id)) || {}
+    const maxHp = Number(
+      latest && latest.maxHps[index] ? latest.maxHps[index] : ship.api_maxhp || master.api_maxhp,
+    ) || 0
+    const hp = Number(
+      latest && latest.nowHps[index] !== undefined ? latest.nowHps[index] : ship.api_nowhp || master.api_nowhp,
+    ) || 0
+    return {
+      id: Number(id),
+      name: master.name || ship.api_name || `#${id}`,
+      hp,
+      maxHp,
+      fromBattle: Boolean(latest),
+    }
+  })
+}
+
+/**
+ * The last battle seen, per deck.
+ *
+ * `api_fnowhps` / `api_fmaxhps` / `api_fdam` are in deck slot order, so they can be zipped
+ * with `deckShipIds`.  Only the first fleet of a normal sortie is reported this way; a
+ * combined fleet uses the `_combined` variants, which are read when present.
+ */
+let lastBattle = null
+
+/** Remember the HP a battle response reports. */
+function rememberBattle(deckId, body) {
+  if (!body) return
+  // `api_f_nowhps` is the fleet as the *phase* began, so on its own it is already out of
+  // date for a packet that reports shelling.  The damage each phase dealt has to be
+  // subtracted; `battle-damage` does that, and it is the only reading available before poi's
+  // store catches up (which only happens once the client refetches the port snapshot).
+  const computed = battleDamage.fleetHpFromBattle(body)
+  if (!computed.ok) return
+  lastBattle = {
+    deckId: Number(deckId),
+    at: Date.now(),
+    nowHps: computed.hp,
+    maxHps: computed.maxHp,
+    damage: computed.taken,
+  }
+}
+
+/** Forget the remembered battle, so a new sortie starts from live data again. */
+function forgetBattle() {
+  lastBattle = null
+}
+
+/**
+ * Which fleet is at sea right now, or `null` when none is.
+ *
+ * poi keeps no store for this, so it is tracked from the responses — and the response that
+ * knows is the *battle* packet, not the map one.  Measured: `api_req_map/start` carries the
+ * cell and area but no `api_deck_id`, while `api_req_sortie/battle` does, and its
+ * `api_f_nowhps` matches that fleet's HP (a 3rd-fleet sortie reported exactly
+ * `[31,18,46,30]`, the 3rd fleet's hulls).
+ *
+ * The deck id is therefore taken from any battle response, and `api_port/port` — the fleet
+ * being home again — clears it.  Until a battle happens the fleet is unknown, which is
+ * honest: guessing from the settings would be wrong exactly when a sortie was started by
+ * hand with a different fleet.
+ */
+let sailingDeck = null
+
+/** Start tracking, so the panel can tell a fleet at sea from one in port. */
+function installSortieWatcher() {
+  if (installSortieWatcher.installed) return
+  installSortieWatcher.installed = true
+  poi.onResponse(detail => {
+    const path = String((detail && detail.path) || '')
+    if (!path) return
+    const body = (detail && detail.body) || {}
+    // battle packets name the fleet that is fighting
+    if (isBattlePath(path)) {
+      let deck = Number(body.api_deck_id)
+      if (!Number.isFinite(deck) || deck <= 0) {
+        // No id in this packet: fall back to matching the hulls it reports against each
+        // fleet's current HP.  A wrong answer here would show the wrong ships, so it is only
+        // used when exactly one fleet matches.
+        deck = deckFromHp(body.api_f_nowhps)
+      }
+      if (deck) {
+        sailingDeck = deck
+        // Record the HP this packet implies.  Doing it here rather than only inside
+        // `settleBattle` means a sortie started by hand still gets accurate numbers: poi's
+        // own store is not refreshed until the client refetches the port snapshot, so
+        // without this the panel would show pre-battle HP for the whole fight.
+        rememberBattle(deck, body)
+      }
+      return
+    }
+    // home again: whatever was sailing has returned
+    if (path.endsWith('api_port/port')) {
+      sailingDeck = null
+      forgetBattle()
+    }
+  })
+}
+
+/**
+ * Which fleet a battle packet's HP list belongs to.
+ *
+ * `api_f_nowhps` is per-ship HP in deck order, so it is a fingerprint of the fleet that
+ * fought.  It is only trusted when a single fleet matches: two fleets with identical HP
+ * would be indistinguishable, and picking one of them would be a guess about which ships
+ * are in danger.
+ *
+ * @param {number[]} nowHps
+ * @returns {number|null}
+ */
+function deckFromHp(nowHps) {
+  if (!Array.isArray(nowHps) || !nowHps.length) return null
+  const roster = poi.getShips() || {}
+  const wanted = nowHps.map(Number).join(',')
+  const matches = []
+  for (const id of [1, 2, 3, 4]) {
+    const hulls = domain
+      .deckShipIds(id)
+      .map(shipId => Number((roster[shipId] || roster[String(shipId)] || {}).api_nowhp) || 0)
+      .join(',')
+    if (hulls === wanted) matches.push(id)
+  }
+  return matches.length === 1 ? matches[0] : null
+}
+
+/**
+ * The fleet the panel should show: the one at sea if a sortie is running, otherwise the
+ * fleet the settings name.
+ *
+ * This matters because the numbers on screen must describe the ships that are actually in
+ * danger — while a sortie is under way the 母港 fleet is not the one taking damage.
+ *
+ * @param {number} [fallback] which fleet to show when nothing is sailing
+ */
+function displayDeck(fallback) {
+  if (sailingDeck) return sailingDeck
+  return Number(fallback) || 1
+}
+
+/** The fleet currently at sea, or `null`. */
+function currentSortieDeck() {
+  return sailingDeck
+}
+
+/**
+ * Tap a spot until the condition says the screen moved on.
+ *
+ * This is how the battle-result sequence and the compass are handled: the number of taps
+ * genuinely varies (a drop adds one, a night battle adds more), so counting is wrong and
+ * watching is right.
+ *
+ * @param {object} point where to tap
+ * @param {Function} settled async predicate, true when the screen is where we want it
+ * @param {{maxTaps?: number, intervalMs?: number, label?: string}} [options]
+ */
+async function tapUntil(point, settled, options = {}) {
+  const maxTaps = options.maxTaps === undefined ? 12 : options.maxTaps
+  const interval = options.intervalMs === undefined ? 1200 : options.intervalMs
+  const label = options.label || '空白点击'
+  for (let i = 0; i < maxTaps; i += 1) {
+    if (await settled()) return { ok: true, taps: i }
+    await tap(point, `${label} ${i + 1}/${maxTaps}`)
+    await pacing.pause(interval)
+  }
+  return { ok: (await settled()) ? true : false, taps: maxTaps }
+}
+
+/**
+ * Is the port showing?
+ *
+ * Delegated to the expedition flow, which owns the strict 出撃 template that distinguishes
+ * the port from the many screens mistaken for it.
+ */
+async function portIsShowing() {
+  const flow = require('./expedition-flow')
+  return flow.portIsShowing()
+}
+
+/**
+ * Start a sortie: 母港 → 海域 → 決定 → 艦隊 → 出撃, and wait for the client to confirm.
+ *
+ * @param {{mapIndex?: number, fleetId?: number}} options
+ * @returns {Promise<{ok: boolean, reason?: string}>}
+ */
+async function beginSortie(options = {}) {
+  const mapIndex = Number(options.mapIndex) || 0
+  const fleetId = Number(options.fleetId) || 1
+
+  // Get to the 母港 first.
+  //
+  // `beginSortie` assumes the client is showing the port, and every coordinate it presses —
+  // 出撃, 海域, 決定, 艦隊 — is that screen's.  A caller may have just finished composing a fleet,
+  // which leaves the 編成 screen up: pressing the port's 出撃 coordinate there lands on the fleet
+  // list, the sortie never starts, and there is no `api_req_map/start` to say why.  So the screen is
+  // checked rather than assumed, and navigated back from if needed.
+  if (!(await portIsShowing())) {
+    const back = await require('./expedition-flow').returnToPort()
+    if (!back.ok) {
+      return { ok: false, reason: `出击失败：无法回到母港（${back.reason || back.via}）` }
+    }
+  }
+
+  const startProof = waitForResponse(SORTIE_START_PATHS, 20000)
+  startProof.catch(() => {})
+
+  // 1) 出撃 from the port, then the 出撃 button of the menu it opens
+  await tap(sortieUi.SORTIE_UI.portSortie, '母港「出撃」')
+  await pacing.pause(1500)
+  await tap(sortieUi.SORTIE_UI.sortie, '出撃菜单「出撃」')
+  await pacing.pause(2000)
+
+  // 2) the area: page turns only when the wanted area is not on the first grid
+  const spot = sortieUi.mapPoint(mapIndex)
+  if (!spot.point) return { ok: false, reason: `没有第 ${mapIndex + 1} 个海域的坐标` }
+  if (spot.page > 1 && sortieUi.SORTIE_UI.mapNextPage) {
+    await tap(sortieUi.SORTIE_UI.mapNextPage, '海域翻页')
+    await pacing.pause(1800)
+  }
+  await tap(spot.point, `海域 ${mapIndex + 1}（第 ${spot.page} 页）`)
+  await pacing.pause(1200)
+
+  // 3) 決定 → fleet select
+  await tap(sortieUi.SORTIE_UI.mapDecide, '「決定」')
+  await pacing.pause(2000)
+
+  // 4) fleet tab, then 出撃
+  const fleet = sortieUi.fleetPoint(fleetId)
+  if (!fleet) return { ok: false, reason: `没有第 ${fleetId} 舰队的坐标` }
+  await tap(fleet, `第 ${fleetId} 舰队`)
+  await pacing.pause(1200)
+  await tap(sortieUi.SORTIE_UI.start, '「出撃」')
+
+  // 5) the client answers with api_req_map/start; that is the proof we are at sea
+  try {
+    await startProof
+    log.info(`已出击：${mapIndex + 1} 号海域，第 ${fleetId} 舰队`)
+    return { ok: true }
+  } catch (_) {
+    return { ok: false, reason: '点击「出撃」后没有收到 api_req_map/start' }
+  }
+}
+
+/**
+ * Count near-white pixels in a patch — the signature of a button's text.
+ *
+ * The sortie screens are drawn on a blue sea where nothing is white, so this is a clean
+ * test; it is what distinguishes 進撃 / 撤退 from the battle report drawn over the same
+ * area just before it.
+ */
+function whitePixelsIn(image, cx, cy, half, channel) {
+  let count = 0
+  for (let dy = -half; dy <= half; dy += 1) {
+    for (let dx = -half; dx <= half; dx += 1) {
+      const x = cx + dx
+      const y = cy + dy
+      if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue
+      const i = (y * image.width + x) * 4
+      if (image.data[i] >= channel && image.data[i + 1] >= channel && image.data[i + 2] >= channel) count += 1
+    }
+  }
+  return count
+}
+
+/**
+/**
+ * Is the 進撃 / 撤退 choice on screen?
+ *
+ * Delegated to `choice-screen`, which matches both button templates.  Counting bright pixels
+ * was tried first and could not tell this screen from the battle report above it, which draws
+ * light content in the same rows — the flow then "found" the choice on a report page and
+ * pressed 進撃 into a battle that was still finishing.
+ *
+ * @param {object} [frame] reuse a captured frame instead of taking a new one
+ */
+async function advanceScreenShowing(frame) {
+  return choiceScreen.choiceShowing(frame)
+}
+
+/**
+ * Is the formation screen showing?
+ *
+ * Counted from the buttons themselves: they are wide teal rectangles, and nothing else on
+ * the sortie screens has that shape and colour.  A fixed wait cannot do this job — the
+ * screen appears whenever the client finishes loading the map, and pressing a formation
+ * before it exists leaves the run stuck, because that screen has no way back.
+ *
+ * @returns {Promise<{ok: boolean, white: number}>}
+ */
+async function formationScreenShowing(frame) {
+  const image = frame || (await uiAnchors.grabFrame(bridge).catch(() => null))
+  if (!image) return { ok: false, score: 0 }
+
+  // Template match on the prompt that the screen prints.
+  //
+  // This replaced counting bright pixels, which could not tell the prompt from any other
+  // bright area that happened to sit in the same rows: a battle result screen draws light
+  // content in those columns, and during the transition into a node a momentary frame was
+  // enough to fake it.  The flow then pressed the formation point four seconds after the
+  // sortie began, before the screen could exist, and the press was silently lost.
+  //
+  // Measured over 37 saved screenshots: the three formation frames score 1.000 at (414,604)
+  // and every other frame scores 0.000, so the threshold has a very wide margin.
+  const template = formationPrompt()
+  if (!template) return { ok: false, score: 0, reason: '缺少阵型提示模板' }
+  const hits = match(image, template, { threshold: FORMATION_PROMPT_SCORE, maxResults: 1 })
+  const score = hits.length ? hits[0].score : 0
+  return { ok: hits.length > 0, score, at: hits.length ? { x: hits[0].x, y: hits[0].y } : null }
+}
+
+/**
+ * Wait for the formation screen, then press a formation.
+ *
+ * The wait is the point: the screen appears a few seconds after 出撃, and pressing too early
+ * is unrecoverable — the formation screen has no cancel, so a missed press strands the run.
+ *
+ * @param {number} formationId 1..5
+ * @param {{timeoutMs?: number}} [options]
+ */
+async function chooseFormation(formationId, options = {}) {
+  const point = sortieUi.formationPoint(formationId)
+  if (!point) return { ok: false, reason: `没有阵型 ${formationId} 的坐标` }
+  const timeoutMs = options.timeoutMs === undefined ? 15000 : options.timeoutMs
+
+  // Wait for the prompt to match, then confirm it is still matching a moment later.
+  //
+  // A single positive reading is not enough: during the transition into a node a momentary
+  // frame once satisfied the earlier colour detector and the flow pressed the formation
+  // point four seconds after the sortie began, before the screen could exist — the press was
+  // lost and the run looked like it had skipped a node.  Two matching readings with an
+  // animation's worth of time between them separates "the screen is up" from "the screen was
+  // passing by".
+  const deadline = Date.now() + timeoutMs
+  let seen = null
+  let confirmed = false
+  while (Date.now() < deadline && !confirmed) {
+    // eslint-disable-next-line no-await-in-loop
+    seen = await formationScreenShowing()
+    if (seen.ok) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(1200)
+      // eslint-disable-next-line no-await-in-loop
+      const again = await formationScreenShowing()
+      seen = again
+      confirmed = again.ok
+      if (!confirmed) await sleep(600)
+    } else {
+      await sleep(600)
+    }
+  }
+  if (!confirmed) {
+    return {
+      ok: false,
+      reason: `没有等到阵型选择界面（提示文字匹配 ${
+        seen ? seen.score.toFixed(2) : '0.00'
+      }/${FORMATION_PROMPT_SCORE}），未点击`,
+    }
+  }
+
+  // One more beat after the screen is confirmed stable, so the fade-in has finished.  The
+  // confirmation above already waited 1.2s; this covers the rest of the animation.
+  await pacing.pause(1500)
+
+  // Press and verify.  The proof that it landed is the formation screen going away: that
+  // screen has no other exit, so "still there" means "not pressed" and a retry is right.
+  const name = sortieUi.FORMATIONS[formationId] || String(formationId)
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await tap(point, `阵型「${name}」${attempt ? ` 重试 ${attempt + 1}/3` : ''}`)
+    await pacing.pause(1800)
+    // eslint-disable-next-line no-await-in-loop
+    const still = await formationScreenShowing()
+    if (!still.ok) return { ok: true, attempts: attempt + 1, score: seen.score }
+    // still up: give it another moment before the next press
+    await pacing.pause(1200)
+  }
+  return { ok: false, reason: `点了 3 次「${name}」，阵型界面仍在` }
+}
+
+/**
+ * Walk through the battle-result screens until 進撃/撤退 is offered.
+ *
+ * The result sequence is entered by tapping a harmless spot any number of times; what
+ * matters is that the choice screen appears, which is detected by waiting for the client's
+ * battle response and then for the screen to settle.
+ *
+ * @param {number} deckId the fleet that sortied, for the 大破 check
+ * @returns {Promise<{ok: boolean, taiha?: Array, reason?: string}>}
+ */
+async function settleBattle(deckId) {
+  // Count what the client actually sent.  Without this, "the flow finished a node" was only
+  // ever the detector's opinion: the earlier version pressed 進撃 four seconds after a battle
+  // started, the animation was still playing, and the run reported two completed nodes while
+  // the fleet had not finished one fight.  Numbers can be checked against the log; opinions
+  // cannot.
+  const packets = { battle: 0, result: 0 }
+
+  // Watch the battle responses as they arrive, so the HP the guard sees is the HP after
+  // *this* fight rather than whatever poi's port snapshot last said.
+  const stopWatching = poi.onResponse(detail => {
+    const path = String((detail && detail.path) || '')
+    if (!isBattlePath(path)) return
+    if (RESULT_PATHS.some(suffix => path.endsWith(suffix))) packets.result += 1
+    else packets.battle += 1
+    rememberBattle(deckId, detail.body)
+  })
+
+  // Wait for the fight to *finish*, not to start.
+  //
+  // `battleresult` is the client's own "the fight is over" message, so that is what is waited for —
+  // not `battle`, which arrives when the fight *starts*, twenty to thirty seconds before the
+  // animation ends.
+  //
+  // The 追撃しない / 夜戦突入 prompt lives in that gap: it is offered after `battle` and before
+  // `battleresult`, once per battle node.  So the wait cannot be a plain sleep — the prompt has to
+  // be noticed and answered while it is up, or the client sits there until it times out.  Measured:
+  // a node that offered it hung for 58 seconds and was then reported as "no battle".
+  //
+  // Nothing is tapped blind.  The prompt is recognised by its two button templates (which score
+  // 0.000 against 進撃/撤退, so the two screens cannot be confused), and the answer comes from
+  // `decideNightFight` — 大破 always wins, and an unset policy means no night battle.
+  //
+  // The ceiling is generous on purpose: a battle in an event map can run for minutes, and timing
+  // out early would abandon a fight that was still going.
+  const NIGHT_WAIT_MS = 180000
+  const nightDeadline = Date.now() + NIGHT_WAIT_MS
+  let sawBattle = false
+  let nightDecision = null
+  while (Date.now() < nightDeadline) {
+    if (packets.result > 0) {
+      sawBattle = true
+      break
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const nightSeen = await nightScreen.nightShowing()
+    if (nightSeen.ok) {
+      // Only ask about the night battle while the prompt is actually up, and only once: the game
+      // offers it a single time per node.
+      const hurt = guard.findTaiha(fleetShips(deckId)).taiha
+      // eslint-disable-next-line no-await-in-loop
+      const verdict = sortiePlan.decideNightFight({
+        policy: options.policy,
+        node: Number(options.node) || 1,
+        taiha: hurt.length > 0,
+      })
+      nightDecision = { ...verdict, taiha: hurt.map(ship => `${ship.name} ${ship.hp}/${ship.maxHp}`) }
+      if (verdict.action === 'night') {
+        log.info(`夜战提示：${verdict.reason}，选「夜戦突入」`)
+        // eslint-disable-next-line no-await-in-loop
+        await nightScreen.enterNightBattle()
+      } else {
+        log.info(`夜战提示：${verdict.reason}，选「追撃しない」`)
+        // eslint-disable-next-line no-await-in-loop
+        await nightScreen.declineNightBattle()
+      }
+      // give the client a moment; the fight continues (or the report opens) from here
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(2000)
+      continue
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(1200)
+  }
+  if (!sawBattle && packets.result > 0) sawBattle = true
+  // Nothing may be tapped until the client says the fight is over.
+  //
+  // `battleresult` is that announcement.  When it never arrives — the fleet was still on the
+  // compass, or the node had no battle at all — paging the result screens is meaningless: the
+  // earlier version spent fourteen taps on a report page while `packets.result` was 0, hiding
+  // the fact that nothing had been fought.  Giving up and reporting it is the honest answer.
+  if (!sawBattle) {
+    stopWatching()
+    return {
+      ok: false,
+      outcome: 'no-battle',
+      packets,
+      reason: `没有收到 battleresult（战斗包 ${packets.battle} 个），未点击结算页`,
+      ships: fleetShips(deckId),
+      taiha: guard.findTaiha(fleetShips(deckId)).taiha,
+    }
+  }
+
+  // Walk the result screens until one of two things happens:
+  //
+  //   - 進撃 / 撤退 is offered, so the sortie continues and a decision is needed;
+  //   - the 母港 comes back, which is what happens at a boss node or the end of the map —
+  //     there is no choice there, a few taps simply return the fleet home.
+  //
+  // A drop, a night battle or a flagship cut-in each add a screen, so the number of taps is
+  // not predictable; watching for the outcome is what makes it work.
+  // Page through the result screens by watching for the advance marker, not by counting taps.
+  // `battleresult` means the fight is over.  From there the client needs a few taps to walk
+  // through its result screens — a drop adds one, a night battle adds more — so the flow taps
+  // the screen and checks after every tap whether the 進撃/撤退 choice has appeared.  Nothing
+  // is counted and nothing is assumed: the choice screen is recognised by its two button
+  // templates, and the 母港 by its own template.
+  let outcome = 'unknown'
+  let taps = 0
+  const maxTaps = 20
+  while (taps <= maxTaps) {
+    // `advanceScreenShowing` returns an object, and an object is always truthy. Testing it
+    // directly made this loop report "choice" on its very first pass, without a single tap —
+    // that is why the run claimed a finished node while the fleet was still on the report
+    // screen. `.ok` is the field that says whether the buttons are actually there.
+    // eslint-disable-next-line no-await-in-loop
+    const choiceSeen = await advanceScreenShowing()
+    if (choiceSeen.ok) {
+      outcome = 'choice'
+      break
+    }
+    // eslint-disable-next-line no-await-in-loop
+    if (await portIsShowing()) {
+      outcome = 'port'
+      break
+    }
+    if (taps >= maxTaps) break
+    // Tap somewhere harmless.  The result screens accept a tap anywhere; the count is not what
+    // matters, because the outcome is read back from the screen after every tap.
+    // eslint-disable-next-line no-await-in-loop
+    await tap(sortieUi.SORTIE_UI.battleTap, `战斗结果 ${taps + 1}/${maxTaps}`)
+    taps += 1
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(1500)
+  }
+
+  stopWatching()
+  // `fleetShips` prefers the battle-derived HP, which is the only accurate figure at this
+  // point: poi's store still holds the pre-battle numbers until the client refetches.
+  const ships = fleetShips(deckId)
+  const check = guard.findTaiha(ships)
+  return {
+    ok: sawBattle,
+    outcome,
+    packets,
+    reachedChoice: outcome === 'choice',
+    taiha: check.taiha,
+    ships,
+    fromBattle: Boolean(lastBattle && lastBattle.deckId === Number(deckId)),
+  }
+}
+/**
+ * Wait until the client is either showing the formation screen or already fighting.
+ *
+ * After 進撃 the next node normally opens on the formation screen, but not always: a fleet
+ * below a certain size skips it and drops straight into battle.  Pressing a formation that
+ * will never appear wastes the whole timeout, and pressing it *during* the battle lands on
+ * the fight animation — measured earlier as a run that sat on the compass for 49 seconds and
+ * then tapped the result page without any battle packet having arrived.
+ *
+ * So both possibilities are watched at once and whichever arrives first decides.
+ *
+ * @param {{timeoutMs?: number, onBattle?: Function}} [options]
+ * @returns {Promise<{state: 'formation'|'battle'|'timeout', at: number}>}
+ */
+/**
+ * Wait until the client is either showing the formation screen or already fighting.
+ *
+ * After 進撃 the client turns the compass first — a dial that resolves on a single tap — and
+ * only then opens the next node.  That dial is recognised by its ring template: the flow taps
+ * it, waits for the animation, and keeps looking.
+ *
+ * The formation screen is not always part of the sequence either: a fleet below a certain size
+ * skips it and drops straight into battle.  Waiting only for the formation screen burned the
+ * whole timeout while the fight was already running, and the taps that followed landed on the
+ * animation.
+ *
+ * So both possibilities are watched at once and whichever arrives first decides.
+ *
+ * @param {{timeoutMs?: number, handles?: number}} [options]
+ * @returns {Promise<{state: 'formation'|'battle'|'timeout', at: number, compassTaps?: number}>}
+ */
+async function waitForFormationOrBattle(options = {}) {
+  const timeoutMs = options.timeoutMs === undefined ? 30000 : options.timeoutMs
+  const maxCompassTaps = options.handles === undefined ? 3 : options.handles
+  const deadline = Date.now() + timeoutMs
+  let battleStarted = false
+
+  // The client's own announcement that a fight began.  Watching the response is exact, where
+  // looking at the screen only guesses.
+  const stopWatching = poi.onResponse(detail => {
+    const path = String((detail && detail.path) || '')
+    if (isBattlePath(path)) battleStarted = true
+  })
+
+  let compassTaps = 0
+  try {
+    while (Date.now() < deadline) {
+      if (battleStarted) return { state: 'battle', at: Date.now(), compassTaps }
+      // eslint-disable-next-line no-await-in-loop
+      const form = await formationScreenShowing()
+      if (form.ok) return { state: 'formation', at: Date.now(), score: form.score, compassTaps }
+      // eslint-disable-next-line no-await-in-loop
+      const compass = await compassShowing()
+      if (compass.ok) {
+        if (compassTaps >= maxCompassTaps) {
+          return { state: 'timeout', at: Date.now(), reason: '罗盘转了多次仍未推进', compassTaps }
+        }
+        compassTaps += 1
+        // eslint-disable-next-line no-await-in-loop
+        await tap(compassTap(), `罗盘 ${compassTaps}/${maxCompassTaps}`)
+        // eslint-disable-next-line no-await-in-loop
+        await pacing.pause(2500)
+        continue
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(600)
+    }
+    return { state: 'timeout', at: Date.now(), compassTaps }
+  } finally {
+    stopWatching()
+  }
+}
+/**
+ * Play one node to its decision point.
+ *
+ * The caller has already pressed 進撃 (or the fleet has just sortied).  From here the sequence
+ * is: formation if the client asks for one → the fight → the result screens → the 進撃/撤退
+ * choice, or the 母港 when the map ends.
+ *
+ * @param {number} deckId
+ * @param {{timeoutMs?: number}} [options]
+ * @returns {Promise<object>}
+ */
+async function playNode(deckId, options = {}) {
+  const next = await waitForFormationOrBattle(options)
+
+  if (next.state === 'formation') {
+    // Let the fade finish, then confirm it is still there before pressing — a single reading
+    // once put the press four seconds after the sortie began, while the screen was still
+    // appearing, and it was lost.
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(1500)
+    const again = await formationScreenShowing()
+    if (again.ok) {
+      // The formation is chosen per node: the first node of a map is usually cleared with 単縦,
+      // while a boss node may want something else, so reading it from the plan is what lets one
+      // run use different formations at different points.
+      const formationId = sortiePlan.formationForNode(options, Number(options.node) || 1)
+      const spot = sortieUi.SORTIE_UI.formations[formationId] || sortieUi.SORTIE_UI.formations[1]
+      const name = (sortieUi.FORMATION_NAMES && sortieUi.FORMATION_NAMES[formationId]) || `阵型 ${formationId}`
+      // eslint-disable-next-line no-await-in-loop
+      await tap({ gx: spot.gx, gy: spot.gy }, `阵型「${name}」`)
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(2000)
+    }
+  }
+
+  // From here the client is fighting (or about to).  `settleBattle` waits for `battleresult`,
+  // answering the night-battle prompt on the way, and then pages the result screens until the
+  // choice or the 母港 appears.
+  // eslint-disable-next-line no-await-in-loop
+  const settled = await settleBattle(deckId, options)
+  return { ...settled, entry: next.state }
+}
+/**
+ * Run a sortie from 母港 to its end, node by node.
+ *
+ * A 1-1 run is not one battle: it is 出撃 → 陣型 → battle → 進撃 → (compass) → 陣型 → battle
+ * → … until the fleet either reaches the end of the map (the client returns it to the 母港,
+ * with no 進撃/撤退 offered) or the 大破 guard sends it home.  Each hop is a fresh decision,
+ * because the fleet changes with every fight.
+ *
+ * The loop stops on the first of:
+ *   - `port`            the client took the fleet home: end of the map or a boss node
+ *   - `retreat`         the player asked for a retreat
+ *   - `taiha`           a 大破 was seen — always retreats, never advances
+ *   - `nodeBudget`      a safety cap, so a map that never ends cannot run forever
+ *
+ * @param {object} options
+ *   `{mapIndex, fleetId, formationId, runsWanted, runsDone, nodeBudget, manual}`
+ * @returns {Promise<object>} what happened, and the fleet's HP at the end
+ */
+async function runSortie(options = {}) {
+  if (busy) return { ok: false, reason: '出击流程已在执行' }
+  const live = require('./settings').settings.get()
+  if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
+  if (!sortieUi.ready()) {
+    return { ok: false, reason: `出击坐标未测量完：缺少 ${sortieUi.missing().join('、')}` }
+  }
+
+  const deckId = Number(options.fleetId) || 1
+  const guardOn = (live.safety || {}).guardTaiha !== false
+  // A map is at most a handful of nodes; the cap exists so a mis-detected screen cannot make
+  // the loop click forever.
+  const nodeBudget = Number(options.nodeBudget) || sortiePlan.MAX_BATTLE_NODES
+
+  // 1) never leave port with a hurt fleet
+  const before = sortiePlan.decideBeforeSortie({
+    ships: fleetShips(deckId),
+    minCond: options.minCond,
+    condFloor: options.condFloor,
+    runsDone: options.runsDone,
+    runsWanted: options.runsWanted,
+  })
+  if (before.action !== 'sortie') {
+    log.info(`不出击：${before.reason}`)
+    return { ok: true, action: before.action, reason: before.reason, nodes: 0 }
+  }
+
+  busy = true
+  manualRun = Boolean(options.manual)
+  forgetBattle()
+  const trail = []
+  try {
+    // Top the fleet up before it leaves.  Anything below full counts: a ship one percent short
+    // sails with one percent less fuel, and that drift over a session is what turns into an
+    // unexplained retreat.  Read from the client, so this is a real check rather than a guess - and
+    // when the fleet is already full it costs nothing.
+    //
+    // Required lazily on purpose: `resupply-flow` uses this module for `portIsShowing`, so a
+    // top-of-file require in both directions would leave one of them holding a half-built export.
+    const autoResupply = (live.sortie || {}).autoResupply !== false
+    const supplied = autoResupply
+      ? await require('./resupply-flow').ensureSupplied(deckId, { manual: Boolean(options.manual) })
+      : { ok: true, action: 'skipped' }
+    if (!supplied.ok) {
+      return { ok: false, reason: `补给失败：${supplied.reason}`, nodes: 0 }
+    }
+
+    const begun = await beginSortie({ mapIndex: Number(options.mapIndex) || 0, fleetId: deckId })
+    if (!begun.ok) return { ok: false, reason: begun.reason, nodes: 0 }
+
+    for (let node = 1; node <= nodeBudget; node += 1) {
+      // 2) the node itself: formation if the client asks for one, the fight, the result
+      //    screens, then wherever we end up.  `playNode` watches for the formation screen and
+      //    for a battle packet at the same time — a small fleet skips the formation screen
+      //    entirely, so waiting only for it wasted the timeout and then pressed buttons into a
+      //    fight that was already running.
+      // The node number matters: the formation and the night-battle answer are both chosen per
+      // node, so the loop hands its position in, along with the plan it was given.
+      const battle = await playNode(deckId, {
+        timeoutMs: 30000,
+        node,
+        nodes: options.nodes,
+        policy: options.policy,
+      })
+      trail.push({
+        node,
+        entry: battle.entry,
+        outcome: battle.outcome,
+        battlePackets: battle.packets.battle,
+        resultPackets: battle.packets.result,
+        ships: (battle.ships || []).map(s => `${s.name} ${s.hp}/${s.maxHp}`),
+      })
+      log.info(
+        `第 ${node} 点：进入方式 ${battle.entry} · 战斗包 ${battle.packets.battle} 个 · 结算包 ${battle.packets.result} 个 · 结果 ${battle.outcome}`,
+      )
+
+      if (battle.outcome === 'port') {
+        log.info(`第 ${node} 点后回到母港，本次出击结束`)
+        return { ok: true, action: 'port', nodes: node, trail, ships: battle.ships }
+      }
+      if (battle.outcome !== 'choice') {
+        return {
+          ok: false,
+          reason: `第 ${node} 点后既没到选择页也没回母港（${battle.reason || battle.outcome}），已停止`,
+          nodes: node,
+          trail,
+        }
+      }
+
+      // 4) the decision — the 大破 guard wins over everything
+      const decision = sortiePlan.decideAfterBattle({
+        ships: battle.ships || fleetShips(deckId),
+        fought: true,
+        runsLeft: Infinity,
+        guardTaiha: guardOn,
+      })
+
+      if (decision.action === 'retreat') {
+        log.warn(`第 ${node} 点撤退：${decision.reason}`)
+        await tap(sortieUi.SORTIE_UI.retreat, '「撤退」')
+        await pacing.pause(1500)
+        await tapUntil(sortieUi.SORTIE_UI.battleTap, portIsShowing, { maxTaps: 10, label: '返回母港' })
+        return { ok: true, action: 'retreat', reason: decision.reason, nodes: node, trail, ships: battle.ships }
+      }
+
+      // 5) advance to the next node
+      await tap(sortieUi.SORTIE_UI.advance, '「進撃」')
+      await pacing.pause(1500)
+
+      // Second line of defence.  Pressing 進撃 makes the client refetch the port snapshot,
+      // so poi's ship store is refreshed at exactly this moment.  If it reports a 大破 the
+      // run stops immediately: the ship is already at sea, so the only safe move is to abort
+      // everything and hand over rather than keep pressing buttons.
+      if (guardOn) {
+        const reread = fleetShips(deckId)
+        const recheck = guard.findTaiha(reread.map(s => ({ name: s.name, hp: s.hp, maxHp: s.maxHp })))
+        if (!recheck.ok) {
+          bridge.emergencyStop()
+          const names = guard.describe(recheck.taiha)
+          log.error(`进击后复查发现大破：${names} —— 已紧急停止，请手动接管`)
+          return {
+            ok: false,
+            action: 'abort',
+            reason: `进击后复查发现大破：${names}（已紧急停止所有操作）`,
+            nodes: node,
+            trail,
+            ships: reread,
+          }
+        }
+      }
+
+      // 進撃 turns the compass.  It is not tapped here: `waitForFormationOrBattle` at the top of
+      // the next iteration recognises the dial by its ring template and taps it, which keeps the
+      // "did it advance?" decision in one place instead of assuming a fixed pause was enough.
+    }
+
+    // Out of budget: the map did not end, so turn the fleet around rather than strand it.
+    log.warn(`已走 ${nodeBudget} 个点仍未结束，主动撤退`)
+    await tap(sortieUi.SORTIE_UI.retreat, '「撤退」')
+    await pacing.pause(1500)
+    await tapUntil(sortieUi.SORTIE_UI.battleTap, portIsShowing, { maxTaps: 10, label: '返回母港' })
+    return { ok: true, action: 'retreat', reason: `达到 ${nodeBudget} 点上限`, nodes: nodeBudget, trail }
+  } finally {
+    busy = false
+    manualRun = false
+  }
+}
+
+module.exports = {
+  SORTIE_UI: sortieUi.SORTIE_UI,
+  FORMATIONS: sortieUi.FORMATIONS,
+  isBusy,
+  isBattlePath,
+  fleetShips,
+  rememberBattle,
+  forgetBattle,
+  installSortieWatcher,
+  currentSortieDeck,
+  displayDeck,
+  deckFromHp,
+  advanceScreenShowing,
+  lastBattle: () => lastBattle,
+  portIsShowing,
+  tapUntil,
+  beginSortie,
+  formationScreenShowing,
+  formationPrompt,
+  FORMATION_PROMPT_SCORE,
+  chooseFormation,
+  settleBattle,
+  playNode,
+  waitForFormationOrBattle,
+  runSortie,
+  runOnce: runSortie,
+}

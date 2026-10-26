@@ -1,0 +1,371 @@
+'use strict'
+
+const { deepMerge, Emitter } = require('./util')
+const { log } = require('./log')
+
+/**
+ * Settings that were removed and must not be resurrected from an old config.
+ *
+ * Dotted paths are allowed, so a field that was dropped from a nested settings group can
+ * be named precisely.  Without this, an old value keeps overriding the new default
+ * forever: the merge is "defaults, then whatever was stored", and a stored field always
+ * wins.  `safety.clickJitter` is the case that made this necessary — it was replaced by
+ * `safety.clickRadius`, and its stale value kept pulling the pacing back to the old
+ * behaviour on every start.
+ */
+const OBSOLETE_KEYS = ['dryRun', 'safety.clickJitter', 'safety.jitter']
+
+/** Deep copy of plain data (objects/arrays/primitives); no cycles expected. */
+function clone(value) {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(clone)
+  const out = {}
+  for (const key of Object.keys(value)) out[key] = clone(value[key])
+  return out
+}
+
+/**
+ * Remove the obsolete settings from an object, in place, and return it.
+ *
+ * Paths may be dotted (`safety.clickJitter`), so a dropped field inside a settings group
+ * is removed precisely instead of by name, which would also hit an unrelated top-level
+ * field that happens to share it.
+ */
+function dropObsolete(target) {
+  if (!target || typeof target !== 'object') return target
+  for (const path of OBSOLETE_KEYS) {
+    const parts = path.split('.')
+    let node = target
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      node = node[parts[i]]
+      if (!node || typeof node !== 'object') {
+        node = null
+        break
+      }
+    }
+    if (node) delete node[parts[parts.length - 1]]
+  }
+  return target
+}
+
+/**
+ * Every setting lives under `plugin.kanauto.*` in poi's config file so it is
+ * persisted next to the game settings and survives plugin reloads.
+ */
+const CONFIG_ROOT = 'plugin.kanauto'
+
+const DEFAULTS = {
+  /** Master switch. Nothing clicks while this is off. */
+  master: false,
+  /** Named macro library: `[{ id, name, steps }]` */
+  macros: [],
+  /** Global cooldown after an unexpected game state, in ms. */
+  schedule: {
+    enabled: false,
+    from: '00:00',
+    to: '23:59',
+    /** 0 = Sunday ... 6 = Saturday */
+    days: [0, 1, 2, 3, 4, 5, 6],
+  },
+  safety: {
+    minDelay: 900,
+    maxDelay: 2200,
+    /**
+     * Half-width, in game pixels, of the square a click is aimed inside.  The offset is
+     * centre-biased, so most clicks land near the middle of the control and a few stray
+     * towards its edge — a 10×10 box at the default.  Set to 0 to aim at the exact pixel.
+     */
+    clickRadius: 5,
+    /** fraction by which the waits between steps vary around their tuned value */
+    intervalSpread: 0.5,
+    errorBackoff: 60000,
+    stopAfterErrors: 3,
+    /** move the cursor along a path instead of teleporting to the target */
+    humanMove: true,
+    /** stop advancing as soon as any ship is 大破 — the only guard against sinking */
+    guardTaiha: true,
+  },
+  coords: {
+    offsetX: 0,
+    offsetY: 0,
+    scale: 1,
+  },
+  expedition: {
+    enabled: false,
+    /** deck ids (2..4) that the plugin may use */
+    fleets: [2, 3, 4],
+    autoRecall: true,
+    autoResupply: true,
+    autoRedispatch: true,
+    /** comma separated expedition ids the player has unlocked; empty = all */
+    allowed: '',
+    /** refuse to dispatch when the deck does not satisfy the expedition rules */
+    checkComposition: true,
+    /** when the deck fails the rules, propose a composition automatically */
+    autoCompose: false,
+    /**
+     * Drive the expedition screen with calibrated anchors instead of a recorded
+     * macro: every click is guarded by a template check, so a drifted screen
+     * stops the flow instead of clicking blindly.
+     */
+    useAnchors: true,
+    /** deck id -> whether that fleet should chase the great-success bonus */
+    gsAssign: {},
+    /**
+     * 刷闪: fly 1-1 to raise morale when a great success needs sparkled ships.
+     *
+     * The run is driven by `sparkle-flow`, which sorts out and plays 1-1 with `sortie-flow` — the
+     * same code path as a normal sortie, 大破 guard included.  No recording is needed.
+     */
+    sparkle: {
+      enabled: false,
+      /** deck used as the 1-1 sparkle fleet */
+      deckId: 1,
+      /** a recorded 1-1 macro, replayed instead of the built-in flow when set */
+      macro: null,
+      /** how many runs one session may take before giving up (0 = derive from morale) */
+      maxRuns: 0,
+      /** how many sparkled ships an expedition needs before it can go; 0 = whole fleet */
+      needed: 4,
+      /** macro that puts the expedition composition back after sparkling */
+      restoreMacro: null,
+    },
+    /** expedition ships must be at least this level (30 by default) */
+    minLevel: 30,
+    /** trip length lower bound in minutes, keeps short junk runs out of the ranking */
+    minMinutes: 15,
+    /** expedition id -> macro used to dispatch that expedition */
+    macros: {},
+    recallMacro: null,
+    resupplyMacro: null,
+    /** fallback dispatch macro, used when no per-expedition macro is bound */
+    dispatchMacro: null,
+  },
+  repair: {
+    enabled: false,
+    /** dock | bucket */
+    mode: 'dock',
+    hpThreshold: 50,
+    resupplyFirst: true,
+    dockMacro: null,
+    resupplyMacro: null,
+  },
+  quest: {
+    enabled: false,
+    /**
+     * How many quests one tick may accept.
+     *
+     * One by default: each accept is followed by an API call that has to be verified, and
+     * doing them one at a time keeps a single mis-press from cascading through the list.
+     */
+    maxAccept: 1,
+    /** an optional recorded macro; when set it is replayed instead of the built-in flow */
+    macro: null,
+  },
+  sortie: {
+    enabled: false,
+    mapId: '1-1',
+    /**
+     * 0-based position of the area in the client's list, so 0 is 1-1.
+     *
+     * The list has two layouts — a 2×2 grid on the first page, a single column afterwards —
+     * so an index is clearer than a page and row, and `sortie-ui` maps it to a point.
+     */
+    mapIndex: 0,
+    fleet: 1,
+    /** 1 単縦 / 2 複縦 / 3 輪形 / 4 梯形 / 5 単横 */
+    formation: 1,
+    runs: 10,
+    moraleMin: 49,
+    macro: null,
+    /** macro that clicks 撤退 / 回港 when a 大破 is detected */
+    retreatMacro: null,
+    /**
+     * Per-node plan, one entry per battle node, in visit order.
+     *
+     * Each node carries its own formation and its own night-battle switch, because the right
+     * answer changes as a run goes on: the first node is worth leaving cheaply, the boss node is
+     * worth a night battle and the best formation for it.  Six entries covers ordinary maps —
+     * measured assumption, not a rule: almost nothing runs past six fights.
+     *
+     * `night` is deliberately not defaulted to `true` anywhere.  Whether to take a night battle
+     * depends on the map and on what the run is for, and a wrong guess either wastes ammunition or
+     * skips a kill, so it is the player's call every time.
+     */
+    nodes: [
+      { formation: 1, night: false },
+      { formation: 1, night: false },
+      { formation: 1, night: false },
+      { formation: 1, night: false },
+      { formation: 1, night: false },
+      { formation: 1, night: false },
+    ],
+    /** how many of the six entries are actually used before the run stops */
+    nodeBudget: 6,
+    /**
+     * Resupply before leaving port.
+     *
+     * On by default: a ship that is a percent short sails a percent short, and over a session that
+     * drift turns into an unexplained retreat.  Turning it off is for the case where the player is
+     * managing fuel by hand.
+     */
+    autoResupply: true,
+  },
+  /**
+   * Standalone 刷闪: grind 1-1 to sparkle a fleet that is not going on an expedition — a map
+   * fleet, say.  The expedition side has its own switch under `expedition.sparkle`, because the
+   * two have different targets: this one sparkles a chosen deck completely, that one sparkles
+   * just enough ships for a great success.
+   */
+  sparkle: {
+    enabled: false,
+    /** deck to sparkle */
+    fleet: 1,
+    /** hard cap on 1-1 runs per session (0 = no cap) */
+    runs: 0,
+    /** stop once this many ships are sparkled (0 = the whole fleet) */
+    needed: 0,
+    /**
+     * Morale to grind each ship to.
+     *
+     * 50 is the 闪 threshold.  Grinding past it is worth it for a long expedition: 闪 lasts
+     * longer the higher it started, so 85 survives a run that would wear off from 50.  The
+     * flow never predicts how many runs that takes — it re-reads morale after each run.
+     */
+    moraleTarget: 50,
+  },
+  build: {
+    enabled: false,
+    shipFuel: 30,
+    shipAmmo: 30,
+    shipSteel: 30,
+    shipBauxite: 30,
+    devFuel: 10,
+    devAmmo: 10,
+    devSteel: 10,
+    devBauxite: 10,
+    macro: null,
+  },
+}
+
+class Settings {
+  constructor() {
+    this.emitter = new Emitter()
+    this.cache = null
+    /** same-session overlay for `readData`/`writeData` */
+    this.dataOverlay = {}
+  }
+
+  get config() {
+    // `window.config` is poi's own configuration wrapper (electron-config)
+    return (typeof window !== 'undefined' && window.config) || null
+  }
+
+  read() {
+    const cfg = this.config
+    let stored = {}
+    if (cfg) {
+      try {
+        stored = cfg.get(`${CONFIG_ROOT}.settings`, {}) || {}
+      } catch (err) {
+        log.warn(`读取配置失败：${err && err.message}`)
+        stored = {}
+      }
+    }
+    // The stored object comes through @electron/remote and is read-only, so work on a
+    // copy.  Obsolete keys are dropped rather than merged back, otherwise a field that
+    // was removed lives on in the saved config and keeps shadowing its replacement.
+    const storedCopy = dropObsolete(clone(stored && typeof stored === 'object' ? stored : {}))
+    this.cache = dropObsolete(deepMerge(DEFAULTS, storedCopy))
+    // Write the cleaned result back, so the obsolete fields are gone from the file too
+    // and not just from this process.  Best effort: reading settings must never fail
+    // because the config could not be written.
+    if (cfg && stored && typeof stored === 'object' && JSON.stringify(stored) !== JSON.stringify(this.cache)) {
+      try {
+        cfg.set(`${CONFIG_ROOT}.settings`, this.cache)
+      } catch (err) {
+        log.warn(`写回清理后的配置失败：${err && err.message}`)
+      }
+    }
+    return this.cache
+  }
+
+  get() {
+    if (!this.cache) this.read()
+    return this.cache
+  }
+
+  /** Replace the whole settings object (used by the panel on every edit). */
+  save(next) {
+    // The panel hands back whatever it was given at mount, so a screen that was opened
+    // before an upgrade would otherwise write the old field layout straight back in.
+    this.cache = dropObsolete(deepMerge(DEFAULTS, next))
+    const cfg = this.config
+    if (cfg) {
+      try {
+        cfg.set(`${CONFIG_ROOT}.settings`, this.cache)
+      } catch (err) {
+        log.error(`保存配置失败：${err && err.message}`)
+      }
+    }
+    this.emitter.emit(this.cache)
+    return this.cache
+  }
+
+  /**
+   * Update helper: `update(s => ({...s, master: true}))`.
+   *
+   * The callback receives a *copy* of the current settings and must return the
+   * complete next object (spread the input).  It is intentionally NOT merged back
+   * into the current object: merging would make deletions impossible, e.g.
+   * unchecking a per-deck flag deletes its key, and a key-by-key merge would
+   * simply restore it.
+   */
+  update(fn) {
+    const current = this.get()
+    const produced = fn(deepMerge({}, current))
+    return this.save(produced && typeof produced === 'object' ? produced : current)
+  }
+
+  /**
+   * Persist arbitrary data outside the settings tree (learned stats, macros).
+   *
+   * poi's config object lives in the main process behind `@electron/remote`, and
+   * a `get()` issued right after `set()` can still observe the previous value.
+   * The overlay below keeps same-session reads consistent; the config file is
+   * the source of truth on the next start.
+   */
+  readData(key, fallback = null) {
+    if (key in this.dataOverlay) return this.dataOverlay[key]
+    const cfg = this.config
+    if (!cfg) return fallback
+    try {
+      const value = cfg.get(`${CONFIG_ROOT}.${key}`, fallback)
+      // Values come back through @electron/remote, which hands over a read-only
+      // facade of the object living in the main process.  Callers mutate what they
+      // read (learned stats, preset maps), so hand out a plain deep copy.
+      const copy = clone(value)
+      this.dataOverlay[key] = copy
+      return copy
+    } catch (_) {
+      return fallback
+    }
+  }
+
+  writeData(key, value) {
+    this.dataOverlay[key] = value
+    const cfg = this.config
+    if (!cfg) return
+    try {
+      cfg.set(`${CONFIG_ROOT}.${key}`, value)
+    } catch (err) {
+      log.error(`保存 ${key} 失败：${err && err.message}`)
+    }
+  }
+
+  subscribe(fn) {
+    return this.emitter.subscribe(fn)
+  }
+}
+
+module.exports = { settings: new Settings(), DEFAULTS, CONFIG_ROOT }

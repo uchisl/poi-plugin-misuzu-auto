@@ -1,0 +1,190 @@
+﻿'use strict'
+
+/**
+ * The sortie decision rules, with no clicking in them.
+ *
+ * A sortie is a loop of "fight, then decide", and the decision is where the danger is: the
+ * only way to lose a ship is to advance while something is 大破.  Keeping that decision
+ * pure means it can be tested exhaustively — the cases below cover every combination the
+ * client can report, and the answer for a 大破 fleet is always "retreat", with no setting
+ * able to override it.
+ *
+ * The vocabulary follows 非提助手: `advance` / `retreat` / `night` / `day` / `finished`.
+ */
+
+const guard = require('./guard')
+
+/**
+ * Most maps do not run past six battle nodes, so this is the ceiling a run is given unless the
+ * caller says otherwise.  It is a stop, not a prediction.
+ */
+const MAX_BATTLE_NODES = 6
+
+const BATTLE = {
+  /** no battle has been reported yet on this sortie */
+  none: 'none',
+  /** a battle result arrived and the fleet is still at sea */
+  fought: 'fought',
+}
+
+/**
+ * What to do after a battle.
+ *
+ * @param {object} input
+ *   `ships` — the fleet `[{name, hp, maxHp}]`
+ *   `fought` — whether a battle result has been seen since the last advance
+ *   `runsLeft` — how many more node fights are wanted (Infinity for "until retreat")
+ *   `guardTaiha` — settings.safety.guardTaiha; only `false` disables the retreat rule
+ *   `damagedOnly` — treat any ship below full HP as a reason to turn back
+ * @returns {{action: string, reason: string, taiha?: Array}}
+ */
+function decideAfterBattle(input = {}) {
+  const ships = input.ships || []
+  const taihaOn = input.guardTaiha !== false
+
+  // The guard comes first and overrides everything else.  `guardTaiha === false` is
+  // honoured because it is a deliberate setting, but it is the only thing that can turn
+  // this off.
+  if (taihaOn) {
+    const check = guard.findTaiha(ships)
+    if (!check.ok) {
+      return {
+        action: 'retreat',
+        reason: `大破：${guard.describe(check.taiha)}`,
+        taiha: check.taiha,
+      }
+    }
+  }
+
+  if (input.damagedOnly) {
+    const hurt = ships.filter(ship => Number(ship.hp) < Number(ship.maxHp))
+    if (hurt.length) {
+      return { action: 'retreat', reason: `有小破以上舰娘 ${hurt.length} 艘` }
+    }
+  }
+
+  const runsLeft = input.runsLeft === undefined ? Infinity : Number(input.runsLeft)
+  if (runsLeft <= 0) return { action: 'retreat', reason: '已达到目标节点数' }
+
+  if (!input.fought) return { action: 'advance', reason: '还没打，先打一场' }
+  return { action: 'advance', reason: '舰队状态良好，继续进击' }
+}
+
+/**
+ * Night battle policy.
+ *
+ * Where a night battle is worth taking depends on what the run is for, and the two cases differ
+ * enough to be named rather than expressed as a boolean:
+ *
+ *   `sparkle` — always take it.  The goal is morale, and a night battle is a second fight: a
+ *               second S rank and a second shot at MVP, which is worth more than the −2 the night
+ *               costs.  Still refused on 大破, because that is how ships sink.
+ *   `nodes`   — take it from the second battle node onward.  The first node of a map is the one
+ *               the fleet is most likely to walk away from cheaply; the later ones are where the
+ *               drop and the boss live, so a night battle there adds a real chance at a kill.
+ *   `never`   — never.
+ *
+ * A policy is read as `{ mode, fromNode }`; `fromNode` defaults to 2 for `nodes`.
+ */
+const NIGHT_POLICY = {
+  sparkle: { mode: 'sparkle' },
+  nodes: { mode: 'nodes', fromNode: 2 },
+  never: { mode: 'never' },
+}
+
+/**
+ * Should the night battle be fought at this node?
+ *
+ * @param {{policy?: object|string, node?: number, taiha?: boolean, wantsNight?: boolean}} options
+ *   `policy` — one of `NIGHT_POLICY`, or a setting name; defaults to `nodes`
+ *   `node` — which battle node this is, counting from 1
+ *   `taiha` — a 大破 was detected; overrides everything
+ *   `wantsNight` — legacy boolean, `false` means never
+ * @returns {{action: 'night'|'noNight', reason: string}}
+ */
+function decideNightFight(options = {}) {
+  // A 大破 fleet must not be kept in a night battle: it is the same risk, one round later, and
+  // this is the one rule that is never overridden by a setting.
+  if (options.taiha) return { action: 'noNight', reason: '有大破，不进入夜战' }
+
+  if (options.wantsNight === false) return { action: 'noNight', reason: '设置不夜战' }
+
+  // No policy means no night battle.  This is deliberately *not* defaulted: whether a night
+  // battle is worth taking depends on the map and on why the run is happening, and guessing
+  // wrong either wastes ammunition on 1-1 or skips the boss kill on a real map.  The player picks
+  // it on the sortie screen; until they do, the safe answer is to decline.
+  const policy =
+    typeof options.policy === 'string'
+      ? NIGHT_POLICY[options.policy] || { mode: options.policy }
+      : options.policy
+  if (!policy || !policy.mode) {
+    return { action: 'noNight', reason: '未设置夜战策略，默认不进夜战' }
+  }
+
+  if (policy.mode === 'never') return { action: 'noNight', reason: '策略：不夜战' }
+  if (policy.mode === 'sparkle') return { action: 'night', reason: '刷闪策略：进夜战（多一次 S 胜/MVP）' }
+
+  const node = Number(options.node) || 1
+
+  // Per-node plan: the player ticks 夜战 for the particular nodes they want it on.  Reading the
+  // entry directly keeps the decision auditable - "node 3 was ticked" is easier to check than a
+  // rule about ranges.
+  if (policy.mode === 'perNode') {
+    const plan = policy.nodes || options.nodes || []
+    const entry = plan[node - 1]
+    if (!entry) {
+      return { action: 'noNight', reason: `策略：没有第 ${node} 点的设置，不进夜战` }
+    }
+    if (entry.night === true) return { action: 'night', reason: `策略：第 ${node} 点已勾选夜战` }
+    return { action: 'noNight', reason: `策略：第 ${node} 点未勾选夜战` }
+  }
+
+  const fromNode = Number(policy.fromNode) || 2
+  if (node < fromNode) {
+    return { action: 'noNight', reason: `策略：第 ${node} 点不进夜战（从第 ${fromNode} 点起）` }
+  }
+  return { action: 'night', reason: `策略：第 ${node} 点进夜战` }
+}
+
+/**
+ * The formation to use at a node, from the per-node plan.
+ *
+ * Falls back to the single `formation` setting so an older configuration keeps working.
+ *
+ * @param {{nodes?: Array, formation?: number}} options
+ * @param {number} node 1-based battle node
+ * @returns {number} formation id 1-5
+ */
+function formationForNode(options = {}, node) {
+  const plan = options.nodes || []
+  const entry = plan[Number(node) - 1]
+  if (entry && Number(entry.formation) >= 1) return Number(entry.formation)
+  return Number(options.formation) || 1
+}
+/**
+ * Should the sortie be started at all?
+ *
+ * Checked before the first click, so a fleet that is already 大破 never leaves port.
+ *
+ * @param {object} input `ships`, `minCond`, `supplyRatio`, `runsDone`, `runsWanted`
+ */
+function decideBeforeSortie(input = {}) {
+  const ships = input.ships || []
+  if (!ships.length) return { action: 'skip', reason: '舰队是空的' }
+
+  const check = guard.findTaiha(ships)
+  if (!check.ok) return { action: 'skip', reason: `出击前已是大破：${guard.describe(check.taiha)}` }
+
+  const minCond = Number(input.minCond)
+  if (Number.isFinite(minCond) && minCond < Number(input.condFloor || 49)) {
+    return { action: 'skip', reason: `士气不足（最低 ${minCond}）` }
+  }
+
+  if (Number(input.runsWanted) > 0 && Number(input.runsDone) >= Number(input.runsWanted)) {
+    return { action: 'done', reason: '已达到出击次数' }
+  }
+
+  return { action: 'sortie', reason: '条件满足，出击' }
+}
+
+module.exports = { BATTLE, MAX_BATTLE_NODES, NIGHT_POLICY, decideAfterBattle, decideNightFight, decideBeforeSortie, formationForNode }

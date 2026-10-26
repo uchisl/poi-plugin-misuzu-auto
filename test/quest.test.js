@@ -1,0 +1,161 @@
+'use strict'
+
+/**
+ * Checks for the quest decision rules.
+ *
+ * These are pure, so the whole policy can be pinned down here.  The cases are drawn from
+ * how the game actually behaves: six accepted slots, a completed quest holding one of them
+ * until its reward is taken, and daily quests that are lost at reset while monthlies are
+ * not.
+ */
+
+const assert = require('assert')
+const { plan, nextAction, compare } = require('../src/quest-plan')
+const { STATE, normalise, label, typeName, categoryName } = require('../src/quest-data')
+
+let passed = 0
+function test(name, body) {
+  body()
+  passed += 1
+  console.log(`  ok  ${name}`)
+}
+
+/** Build a quest in the shape the planner expects. */
+function q(no, options = {}) {
+  return {
+    no,
+    title: `任务${no}`,
+    category: options.category === undefined ? 2 : options.category,
+    type: options.type === undefined ? 1 : options.type,
+    state: options.state === undefined ? STATE.UNSELECTED : options.state,
+    progress: options.progress === undefined ? 0 : options.progress,
+  }
+}
+
+console.log('normalising')
+
+test('the store shape and the API shape give the same quest', () => {
+  const fromApi = normalise({ api_no: 404, api_title: 'A', api_category: 4, api_type: 2, api_state: 2, api_progress_flag: 1 })
+  const fromStore = normalise({ no: 404, title: 'A', category: 4, type: 2, state: 2, progress: 1 })
+  assert.deepStrictEqual(
+    { no: fromApi.no, title: fromApi.title, category: fromApi.category, type: fromApi.type, state: fromApi.state },
+    { no: fromStore.no, title: fromStore.title, category: fromStore.category, type: fromStore.type, state: fromStore.state },
+  )
+})
+
+test('a wrapped entry keeps its detail', () => {
+  const quest = normalise({ detail: { api_no: 7, api_state: 3, api_title: 'B' }, time: 1 })
+  assert.strictEqual(quest.no, 7)
+  assert.strictEqual(quest.state, STATE.COMPLETED)
+  assert.strictEqual(quest.title, 'B')
+})
+
+test('a missing field never becomes NaN', () => {
+  const quest = normalise({})
+  assert.strictEqual(quest.no, 0)
+  assert.strictEqual(quest.state, 0)
+  assert.ok(Number.isFinite(quest.category))
+})
+
+test('names are readable and never empty', () => {
+  assert.match(label({ no: 404, title: 'X' }), /#404 X/)
+  assert.strictEqual(typeName({ type: 1 }), 'daily')
+  assert.strictEqual(typeName({ type: 2 }), 'weekly')
+  assert.strictEqual(typeName({ type: 3 }), 'monthly')
+  assert.strictEqual(categoryName({ category: 3 }), '遠征')
+})
+
+console.log('ordering')
+
+test('daily outranks weekly outranks monthly', () => {
+  const daily = q(1, { type: 1 })
+  const weekly = q(2, { type: 2 })
+  const monthly = q(3, { type: 3 })
+  const sorted = [monthly, weekly, daily].sort(compare)
+  assert.deepStrictEqual(sorted.map(x => x.no), [1, 2, 3])
+})
+
+test('within a type, the tab order decides', () => {
+  // 編成 (1) before 出撃 (2) before 遠征 (3)
+  const a = q(10, { type: 1, category: 3 })
+  const b = q(11, { type: 1, category: 1 })
+  const c = q(12, { type: 1, category: 2 })
+  assert.deepStrictEqual([a, b, c].sort(compare).map(x => x.no), [11, 12, 10])
+})
+
+test('the same type and category fall back to the number', () => {
+  const a = q(300, { type: 2, category: 2 })
+  const b = q(200, { type: 2, category: 2 })
+  assert.deepStrictEqual([a, b].sort(compare).map(x => x.no), [200, 300])
+})
+
+console.log('planning')
+
+test('completed quests are collected before anything is accepted', () => {
+  const quests = [
+    q(1, { state: STATE.UNSELECTED }),
+    q(2, { state: STATE.COMPLETED }),
+  ]
+  const { claim, accept } = plan(quests, { freeSlots: 6 })
+  assert.deepStrictEqual(claim.map(x => x.no), [2])
+  assert.deepStrictEqual(accept.map(x => x.no), [1])
+  assert.strictEqual(nextAction(quests, { freeSlots: 6 }).action, 'claim')
+})
+
+test('a full slate accepts nothing, but still collects', () => {
+  // A completed quest occupies a slot, so with no room the only move is collecting.
+  const quests = [q(1, { state: STATE.UNSELECTED }), q(2, { state: STATE.COMPLETED })]
+  const { accept, claim } = plan(quests, { freeSlots: 0 })
+  assert.deepStrictEqual(accept, [], 'nothing may be accepted with no free slot')
+  assert.strictEqual(claim.length, 1)
+})
+
+test('accepting is capped by the free slots', () => {
+  const quests = [q(1), q(2), q(3), q(4)]
+  const { accept, waiting } = plan(quests, { freeSlots: 2 })
+  assert.deepStrictEqual(accept.map(x => x.no), [1, 2])
+  assert.deepStrictEqual(waiting.map(x => x.no), [3, 4])
+})
+
+test('the per-run cap keeps one tick from accepting everything', () => {
+  const quests = [q(1), q(2), q(3)]
+  const { accept, waiting } = plan(quests, { freeSlots: 6, maxAccept: 1 })
+  assert.deepStrictEqual(accept.map(x => x.no), [1])
+  assert.deepStrictEqual(waiting.map(x => x.no), [2, 3])
+})
+
+test('quests already in progress are never re-accepted', () => {
+  const quests = [q(1, { state: STATE.IN_PROGRESS }), q(2, { state: STATE.UNSELECTED })]
+  const { accept, claim } = plan(quests, { freeSlots: 6 })
+  assert.deepStrictEqual(accept.map(x => x.no), [2])
+  assert.deepStrictEqual(claim, [])
+})
+
+test('a veto predicate can exclude a quest', () => {
+  const quests = [q(1), q(2), q(3)]
+  const { accept } = plan(quests, { freeSlots: 6, allow: quest => quest.no !== 2 })
+  assert.deepStrictEqual(accept.map(x => x.no), [1, 3])
+})
+
+test('nothing to do returns null', () => {
+  const quests = [q(1, { state: STATE.IN_PROGRESS })]
+  assert.strictEqual(nextAction(quests, { freeSlots: 6 }), null)
+})
+
+test('an empty list is handled', () => {
+  assert.deepStrictEqual(plan([], { freeSlots: 6 }), { claim: [], accept: [], waiting: [] })
+  assert.strictEqual(nextAction(null, { freeSlots: 6 }), null)
+})
+
+test('a completed quest is collected even when the slate is full', () => {
+  // The real case this protects: six accepted quests, one of them finished.  Collecting
+  // frees the slot, so it has to happen first or the queue stalls forever.
+  const quests = [1, 2, 3, 4, 5].map(no => q(no, { state: STATE.IN_PROGRESS }))
+  quests.push(q(6, { state: STATE.COMPLETED }))
+  const action = nextAction(quests, { freeSlots: 0 })
+  assert.ok(action, 'a finished quest must still produce an action')
+  assert.strictEqual(action.action, 'claim')
+  assert.strictEqual(action.quest.no, 6)
+})
+
+console.log(`\n${passed} tests passed`)

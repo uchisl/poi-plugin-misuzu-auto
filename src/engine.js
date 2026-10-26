@@ -1,0 +1,462 @@
+'use strict'
+
+const { Emitter, parseClock, minutesOfDay, fmtClock } = require('./util')
+const { log } = require('./log')
+const { settings } = require('./settings')
+const { runner } = require('./runner')
+const { evaluateAll } = require('./tasks')
+const domain = require('./domain')
+const learn = require('./learn')
+const applyFleet = require('./apply-fleet')
+const expeditionFlow = require('./expedition-flow')
+const dockFlow = require('./dock-flow')
+const formationFlow = require('./formation-flow')
+const questFlow = require('./quest-flow')
+const sortieFlow = require('./sortie-flow')
+const sparkleFlow = require('./sparkle-flow')
+const resupplyFlow = require('./resupply-flow')
+const uiAnchors = require('./ui-anchors')
+const poi = require('./poi')
+const bridge = require('./bridge')
+
+/**
+ * The scheduler.  One tick per second:
+ *   - bail out when the master switch is off, when paused, outside the schedule
+ *     window, while a macro is running, or during an error backoff;
+ *   - collect proposals from the tasks and execute the most important one.
+ *
+ * The engine is deliberately dumb: all game knowledge lives in the tasks.
+ */
+
+const TICK_MS = 1200
+
+class Engine {
+  constructor() {
+    this.emitter = new Emitter()
+    this.timer = null
+    this.counters = { sortieRuns: 0, sparkleRuns: 0, actions: 0, errors: 0 }
+    this.cooldowns = {}
+    this.backoffUntil = 0
+    this.lastError = ''
+    this.lastRun = null
+    this.lastProposal = null
+    this.nextTickAt = 0
+    this.startedAt = 0
+    /** true while an anchor flow is clicking; the tick gate reads it */
+    this.flowBusy = false
+    this.sparkleActive = false
+    /** deck:mission keys already warned about, so the log does not repeat forever */
+    this.warned = new Set()
+    this.composeWarned = new Set()
+  }
+
+  subscribe(fn) {
+    return this.emitter.subscribe(fn)
+  }
+
+  notify() {
+    this.emitter.emit(this.getStatus())
+  }
+
+  getStatus() {
+    const cfg = settings.get()
+    return {
+      master: Boolean(cfg.master),
+      master: Boolean(cfg.master),
+      scheduleActive: this.inScheduleWindow(),
+      runningMacro: runner.busy,
+      counters: { ...this.counters },
+      backoffUntil: this.backoffUntil,
+      backoffLeft: Math.max(0, this.backoffUntil - Date.now()),
+      lastError: this.lastError,
+      lastRun: this.lastRun,
+      lastProposal: this.lastProposal,
+      nextTickAt: this.nextTickAt,
+      hasGame: Boolean(bridge.getGameWebContents()),
+    }
+  }
+
+  /** Reset per-session counters (called when the user (re)starts automation). */
+  resetCounters() {
+    this.counters = { sortieRuns: 0, sparkleRuns: 0, actions: 0, errors: 0 }
+    this.cooldowns = {}
+    this.backoffUntil = 0
+    this.lastError = ''
+    this.notify()
+  }
+
+  inScheduleWindow(now = new Date()) {
+    const schedule = settings.get().schedule || {}
+    if (!schedule.enabled) return true
+    const days = Array.isArray(schedule.days) ? schedule.days : [0, 1, 2, 3, 4, 5, 6]
+    if (!days.includes(now.getDay())) return false
+    const from = parseClock(schedule.from)
+    const to = parseClock(schedule.to)
+    if (from === null || to === null) return true
+    const current = minutesOfDay(now)
+    if (from === to) return true
+    if (from < to) return current >= from && current < to
+    // overnight window, e.g. 22:00 -> 06:00
+    return current >= from || current < to
+  }
+
+  start() {
+    if (this.timer) return
+    poi.installBus()
+    // Track which fleet is at sea.  The panel needs this to show the ships that are
+    // actually at risk rather than whatever happens to be in the first fleet.
+    sortieFlow.installSortieWatcher()
+    this.startedAt = Date.now()
+    this.timer = setInterval(() => {
+      this.tick().catch(err => log.error(`调度器异常：${err && err.stack ? err.stack : err}`))
+    }, TICK_MS)
+    log.info('调度器已启动')
+    this.notify()
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+    log.info('调度器已停止')
+    this.notify()
+  }
+
+  /** Feed the learner with the deck states (durations, mission ids). */
+  syncLearnedState() {
+    const cfg = settings.get()
+    const deckIds = (cfg.expedition && cfg.expedition.fleets) || []
+    for (const deckId of deckIds) {
+      const deck = domain.getDeck(deckId)
+      if (!deck) continue
+      const mission = poi.fleetMission(deck)
+      if (!mission.id) continue
+      learn.recordDeckMission(deckId, mission.id, mission.state, mission.remain)
+    }
+  }
+
+  async tick() {
+    this.nextTickAt = Date.now() + TICK_MS
+    try {
+      await this.tickInner()
+    } catch (err) {
+      // A throwing tick would silently kill automation (the interval keeps firing
+      // but every pass dies).  Report once per failure and keep going.
+      const message = err && err.message ? err.message : String(err)
+      this.lastError = `${fmtClock(Date.now())} 调度异常：${message}`
+      log.error(`调度循环异常：${message}`)
+      this.notify()
+    }
+  }
+
+  async tickInner() {
+    const cfg = settings.get()
+    try {
+      this.syncLearnedState()
+    } catch (err) {
+      // learned stats are a nicety; never let them stop the engine
+      log.warn(`记录远征统计失败：${err && err.message}`)
+    }
+
+    if (!cfg.master) {
+      this.notify()
+      return
+    }
+    if (runner.busy) {
+      this.notify()
+      return
+    }
+    // A tick fires every 1.2s but one dispatch takes ~20s, so without this gate the
+    // scheduler started a fresh dispatch while the previous one was still clicking —
+    // several flows fought over the same buttons, each dismissing what the other had
+    // just opened.  `runner.busy` only covers macros, not the anchor flows.
+    if (this.flowBusy) {
+      this.notify()
+      return
+    }
+    if (Date.now() < this.backoffUntil) {
+      this.notify()
+      return
+    }
+    // The cooldown has elapsed, so the client had time to recover: start the
+    // failure streak over.  Without this reset the counter only ever grows, and
+    // once it reaches `stopAfterErrors` the master switch is turned off on the
+    // next failure — which is why the switch appeared to turn itself off again
+    // and again after a single bad patch.
+    this.counters.errors = 0
+    if (!this.inScheduleWindow()) {
+      this.notify()
+      return
+    }
+    if (!bridge.getGameWebContents()) {
+      this.lastProposal = { taskId: 'idle', label: '等待游戏页面…' }
+      this.notify()
+      return
+    }
+
+    // Never act while a fleet is at sea.
+    //
+    // Every task in the list assumes the client is sitting at the 母港: they press 出撃, 遠征,
+    // 入渠 and 任務, which are simply not on screen mid-sortie.  Left running, each attempt
+    // failed, the failure counter climbed to `stopAfterErrors`, and the engine turned the
+    // master switch off on its own — which is what happened while a sortie was being tested by
+    // hand.  The sortie flow itself owns the client until it returns the fleet home, so the
+    // engine waits.
+    if (sortieFlow.isBusy() || sortieFlow.currentSortieDeck()) {
+      this.lastProposal = { taskId: 'idle', label: '舰队出击中，等待回港' }
+      this.notify()
+      return
+    }
+    // The same applies to every other flow that drives the client: they each open screens and
+    // press buttons, and two of them doing it at once fight over the same clicks.  Measured:
+    // while the formation flow was filling a slot, the engine decided the client was at the 母港
+    // and pressed 出撃 and 遠征 mid-composition, which corrupted the fleet and made the slot
+    // write fail.
+    const busyFlow = [
+      ['编队', formationFlow],
+      ['刷闪', sparkleFlow],
+      ['任务', questFlow],
+      ['入渠', dockFlow],
+      ['补给', resupplyFlow],
+    ].find(entry => typeof entry[1].isBusy === 'function' && entry[1].isBusy())
+    if (busyFlow) {
+      this.lastProposal = { taskId: 'idle', label: `${busyFlow[0]}流程进行中，等待` }
+      this.notify()
+      return
+    }
+
+
+    const now = Date.now()
+    // The login check needs a screenshot, so it is resolved *before* the (purely
+    // synchronous) task evaluation and handed in as a plain boolean.  Leaving it as
+    // an async getter would make `!ctx.gameNotStarted()` test a Promise — always
+    // truthy — and the game-start task would fire forever.
+    const notStarted = await expeditionFlow.gameNotStarted().catch(() => false)
+    const proposals = evaluateAll({
+      settings: cfg,
+      counters: this.counters,
+      now,
+      state: { sparkleBusy: Boolean(this.sparkleActive) || sparkleFlow.isBusy() },
+      // tasks can ask whether the anchors their flow needs are calibrated, so they
+      // only propose an anchor-driven action when it can actually run
+      anchorsReady: name => uiAnchors.ready(name),
+      gameNotStarted: notStarted,
+      // The formation flow needs no calibrated anchors: every position it uses was
+      // measured from the client, and it verifies each placement against poi's data.
+      // The flag exists so the old "write a draft and let the player apply it"
+      // behaviour still applies if the flow is ever disabled.
+      formationReady: true,
+      // Same idea for quests: the quest screen's layout is fixed and measured, and what
+      // each row holds is read from the client rather than off the screen, so no anchors
+      // have to be calibrated for it either.
+      questReady: true,
+      // The sortie flow uses measured coordinates too, and refuses to run if any are
+      // missing, so it needs no calibration of its own.
+      sortieReady: true,
+      // 刷闪 drives 1-1 through the same sortie flow, so it needs no calibration either.
+      sparkleReady: true,
+      // "already told the user about this" sets, so a permanently failing deck does
+      // not repeat the same warning every tick
+      warned: this.warned,
+      composeWarned: this.composeWarned,
+    }).filter(proposal => (this.cooldowns[proposal.taskId] || 0) <= now)
+
+    this.lastProposal = proposals[0] || null
+    this.notify()
+    // Nothing left to do.  The engine deliberately does *not* tidy up by pressing
+    // 「母港」 here: the user (or a flow driven from outside the engine, or a manual
+    // click) may be halfway through a screen, and a background click yanks them out
+    // of it.  Each flow already returns to the port when it finishes, so there is
+    // nothing to repair — the tidy-up only ever caused damage.
+    if (!proposals.length) return
+
+    const proposal = proposals[0]
+    await this.runProposal(proposal)
+  }
+
+  async runProposal(proposal) {
+    // hard stop: whatever routed us here, nothing may touch the game while the
+    // master switch is off
+    const live = settings.get()
+    if (!live.master) {
+      log.warn('总开关已关闭，已阻止本次操作')
+      throw new Error('总开关已关闭')
+    }
+    // one action at a time: the tick fires far more often than a flow takes
+    if (this.flowBusy) {
+      log.warn('上一个流程还在执行，跳过本次提案')
+      return
+    }
+    this.flowBusy = true
+    try {
+      await this.runProposalInner(proposal)
+    } finally {
+      this.flowBusy = false
+    }
+  }
+
+  async runProposalInner(proposal) {
+    const isSparkle = proposal.taskId === 'expedition-sparkle'
+    if (isSparkle) {
+      this.sparkleActive = true
+      const pair = (proposal.meta && proposal.meta.pair) || null
+      if (pair) {
+        log.info(
+          `刷闪：${pair.target.name}（旗舰、士气 ${pair.target.cond}）+ ${pair.escort.name}，1-1 刷闪`,
+        )
+      }
+    }
+    try {
+      // composition changes go through the single "一键应用配队" entry point
+      if (proposal.compose) {
+        applyFleet.apply(
+          proposal.compose.deckId,
+          proposal.compose.composition,
+          { shipName: id => (domain.candidateShips().find(s => Number(s.id) === Number(id)) || {}).name },
+        )
+      }
+      // anchor-driven flows need no macro: they navigate the UI themselves
+      if (proposal.flow) {
+        const flow = proposal.flow
+        const result =
+          flow.type === 'sparkle'
+            ? await sparkleFlow.run({
+                deckId: flow.deckId,
+                needed: flow.needed,
+                runs: flow.runs,
+              })
+            : flow.type === 'sortie'
+            ? await sortieFlow.runSortie({
+                fleetId: flow.fleetId,
+                mapIndex: flow.mapIndex,
+                formationId: flow.formationId,
+                runsWanted: flow.runsWanted,
+                minCond: flow.minCond,
+              })
+            : flow.type === 'quest'
+              ? await questFlow.runOne({ maxAccept: flow.maxAccept })
+            : flow.type === 'compose'
+              ? await formationFlow.applyDeck(flow.deckId, flow.shipIds)
+            : flow.type === 'dockRefresh'
+              ? await dockFlow.refreshDockState()
+              : flow.type === 'repair'
+                ? await dockFlow.repairAll(flow.threshold)
+              : flow.type === 'resupply'
+                ? await expeditionFlow.resupply(flow.deckId)
+                : flow.type === 'gameStart'
+                  ? await expeditionFlow.clickGameStart()
+                  : flow.type === 'refresh'
+                    ? await expeditionFlow.refreshExpeditionState()
+                    : flow.type === 'recall'
+                      ? await expeditionFlow.recall(flow.deckId)
+                      : await expeditionFlow.dispatch(flow.deckId, flow.missionId)
+        if (!result.ok) throw new Error(result.reason || '流程执行失败')
+        this.counters.actions += 1
+        this.counters.errors = 0
+        this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: true }
+        this.cooldowns[proposal.taskId] = Date.now() + (proposal.cooldownMs || 3000)
+        this.notify()
+        return
+      }
+      if (!proposal.macro) {
+        // a restore proposal has no clicking to do besides the composition itself
+        if (proposal.clearBackup) applyFleet.takeBackup(proposal.clearBackup)
+        this.counters.actions += 1
+        this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: true }
+        this.cooldowns[proposal.taskId] = Date.now() + (proposal.cooldownMs || 2000)
+        this.notify()
+        return
+      }
+      await runner.run(proposal.macro, { taskId: proposal.taskId })
+      this.counters.actions += 1
+      this.counters.errors = 0
+      if (proposal.taskId === 'sortie') this.counters.sortieRuns += 1
+      // count sparkle runs from what the flow reports, so the limit is in real 1-1 sorties
+      if (proposal.taskId === 'sparkle' && result && result.runs) this.counters.sparkleRuns += Number(result.runs) || 0
+      if (isSparkle) this.reportSparkle(proposal)
+      // the restore proposal is done once its composition has been applied
+      if (proposal.clearBackup) applyFleet.takeBackup(proposal.clearBackup)
+      this.lastRun = {
+        taskId: proposal.taskId,
+        label: proposal.label,
+        at: Date.now(),
+        ok: true,
+      }
+      this.cooldowns[proposal.taskId] = Date.now() + (proposal.cooldownMs || 2000)
+    } catch (err) {
+      const message = err && err.message ? err.message : String(err)
+      // A refusal because the switch is off is not a failure: counting it would
+      // march the counter towards `stopAfterErrors` and take the switch down for
+      // a user who simply turned automation off.
+      if (message === '总开关已关闭') {
+        this.lastProposal = { taskId: 'idle', label: '总开关已关闭' }
+        this.notify()
+        return
+      }
+      this.counters.errors += 1
+      this.lastError = `${fmtClock(Date.now())} ${message}`
+      this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: false, message }
+      const safety = settings.get().safety || {}
+      const backoff = Number(safety.errorBackoff) || 60000
+      this.backoffUntil = Date.now() + backoff
+      // Also cool down this specific task.  The global backoff is consulted first
+      // on every tick, but a task-scoped cooldown keeps a retry from re-running the
+      // same navigation a moment later, which is how one physical step could end
+      // up performed twice.
+      this.cooldowns[proposal.taskId] = Date.now() + backoff
+      log.error(`执行失败，冷却 ${Math.round(backoff / 1000)}s：${message}`)
+      if (this.counters.errors >= (Number(safety.stopAfterErrors) || 3)) {
+        settings.update(current => ({ ...current, master: false }))
+        log.error('连续失败次数过多，已自动关闭总开关')
+      }
+    } finally {
+      if (isSparkle) this.sparkleActive = false
+    }
+    this.notify()
+  }
+
+  /**
+   * Log what one sparkle run achieved.
+   *
+   * Progress is not stored: the task re-reads morale every tick, so the "queue"
+   * is always derived from the current state (highest level unsparkled first).
+   */
+  reportSparkle(proposal) {
+    const meta = proposal.meta || {}
+    const pair = meta.pair
+    if (!pair) return
+    let cond = null
+    try {
+      const ship = domain.candidateShips().find(item => Number(item.id) === Number(pair.target.id))
+      cond = ship ? Number(ship.cond) : null
+    } catch (_) {
+      /* best effort */
+    }
+    const sparkled = cond !== null && cond >= 50
+    log.info(
+      `刷闪完成一次：${pair.target.name} 士气 ${pair.target.cond}${cond !== null ? ` → ${cond}` : ''}` +
+        (sparkled ? '，已闪，换下一位' : '，未闪，继续'),
+    )
+  }
+
+  /** Run a macro right now, ignoring the master switch (used by panel buttons). */
+  async runManual(macro, label) {
+    // Accepts either a recorded macro or a proposal-shaped object with a `flow`, so
+    // the panel's 「立即入渠」 button can drive the anchor flow directly.
+    if (macro && macro.flow) {
+      if (!settings.get().master) throw new Error('总开关已关闭')
+      if (this.flowBusy) throw new Error('已有操作在执行中')
+      await this.runProposal({ taskId: macro.taskId || 'manual', label: label || macro.label || '手动操作', flow: macro.flow })
+      this.counters.actions += 1
+      this.notify()
+      return
+    }
+    if (runner.busy) throw new Error('已有操作在执行中')
+    await runner.run(macro, { manual: true, label })
+    this.counters.actions += 1
+    this.notify()
+  }
+}
+
+const engine = new Engine()
+
+module.exports = { engine, Engine, TICK_MS }

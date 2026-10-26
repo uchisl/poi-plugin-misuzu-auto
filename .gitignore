@@ -1,0 +1,12 @@
+# poi 插件产物与本地产物
+node_modules/
+*.log
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+
+# 运行期临时文件
+tmp/
+scratch/

@@ -1,0 +1,554 @@
+﻿'use strict'
+
+const domain = require('./domain')
+const fleet = require('./fleet')
+const ezexped = require('./ezexped')
+const sparkle = require('./sparkle')
+const sparkleRun = require('./sparkle-run')
+const sparkleFlow = require('./sparkle-flow')
+const applyFleet = require('./apply-fleet')
+const questData = require('./quest-data')
+const questPlan = require('./quest-plan')
+const expeditionFlow = require('./expedition-flow')
+const dockFlow = require('./dock-flow')
+const { fleetDraft } = require('./fleet-draft')
+const { log } = require('./log')
+
+/**
+ * Decision layer: every task looks at the current game state and either stays
+ * quiet or proposes one macro run.  The engine executes at most one proposal at
+ * a time, highest priority first.
+ *
+ * A proposal is `{ taskId, label, macro, cooldownMs, meta }`.
+ * `macro` is a recorded macro object `{ id, name, steps }`.
+ */
+
+/**
+ * A composition plan in the shape the fleet page and `applyFleet` use.
+ *
+ * The plan carries rich picks (`{shipId, equipment: [{instanceId}]}`), while the
+ * draft store wants bare ids: `{ ships: [id...6], equips: [[equipId...] x6] }`.
+ * Slots are padded to six so an empty slot really clears what was there.
+ */
+function compositionFromPlan(plan) {
+  const ships = []
+  const equips = []
+  for (let i = 0; i < 6; i += 1) {
+    const pick = (plan.picks || [])[i]
+    ships.push(pick ? Number(pick.shipId) || 0 : 0)
+    const slotEquips = ((pick && pick.equipment) || [])
+      .map(item => (item && item.instanceId ? Number(item.instanceId) : 0))
+      .filter(Boolean)
+    equips.push(slotEquips)
+  }
+  return { ships, equips, source: `远征 ${plan.missionId} 方案` }
+}
+
+/**
+ * Map a composition plan's picks back to live roster ships.
+ *
+ * The plan only carries ids and cached stats; morale has to be read fresh, and
+ * the plan may reference ships that are not in any deck yet.
+ */
+function mapPlanShips(plan) {
+  const byId = new Map(domain.candidateShips().map(ship => [Number(ship.id), ship]))
+  return (plan && plan.picks ? plan.picks : [])
+    .map(pick => byId.get(Number(pick.shipId)))
+    .filter(Boolean)
+}
+
+const TASKS = [  /* ---------------------------- repair ---------------------------- */
+  {
+    id: 'repair-refresh',
+    title: '入渠完成刷新',
+    // Just after `game-start` (5) and before every expedition task: while a dock's timer
+    // has run out the client still counts the ship as docked, so a free slot never
+    // appears and no new repair can start.  It also matters to the expeditions, because
+    // a ship that is really repaired but still shown as docked must not be dispatched.
+    priority: 6,
+    evaluate(ctx) {
+      const finished = dockFlow.finishedSlots()
+      if (!finished.length) return null
+      return {
+        taskId: 'repair-refresh',
+        label: `入渠完成刷新（${finished.map(d => `栏位${d.id}`).join('/')}）`,
+        flow: { type: 'dockRefresh' },
+        cooldownMs: 15000,
+        meta: { docks: finished.map(d => d.id) },
+      }
+    },
+  },
+  {
+    id: 'repair',
+    title: '入渠修理',
+    // Deliberately *after* every expedition task.  Docking takes a ship out of service,
+    // so it must never compete with a dispatch that needs that ship; expeditions are
+    // handled first and docking only runs once they are all dealt with.
+    priority: 45,
+    evaluate(ctx) {
+      const cfg = ctx.settings.repair
+      if (!cfg.enabled) return null
+      // Every ship in the roster is a candidate, not just the ones in a deck: a ship
+      // resting outside a fleet can be damaged too.  The *order* is the game's:
+      // its repair list is sorted worst-damage first and the flow takes the first row.
+      const candidates = dockFlow.shipsNeedingRepair(cfg.hpThreshold)
+      if (!candidates.length) return null
+      // only the first three docks are used; the fourth is left to the player
+      const free = dockFlow.freeAutoSlots()
+      if (!free.length) return null
+
+      // Anchor-driven repair needs no macro and no calibration: the 入渠 layout is
+      // fixed, so the flow uses measured coordinates.  A recorded macro is still
+      // honoured as a fallback for anyone who prefers it.
+      const canFlow = true
+      if (!canFlow && !cfg.dockMacro) return null
+
+      const worst = candidates.slice().sort((a, b) => a.ratio - b.ratio)[0]
+      return {
+        taskId: 'repair',
+        label: `入渠 ${worst.name}（${Math.round(worst.ratio)}%），空闲栏位 ${free.map(d => d.id).join('/')}`,
+        ...(canFlow
+          ? { flow: { type: 'repair', threshold: cfg.hpThreshold } }
+          : { macro: cfg.dockMacro }),
+        cooldownMs: 2000,
+        meta: { shipId: worst.id, docks: free.map(d => d.id) },
+      }
+    },
+  },
+
+  /* -------------------------- expedition -------------------------- */
+  {
+    id: 'game-start',
+    title: '点击游戏开始',
+    // highest priority: nothing else can happen until the game is actually running
+    priority: 5,
+    evaluate(ctx) {
+      if (!ctx.settings.expedition.enabled) return null
+      // a plain boolean resolved by the engine (it needs a screenshot to decide)
+      if (!ctx.gameNotStarted) return null
+      return {
+        taskId: 'game-start',
+        label: '点击登录页「開始」进入游戏',
+        flow: { type: 'gameStart' },
+        cooldownMs: 5000,
+        meta: {},
+      }
+    },
+  },
+  {
+    id: 'expedition-refresh',
+    title: '刷新远征状态',
+    // ahead of recall: the report cannot be collected until the client agrees the
+    // fleet has come home
+    priority: 15,
+    evaluate(ctx) {
+      const cfg = ctx.settings.expedition
+      if (!cfg.enabled) return null
+      if (!ctx.anchorsReady('port.home')) return null
+      const decks = domain.expeditionDecks(cfg.fleets)
+      const due = decks.find(deck => deck.due)
+      if (!due) return null
+      return {
+        taskId: 'expedition-refresh',
+        label: `刷新远征状态：${due.name}（计时已归零）`,
+        flow: { type: 'refresh' },
+        cooldownMs: 8000,
+        meta: { deckId: due.deckId },
+      }
+    },
+  },
+  {
+    id: 'expedition-recall',
+    title: '远征回收',
+    priority: 20,
+    evaluate(ctx) {
+      const cfg = ctx.settings.expedition
+      if (!cfg.enabled || !cfg.autoRecall) return null
+      const decks = domain.expeditionDecks(cfg.fleets)
+      const returned = decks.find(deck => deck.state === 2)
+      if (!returned) return null
+      // Two ways to collect a report: an anchor-driven flow (no macro needed) or a
+      // recorded macro.  The flow is preferred because it needs no recording.
+      const canFlow = ctx.anchorsReady('expedition.report') && ctx.anchorsReady('port.home')
+      if (!canFlow && !cfg.recallMacro) return null
+      return {
+        taskId: 'expedition-recall',
+        label: `回收远征：${returned.name}`,
+        ...(canFlow ? { flow: { type: 'recall', deckId: returned.deckId } } : { macro: cfg.recallMacro }),
+        cooldownMs: 2000,
+        meta: { deckId: returned.deckId, missionId: returned.mission && returned.mission.id },
+      }
+    },
+  },
+  {
+    id: 'expedition-resupply',
+    title: '远征队补给',
+    priority: 30,
+    evaluate(ctx) {
+      const cfg = ctx.settings.expedition
+      if (!cfg.enabled || !cfg.autoResupply) return null
+      // 補給 is pressed on the expedition confirm screen, right before 遠征開始, so
+      // the dispatch flow already tops the fleet up.  A separate port-side pass is
+      // unnecessary — and it used to fail with "找不到補給按钮" while standing in
+      // the wrong screen.  Only an explicitly recorded macro still runs here.
+      if (!cfg.resupplyMacro) return null
+      const decks = domain.expeditionDecks(cfg.fleets)
+      const idle = decks.filter(deck => deck.state === 0 && deck.stats && deck.stats.needsResupply)
+      if (!idle.length) return null
+      return {
+        taskId: 'expedition-resupply',
+        label: `补给：${idle[0].name}`,
+        macro: cfg.resupplyMacro,
+        cooldownMs: 2000,
+        meta: { deckId: idle[0].deckId },
+      }
+    },
+  },
+  /* ----------------------------- sparkle -------------------------- */
+  {
+    id: 'expedition-sparkle',
+    title: '刷闪',
+    priority: 35,
+    evaluate(ctx) {
+      const cfg = ctx.settings.expedition
+      const spark = cfg.sparkle || {}
+      if (!cfg.enabled || !spark.enabled) return null
+      // The built-in 1-1 flow needs no recording - sparkle-flow flies the map itself.
+      if (!spark.macro && !ctx.sparkleReady) return null
+      if (ctx.state.sparkleBusy) return null
+      const decks = domain.expeditionDecks(cfg.fleets)
+      // Two fleets cannot share a ship, so plans are built in order and every
+      // plan's picks are reserved for the next one.
+      const reserved = new Set(domain.fleetRosterIds())
+      for (const deck of decks) {
+        if (deck.state !== 0) continue
+        const assignment = (cfg.assign || {})[deck.deckId] || (cfg.assign || {})[String(deck.deckId)]
+        const missionId = Number(assignment) || 0
+        if (!missionId) continue
+        if (!(cfg.gsAssign || {})[deck.deckId] && !(cfg.gsAssign || {})[String(deck.deckId)]) continue
+
+        const req = ezexped.forExpedition(missionId)
+        // Judge by the *planned* composition, not the ships currently sitting in
+        // the deck: the deck may still hold a placeholder fleet, and only the
+        // plan reflects who is actually going to run the expedition.
+        const plan = fleet.plan(missionId, {
+          excluded: Array.from(reserved),
+          deckId: deck.deckId,
+          greatSuccess: true,
+        })
+        for (const pick of plan.picks || []) reserved.add(Number(pick.shipId))
+        const planned = mapPlanShips(plan)
+        if (!planned.length) continue
+
+        const { required } = sparkle.requiredFor(req, planned.length)
+        if (!required) continue
+        const now = sparkle.status(planned)
+        const planComposition = fleetDraft.constructor.fromPlan(plan, `远征 ${missionId} 编成`)
+
+        if (now.sparkled >= required) {
+          // requirement met: put the expedition composition back
+          const backup = applyFleet.peekBackup(deck.deckId)
+          if (!backup) continue
+          return {
+            taskId: 'expedition-sparkle-restore',
+            label: `刷闪完成，恢复第 ${deck.deckId} 舰队编成`,
+            macro: spark.restoreMacro || null,
+            cooldownMs: 4000,
+            compose: { deckId: deck.deckId, composition: backup },
+            clearBackup: deck.deckId,
+            meta: { deckId: deck.deckId, missionId, required, sparkled: now.sparkled },
+          }
+        }
+
+        const pair =
+          sparkle.buildPlan(planned, domain.candidateShips(), {
+            needed: required,
+            fleetIds: domain.fleetRosterIds(),
+          })[0] || null
+        if (!pair) continue
+
+        // first run for this deck: remember the composition we must restore later
+        if (!applyFleet.peekBackup(deck.deckId)) {
+          applyFleet.saveBackup(deck.deckId, planComposition)
+        }
+
+        const sparkleDeck = Number(spark.deckId) || 1
+        // The built-in flow sorts out the 1-1 fleet itself, so it does not need the pair moved
+        // into the sparkle deck first — that only exists for the macro path, where the recording
+        // has to see the right ships in the right slots.
+        const useMacro = Boolean(spark.macro)
+        return {
+          taskId: 'expedition-sparkle',
+          label: `刷闪：${pair.target.name}${useMacro ? ` + ${pair.escort.name}` : ''}（已闪 ${now.sparkled}/${required}）`,
+          ...(useMacro
+            ? {
+                macro: spark.macro,
+                compose: {
+                  deckId: sparkleDeck,
+                  composition: {
+                    ships: [pair.target.id, pair.escort.id, 0, 0, 0, 0],
+                    equips: [[], [], [], [], [], []],
+                    source: `刷闪 ${deck.name} #${missionId}`,
+                  },
+                },
+              }
+            : {
+                flow: {
+                  type: 'sparkle',
+                  deckId: sparkleDeck,
+                  needed: required,
+                  runs: Number(spark.maxRuns) || 0,
+                  moraleTarget: Number(spark.moraleTarget) || undefined,
+                },
+              }),
+          meta: {
+            deckId: deck.deckId,
+            missionId,
+            required,
+            sparkled: now.sparkled,
+            pair,
+          },
+        }
+      }
+    },
+  },
+
+  {
+    id: 'expedition-dispatch',
+    title: '远征派遣',
+    priority: 40,
+    evaluate(ctx) {
+      const cfg = ctx.settings.expedition
+      if (!cfg.enabled || !cfg.autoRedispatch) return null
+      const decks = domain.expeditionDecks(cfg.fleets)
+      for (const deck of decks) {
+        if (deck.state !== 0) continue
+        const assignment = (cfg.assign || {})[deck.deckId] || (cfg.assign || {})[String(deck.deckId)]
+        const missionId = Number(assignment) || 0
+        if (!missionId) continue
+        // two ways to drive the expedition screen: calibrated anchors (default,
+        // no macro needed) or a recorded macro as the fallback
+        const anchorsReady =
+          cfg.useAnchors !== false
+            ? expeditionFlow.readiness(deck.deckId, missionId)
+            : { ok: false, missing: [] }
+        const macro = (cfg.macros || {})[missionId] || cfg.dispatchMacro
+        if (!anchorsReady.ok && !macro) continue
+        if (deck.stats && deck.stats.needsResupply && cfg.autoResupply && cfg.resupplyMacro) continue
+        // never dispatch a fleet that does not satisfy the expedition rules
+        if (cfg.checkComposition !== false) {
+          const wantGreat = Boolean((cfg.gsAssign || {})[deck.deckId])
+          const check = fleet.checkDeck(deck.deckId, missionId, { greatSuccess: wantGreat })
+          const blocked = !check.ok || (wantGreat && check.greatBlocking)
+          if (blocked) {
+            const why = (!check.ok ? check.problems : check.greatProblems).join('；')
+            const key = `${deck.deckId}:${missionId}`
+            if (!ctx.warned || !ctx.warned.has(key)) {
+              if (ctx.warned) ctx.warned.add(key)
+              log.warn(`远征 ${missionId} 条件不满足：${why}`)
+            }
+            // Automatic re-composition: the formation flow can now drive the 編成
+            // screen itself, so the fix is applied instead of merely being written to
+            // the 编队 page.  When the anchors are not ready the old behaviour is kept —
+            // write the draft and let the player apply it.
+            if (cfg.autoCompose && !ctx.composeWarned?.has(key)) {
+              const plan = fleet.plan(missionId, { deckId: deck.deckId, greatSuccess: wantGreat })
+              if (plan && plan.validation && plan.validation.ok) {
+                if (ctx.composeWarned) ctx.composeWarned.add(key)
+                const composition = compositionFromPlan(plan)
+                const shipIds = composition.ships.filter(Boolean)
+                if (ctx.formationReady && shipIds.length) {
+                  return {
+                    taskId: 'expedition-compose',
+                    label: `自动编成：${deck.name} → 远征 ${missionId}`,
+                    flow: { type: 'compose', deckId: deck.deckId, shipIds },
+                    cooldownMs: 120000,
+                    meta: { deckId: deck.deckId, missionId },
+                  }
+                }
+                return {
+                  taskId: 'expedition-compose',
+                  label: `编队方案就绪：${deck.name} → 远征 ${missionId}`,
+                  compose: { deckId: deck.deckId, composition },
+                  cooldownMs: 60000,
+                  meta: { deckId: deck.deckId, missionId },
+                }
+              }
+            }
+            continue
+          }
+        }
+        return {
+          taskId: 'expedition-dispatch',
+          label: `派遣 ${deck.name} → 远征 ${missionId}`,
+          // anchors take precedence: no macro to record or keep in sync
+          flow: anchorsReady.ok ? { type: 'dispatch', deckId: deck.deckId, missionId } : null,
+          macro: anchorsReady.ok ? null : macro,
+          cooldownMs: 3000,
+          meta: { deckId: deck.deckId, missionId },
+        }
+      }
+      return null
+    },
+  },
+
+  /* ----------------------------- quest ---------------------------- */
+  {
+    id: 'quest',
+    title: '自动任务',
+    // After the expedition group and after docking, before sorties: quests depend on
+    // expeditions and sorties having happened, and nothing depends on a quest being
+    // accepted, so it can wait its turn.
+    priority: 50,
+    evaluate(ctx) {
+      const cfg = ctx.settings.quest
+      if (!cfg.enabled) return null
+      // A recorded macro is still honoured, but the anchor-driven flow needs nothing
+      // recorded: it reads the quest list from the client and presses the row.
+      if (!cfg.macro && !ctx.questReady) return null
+
+      const quests = questData.known()
+      const decision = questPlan.nextAction(quests, {
+        freeSlots: questData.freeSlots(),
+        maxAccept: Number(cfg.maxAccept) || 1,
+      })
+      if (!decision) return null
+
+      const quest = decision.quest
+      const verb = decision.action === 'claim' ? '领取奖励' : '接取'
+      return {
+        taskId: 'quest',
+        label: `${verb} ${questData.label(quest)}（${questData.typeName(quest)}·${questData.categoryName(quest)}）`,
+        ...(cfg.macro ? { macro: cfg.macro } : { flow: { type: 'quest', maxAccept: Number(cfg.maxAccept) || 1 } }),
+        cooldownMs: 6000,
+        meta: { action: decision.action, questNo: quest.no },
+      }
+    },
+  },
+
+  /* ------------------------- standalone 刷闪 ------------------------ */
+  {
+    id: 'sparkle',
+    title: '刷闪',
+    // Above 周回出击: sparkling is a preparation step, and flying the map while the fleet is not
+    // sparkled would waste the morale the grinding is meant to build.
+    priority: 55,
+    evaluate(ctx) {
+      const cfg = ctx.settings.sparkle
+      if (!cfg.enabled) return null
+      if (!ctx.sparkleReady) return null
+      if (ctx.state.sparkleBusy) return null
+
+      const deckId = Number(cfg.fleet) || 1
+      const ships = sparkleFlow.fleetShips(deckId)
+      if (!ships.length) return null
+
+      const needed = Number(cfg.needed) || 0
+      const status = sparkleRun.sparkleStatus(ships)
+      const target = needed > 0 ? needed : status.total
+      if (status.sparkled.length >= target) return null
+
+      const runsWanted = Number(cfg.runs) || 0
+      if (runsWanted > 0 && ctx.counters.sparkleRuns >= runsWanted) return null
+
+      // A hurt fleet must not grind 1-1: that is exactly where careless sparkling sinks ships.
+      const check = guard.findTaiha(ships.map(ship => ({ name: ship.name, hp: ship.hp, maxHp: ship.maxHp })))
+      if (check.taiha.length) {
+        log.warn(`第 ${deckId} 舰队有大破，跳过刷闪`)
+        return null
+      }
+
+      return {
+        taskId: 'sparkle',
+        label: `刷闪：第 ${deckId} 舰队 ${status.sparkled}/${target}`,
+        flow: {
+          type: 'sparkle',
+          deckId,
+          needed,
+          runs: runsWanted,
+          moraleTarget: Number(cfg.moraleTarget) || undefined,
+        },
+        // spinning; the flow itself decides when the fleet is done.
+        cooldownMs: 5000,
+        meta: { deckId, sparkled: status.sparkled, target },
+      }
+    },
+  },
+
+  /* ---------------------------- sortie ---------------------------- */
+  {
+    id: 'sortie',
+    title: '周回出击',
+    priority: 60,
+    evaluate(ctx) {
+      const cfg = ctx.settings.sortie
+      if (!cfg.enabled) return null
+      // A recorded macro still works, but the anchor-driven flow needs nothing recorded:
+      // it walks the sortie screens itself and verifies each step against the client.
+      if (!cfg.macro && !ctx.sortieReady) return null
+      const runs = Number(cfg.runs) || 0
+      if (runs > 0 && ctx.counters.sortieRuns >= runs) return null
+
+      const stats = domain.fleetStats(cfg.fleet)
+      if (!stats) return null
+      if (stats.minCond < Number(cfg.moraleMin || 0)) return null
+      // 大破 must never leave port.  `guardTaiha: false` is a deliberate override, so the
+      // check is skipped only when the player turned it off.
+      const guarded = (ctx.settings.safety || {}).guardTaiha !== false
+      if (guarded && stats.minHpRatio <= 0.25) {
+        log.warn(`第 ${cfg.fleet} 舰队有大破舰，跳过出击`)
+        return null
+      }
+
+      const fleet = Number(cfg.fleet) || 1
+      return {
+        taskId: 'sortie',
+        label: `周回 ${cfg.mapId || '1-1'}（第 ${ctx.counters.sortieRuns + 1} 次）`,
+        ...(cfg.macro
+          ? { macro: cfg.macro }
+          : {
+              flow: {
+                type: 'sortie',
+                fleetId: fleet,
+                mapIndex: Number(cfg.mapIndex) || 0,
+                formationId: Number(cfg.formation) || 1,
+                runsWanted: runs,
+                minCond: Number(cfg.moraleMin) || 0,
+              },
+            }),
+        cooldownMs: 6000,
+        meta: { mapId: cfg.mapId, fleet },
+      }
+    },
+  },
+]
+
+/**
+ * Evaluate every task and return the proposals in priority order.
+ *
+ * One rule is enforced here rather than inside a single task: docking is suppressed
+ * entirely while any expedition task is proposing work.  Priority alone would not do
+ * it — the scheduler runs one proposal per tick, so a repair that merely sorts last
+ * still gets picked on any tick where an expedition task is momentarily blocked.  The
+ * requirement is stricter than that: expeditions first, docking only when there is
+ * nothing left to do on the expedition side.
+ */
+function evaluateAll(ctx) {
+  const proposals = []
+  for (const task of TASKS) {
+    try {
+      const proposal = task.evaluate(ctx)
+      if (proposal) proposals.push({ ...proposal, priority: task.priority })
+    } catch (err) {
+      log.error(`任务 ${task.id} 评估失败：${err && err.message}`)
+    }
+  }
+
+  const expeditionBusy = proposals.some(proposal => String(proposal.taskId).startsWith('expedition-'))
+  const filtered = expeditionBusy ? proposals.filter(proposal => proposal.taskId !== 'repair') : proposals
+
+  filtered.sort((a, b) => a.priority - b.priority)
+  return filtered
+}
+
+module.exports = { TASKS, evaluateAll }
