@@ -38,9 +38,13 @@ function isBusy() {
  * @param {number} deckId
  */
 function fleetShips(deckId) {
+  const pool = domain.candidateShips()
+  const yomiOf = new Map(pool.map(ship => [Number(ship.id), ship.yomi || '']))
   return domain.getDeckShips(deckId).map(ship => ({
     id: Number(ship.api_id),
     name: ship.name || `#${ship.api_id}`,
+    // the hull reading, so escort selection can avoid putting the same ship in twice
+    yomi: yomiOf.get(Number(ship.api_id)) || '',
     cond: Number(ship.api_cond) || 0,
     hp: Number(ship.api_nowhp) || 0,
     maxHp: Number(ship.api_maxhp) || 0,
@@ -59,6 +63,7 @@ function shipById(id) {
   return {
     id: target,
     name: (list && list.name) || ship.api_name || `#${target}`,
+    yomi: (list && list.yomi) || '',
     cond: Number(ship.api_cond) || 0,
     hp: Number(ship.api_nowhp) || 0,
     maxHp: Number(ship.api_maxhp) || 0,
@@ -300,11 +305,24 @@ function buildComposition(targetId, deckId, options = {}) {
   const inUse = domain.fleetRosterIds()
   // the target may already be sitting in this deck, so it cannot be its own "in use" reason
   inUse.delete(Number(targetId))
+
+  // Exclude the target's whole hull, not just its roster id.  The client will not accept the same
+  // ship twice in one fleet, and "the same ship" includes its refits: 初霜 and 初霜改 and 初霜改二 are
+  // one ship.  Picking an escort that shares the target's hull does not fail loudly — the picker
+  // simply refuses to place it and the composition stalls with a slot it cannot fill.
+  const target = shipById(targetId)
+  const targetHull = target ? sparkleRun.hullKey(target) : null
+  const excludeHulls = new Set()
+  if (targetHull) excludeHulls.add(targetHull)
+
   const escorts = sparkleRun.pickEscorts(domain.candidateShips(), {
     exclude: new Set([...inUse, Number(targetId)]),
+    excludeHulls,
     count: 1,
     maxLevel: options.maxEscortLevel,
   })
+  // A hull filter that leaves nobody is worse than no escort at all: an empty slot is a fleet the
+  // game accepts, while a bad escort is a composition that cannot be applied.
   const ships = [Number(targetId), ...escorts.map(ship => Number(ship.id))]
   while (ships.length < deckSize) ships.push(0)
   return ships.slice(0, deckSize)

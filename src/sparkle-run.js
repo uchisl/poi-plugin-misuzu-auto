@@ -153,7 +153,10 @@ function canGrind(ship, target) {
 function targets(ships, options = {}) {
   const list = (ships || []).filter(Boolean)
   const target = Number(options.target) || SPARKLE_COND
-  const grindable = list.filter(ship => canGrind(ship, target)).sort((a, b) => Number(a.cond) - Number(b.cond))
+  // The fleet's own order, not sorted.  Sorting by morale put the worst-off ship first, which is not
+  // what the player sees: they expect slot 1, then slot 2.  Following the fleet makes a run
+  // predictable, and slot 1 is also the ship that gains the most per run.
+  const grindable = list.filter(ship => canGrind(ship, target))
   const limit = Number(options.limit) || 0
   return limit > 0 ? grindable.slice(0, limit) : grindable
 }
@@ -185,22 +188,55 @@ function sparkleStatus(ships, target) {
 }
 
 /**
+ * Identity of the *hull*, not of the roster entry.
+ *
+ * The game will not let the same ship appear twice in one fleet — and "the same ship" means the same
+ * hull, so 初霜 and 初霜改 and 初霜改二 are one ship even though their master ids (41 / 241 / 419)
+ * all differ, and 響 and Верный are one ship too.  Composing a fleet with two of them is refused by
+ * the client, and the picker then sits there with a slot that will not accept anything.
+ *
+ * `api_yomi` is the reading of the name, and it stays the same across every refit: measured,
+ * 初霜 / 初霜改 / 初霜改二 all read はつしも, and 響 / 響改 / Верный all read ひびき.  That makes it a
+ * better key than the name (which changes) and than the master id (which also changes).
+ *
+ * @param {object} ship
+ * @returns {string|null}
+ */
+function hullKey(ship) {
+  if (!ship) return null
+  if (ship.yomi) return String(ship.yomi)
+  if (ship.api_yomi) return String(ship.api_yomi)
+  // last resort: strip the refit suffix off the name, which covers most cases but not renames
+  const name = String(ship.name || ship.api_name || '')
+  return name ? name.replace(/(改二?|甲|乙|丙|丁|特|Верный)$/u, '') || name : null
+}
+
+/**
  * Pick throwaway escorts: the lowest level destroyers that are not in any fleet.
  *
  * Two reasons for level 1 destroyers.  They lose morale every run, so they have to be ships
  * nothing is expected of — and a low level ship takes the hits in a 1-1 node, which keeps the
  * flagship's damage down and the grinding sustainable.
  *
+ * Same-hull exclusion matters as much as the level: the escort sits in the same fleet as the target,
+ * so a 初霜 picked to accompany 初霜改 makes the composition impossible and the picker stalls on the
+ * slot rather than accepting the ship.
+ *
  * @param {Array} pool every owned ship
- * @param {{exclude?: Set<number>, count?: number, maxLevel?: number}} [options]
+ * @param {{exclude?: Set<number>, excludeHulls?: Set<string>, count?: number, maxLevel?: number}} [options]
  * @returns {Array}
  */
 function pickEscorts(pool, options = {}) {
   const exclude = options.exclude || new Set()
+  const excludeHulls = options.excludeHulls || new Set()
   const count = Number(options.count) === undefined ? 5 : Number(options.count)
   const maxLevel = Number(options.maxLevel) || 0
   const candidates = (pool || [])
     .filter(ship => ship && !exclude.has(Number(ship.id)))
+    .filter(ship => {
+      const hull = hullKey(ship)
+      return !hull || !excludeHulls.has(hull)
+    })
     // destroyers only: cheap to run, and the class a 1-1 fleet is expected to be made of
     .filter(ship => Number(ship.api_stype) === 2)
     .filter(ship => !ship.locked)
@@ -227,11 +263,19 @@ function buildPlan(needSparkle, pool, options = {}) {
   const gain = Number(options.gainPerRun) || flagshipGain()
   const steps = []
   // escorts are shared across steps: the same throwaway ships serve every target, and they are
-  // never the ships being sparkled
+  // never the ships being sparkled.  Whole hulls are reserved, not just roster ids — a 初霜 picked
+  // as escort could not accompany 初霜改, because the client treats them as one ship.
   const reserved = new Set(exclude)
-  for (const target of needSparkle || []) reserved.add(Number(target.id))
+  const reservedHulls = new Set(options.excludeHulls || [])
+  for (const target of needSparkle || []) {
+    reserved.add(Number(target.id))
+    const hull = hullKey(target)
+    if (hull) reservedHulls.add(hull)
+  }
+  for (const hull of options.targetHulls || []) reservedHulls.add(hull)
   const escorts = pickEscorts(pool, {
     exclude: reserved,
+    excludeHulls: reservedHulls,
     count: Math.max(0, deckSize - 1),
     maxLevel: options.maxEscortLevel,
   })
@@ -323,6 +367,7 @@ module.exports = {
   targets,
   waiting,
   sparkleStatus,
+  hullKey,
   pickEscorts,
   buildPlan,
   nextAction,

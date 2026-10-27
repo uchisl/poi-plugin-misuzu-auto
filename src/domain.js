@@ -249,6 +249,11 @@ function candidateShips() {
     out.push({
       id: Number(ship.api_id),
       name: (master && master.api_name) || ship.api_name || `#${ship.api_id}`,
+      // The reading of the ship's name, which is what identifies the *hull*: it survives refits and
+      // renames, where both the name and the master id change.  初霜 / 初霜改 / 初霜改二 all read
+      // はつしも; 響 / 響改 / Верный all read ひびき.  Needed because the client will not accept the
+      // same hull twice in one fleet.
+      yomi: (master && master.api_yomi) || '',
       api_lv: Number(ship.api_lv) || 0,
       api_stype: stype,
       cond: Number(ship.api_cond) || 0,

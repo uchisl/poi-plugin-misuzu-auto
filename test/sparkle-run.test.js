@@ -92,15 +92,59 @@ test('49 is not sparkled, 50 is', () => {
   assert.strictEqual(sparkle.isSparkled({ cond: 50 }), true)
 })
 
-test('targets are the unsparkled grindable ships, worst off first', () => {
+test('targets follow the fleet order, not the worst-off first', () => {
+  // Sorting by morale was tried and reverted: it put whatever happened to be lowest in front, which
+  // is not what the player sees.  Following the fleet means slot 1, then slot 2 — and slot 1 is the
+  // flagship, which gains the most per run.
   const list = [ship(1, 60), ship(2, 42), ship(3, 45), ship(4, 52)]
   const out = sparkle.targets(list)
-  assert.deepStrictEqual(out.map(s => s.id), [2, 3], 'only the unsparkled ones, lowest morale first')
+  assert.deepStrictEqual(out.map(s => s.id), [2, 3], 'the unsparkled ones, in the order given')
 })
 
-test('a limit takes the worst off first', () => {
+test('a limit takes the first of the fleet, not the lowest morale', () => {
+  // the first two in fleet order, even though the third is worse off
   const list = [ship(1, 41), ship(2, 43), ship(3, 45)]
   assert.deepStrictEqual(sparkle.targets(list, { limit: 2 }).map(s => s.id), [1, 2])
+})
+
+console.log('hull identity')
+
+test('a ship and its refits are the same hull', () => {
+  // the client will not accept both in one fleet, so they have to be recognised as one ship;
+  // measured: 初霜 / 初霜改 / 初霜改二 all read はつしも
+  assert.strictEqual(sparkle.hullKey({ name: '初霜', yomi: 'はつしも' }), 'はつしも')
+  assert.strictEqual(sparkle.hullKey({ name: '初霜改', yomi: 'はつしも' }), 'はつしも')
+  assert.strictEqual(sparkle.hullKey({ name: '初霜改二', yomi: 'はつしも' }), 'はつしも')
+})
+
+test('a rename keeps the hull', () => {
+  // 響 becomes Верный; the name and the master id both change, the reading does not
+  assert.strictEqual(sparkle.hullKey({ name: '響', yomi: 'ひびき' }), 'ひびき')
+  assert.strictEqual(sparkle.hullKey({ name: 'Верный', yomi: 'ひびき' }), 'ひびき')
+})
+
+test('different ships are different hulls', () => {
+  assert.notStrictEqual(
+    sparkle.hullKey({ name: '初霜改', yomi: 'はつしも' }),
+    sparkle.hullKey({ name: '白露改二', yomi: 'しらつゆ' }),
+  )
+})
+
+test('without a reading the name is used as a fallback', () => {
+  assert.strictEqual(sparkle.hullKey({ name: '初霜改二' }), '初霜')
+  assert.strictEqual(sparkle.hullKey({}), null)
+})
+
+test('escorts never share the target hull', () => {
+  // the stall this prevents: 初霜 as escort for 初霜改 is refused by the client, and the picker sits
+  // on a slot it cannot fill
+  const pool = [
+    { id: 1, api_lv: 1, api_stype: 2, locked: false, yomi: 'はつしも' }, // 初霜 — the target's hull
+    { id: 2, api_lv: 1, api_stype: 2, locked: false, yomi: 'いかづち' }, // 雷
+    { id: 3, api_lv: 1, api_stype: 2, locked: false, yomi: 'しらつゆ' }, // 白露
+  ]
+  const picked = sparkle.pickEscorts(pool, { count: 2, excludeHulls: new Set(['はつしも']) })
+  assert.deepStrictEqual(picked.map(s => s.id), [2, 3], 'the はつしも hull is refused')
 })
 
 console.log('escorts')
