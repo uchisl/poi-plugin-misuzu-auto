@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 
 /**
  * 刷闪 by actually flying 1-1, one ship at a time.
@@ -189,6 +189,10 @@ async function run(options = {}) {
           runsDone: 0,
           manual: Boolean(options.manual),
           nodeBudget: sparkleRun.SPARKLE_NODES + 2,
+          // Sparkling takes the night battle at every node: a second fight is a second S rank and
+          // a second shot at MVP, worth more than the −2 morale the night costs.  Without this the
+          // night prompt had no policy to act on and the run stalled on it.
+          policy: 'sparkle',
         })
         runs += 1
         spent += 1

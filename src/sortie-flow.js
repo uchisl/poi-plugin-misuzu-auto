@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 
 /**
  * Remote sorties.
@@ -553,9 +553,11 @@ async function chooseFormation(formationId, options = {}) {
  * battle response and then for the screen to settle.
  *
  * @param {number} deckId the fleet that sortied, for the 大破 check
+ * @param {{node?: number, policy?: string|object, nodes?: Array}} [options]
+ *   `node` — which battle node this is; `policy` — the night-battle rule for it
  * @returns {Promise<{ok: boolean, taiha?: Array, reason?: string}>}
  */
-async function settleBattle(deckId) {
+async function settleBattle(deckId, options = {}) {
   // Count what the client actually sent.  Without this, "the flow finished a node" was only
   // ever the detector's opinion: the earlier version pressed 進撃 four seconds after a battle
   // started, the animation was still playing, and the run reported two completed nodes while

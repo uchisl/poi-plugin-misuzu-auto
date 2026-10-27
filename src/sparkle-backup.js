@@ -29,7 +29,13 @@ const { log } = require('./log')
 function snapshot(deckId) {
   const deck = domain.getDeck(Number(deckId))
   if (!deck || !Array.isArray(deck.api_ship)) return null
-  const ships = deck.api_ship.map(id => Number(id) || 0)
+  // The client marks an empty slot with -1, not 0.  `Number(id) || 0` keeps the -1 (it is truthy),
+  // and a recovery that writes -1 back asks for a ship with that id — which does not exist, so the
+  // whole restore failed with「列表顺序与假设差别过大」after a session that had emptied three slots.
+  const ships = deck.api_ship.map(id => {
+    const n = Number(id)
+    return Number.isFinite(n) && n > 0 ? n : 0
+  })
   // poi keeps each ship's equipment at info.ships, keyed by roster id
   const roster = require('./poi').getShips() || {}
   const perShip = ships.map(id => {
