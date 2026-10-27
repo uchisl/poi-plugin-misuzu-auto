@@ -794,11 +794,20 @@ async function applyDeck(deckId, shipIds, options = {}) {
 
     log.info(`第 ${deckId} 舰队编成完成：${placed.length} 艘`)
     // End where the caller expects to be.  Every flow that composes a fleet goes on to press a
-    // port button — 出撃 for a sortie, 遠征 for a dispatch — and those coordinates mean nothing on
-    // the 編成 screen.  Coming back here keeps the "caller is at the port" contract the rest of the
-    // code is written against.
-    await require('./expedition-flow').returnToPort().catch(() => {})
-    return { ok: true, placed }
+    // port button — 出撃 for a sortie, 遠征 for a dispatch, 補給 for the pre-sortie top-up — and
+    // those coordinates mean nothing on the 編成 screen.
+    //
+    // The outcome is *reported*, not swallowed.  It used to be `returnToPort().catch(() => {})`
+    // followed by an unconditional success, so a composition that could not get home still looked
+    // fine; the caller then pressed 補給 and 補給 on a screen that had neither, produced no charge,
+    // and the whole session stopped with a message about the supply rather than about navigation.
+    const home = await require('./expedition-flow')
+      .returnToPort()
+      .catch(err => ({ ok: false, reason: err && err.message }))
+    if (!home.ok) {
+      log.warn(`编成完成，但没能回到母港：${home.reason || home.via || '未知原因'}`)
+    }
+    return { ok: true, placed, home }
   } finally {
     busy = false
     manualRun = false

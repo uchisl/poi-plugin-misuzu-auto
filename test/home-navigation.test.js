@@ -1,0 +1,120 @@
+'use strict'
+
+/**
+ * Checks that every navigation ends where the next step expects.
+ *
+ * Composing a fleet leaves the client on the 編成 screen.  Everything that runs next — 補給 for a
+ * pre-sortie top-up, 出撃 for a sortie, 遠征開始 for a dispatch — presses *port* coordinates, so a
+ * composition that does not actually get home turns every following press into a no-op.  That
+ * failure is hard to read from the log because the no-op is silent: the run dies later, blaming the
+ * supply.
+ *
+ * Measured once: the second composition of a sparkling session pressed 母港 once, reported success at
+ * 1.4 s, and then 補給 at (118,338) produced no charge — the port was still sliding in.  The client's
+ * own `api_port/port` had not arrived until 2.1 s.
+ *
+ * These tests pin the parts that make that audible and impossible.
+ */
+
+const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+
+let passed = 0
+function test(name, body) {
+  body()
+  passed += 1
+  console.log(`  ok  ${name}`)
+}
+
+const SRC = path.join(__dirname, '..', 'src')
+const read = name => fs.readFileSync(path.join(SRC, name), 'utf8')
+
+const formation = read('formation-flow.js')
+const sparkle = read('sparkle-flow.js')
+const expedition = read('expedition-flow.js')
+const resupply = read('resupply-flow.js')
+const sortie = read('sortie-flow.js')
+
+/** The body of one async function, up to the next top-level declaration. */
+function bodyOf(source, name) {
+  const at = source.indexOf(`async function ${name}`)
+  if (at < 0) return ''
+  const rest = source.slice(at)
+  const next = rest.indexOf('\nasync function ', 10)
+  return next > 0 ? rest.slice(0, next) : rest
+}
+
+console.log('a composition reports whether it got home')
+
+test('applyDeck returns the navigation outcome', () => {
+  // it used to end with `returnToPort().catch(() => {})` and an unconditional success, so a
+  // composition that could not get home looked exactly like one that did
+  const body = bodyOf(formation, 'applyDeck')
+  assert.match(body, /const home = await require\('\.\/expedition-flow'\)/, 'the result is captured')
+  assert.match(body, /return \{ ok: true, placed, home \}/, 'and handed to the caller')
+  assert.doesNotMatch(body, /returnToPort\(\)\.catch\(\(\) => \{\}\)\s*\n\s*return \{ ok: true, placed \}/,
+    'no longer swallowed')
+})
+
+test('a failed navigation is logged as such', () => {
+  // so the log says "navigation" rather than leaving the next failure to explain it
+  assert.match(formation, /编成完成，但没能回到母港/)
+})
+
+test('sparkling stops when the composition did not get home', () => {
+  // the very next thing it does is sortie, which presses 補給 and 出撃 — neither exists on 編成
+  const body = bodyOf(sparkle, 'run')
+  assert.match(body, /applied\.home && applied\.home\.ok === false/, 'the outcome is checked')
+  assert.match(body, /action: 'not-home'/, 'and the run stops with a name for it')
+})
+
+test('the check happens before the sortie, not after', () => {
+  const body = bodyOf(sparkle, 'run')
+  const homeCheck = body.indexOf("action: 'not-home'")
+  const sortieCall = body.indexOf('await sortieFlow.runSortie')
+  assert.ok(homeCheck > 0 && sortieCall > 0 && homeCheck < sortieCall, 'navigation is confirmed first')
+})
+
+console.log('waiting for the port to be usable, not just announced')
+
+test('there is a settle step after arriving', () => {
+  const body = bodyOf(expedition, 'settleAtPort')
+  assert.ok(body.length > 0, 'the helper exists')
+  assert.match(body, /await pacing\.pause\(settleMs\)/, 'it pauses for the layout to finish')
+})
+
+test('it accepts the API or the drawn button as proof of arrival', () => {
+  // the API signal is timestamped and expires, so a port that has been idle reads as `unknown`;
+  // the 出撃 template scores 1.000 there and is just as good a witness
+  const body = bodyOf(expedition, 'settleAtPort')
+  assert.match(body, /apiScreen\(\)\.screen === 'port'\),?\s*return 'api'|=== 'port'\) return 'api'/, 'the API counts')
+  assert.match(body, /REQUIRED\.portSortie/, 'and so does the template')
+})
+
+test('every confirmed arrival settles before returning', () => {
+  // four success paths: already home, after 母港 presses, from the quest screen, after clearing a report
+  const body = bodyOf(expedition, 'returnToPort')
+  const successes = (body.match(/return \{ ok: true, via/g) || []).length
+  const settles = (body.match(/await settleAtPort\(\)/g) || []).length
+  assert.ok(successes >= 4, `four success paths, found ${successes}`)
+  assert.strictEqual(settles, successes, `every success path settles (${settles} of ${successes})`)
+})
+
+test('frame comparison is not used, because the port never holds still', () => {
+  // tried and abandoned: resource counters and the docked ship keep every frame different
+  assert.doesNotMatch(expedition, /frameSignature/, 'the abandoned approach is gone')
+})
+
+console.log('the callers that depend on being home')
+
+test('the resupply asks before it presses', () => {
+  assert.match(resupply, /if \(!\(await atPort\(\)\)\)/, 'it checks the screen first')
+})
+
+test('the sortie checks before it starts', () => {
+  const body = bodyOf(sortie, 'beginSortie')
+  assert.match(body, /if \(!\(await portIsShowing\(\)\)\)/, 'it navigates home if it is not there')
+})
+
+console.log(`\n${passed} tests passed`)

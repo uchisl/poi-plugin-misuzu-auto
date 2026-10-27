@@ -178,6 +178,14 @@ async function run(options = {}) {
           log.warn(`刷闪编成失败：${applied.reason || '未知原因'}`)
           return { ok: false, action: 'compose-failed', reason: applied.reason, runs, trail }
         }
+        // Stop if the client did not actually end up at the port.  The next thing this loop does is
+        // sortie, which begins by pressing 補給 and 出撃 — both port buttons.  Pressed on the 編成
+        // screen they do nothing, the supply produces no charge, and the run dies with a message
+        // about the supply while the real fault was navigation.
+        if (applied.home && applied.home.ok === false) {
+          log.warn(`刷闪中止：编成后没能回到母港（${applied.home.reason || applied.home.via || '未知原因'}）`)
+          return { ok: false, action: 'not-home', reason: `编成后没能回到母港：${applied.home.reason || applied.home.via || '未知原因'}`, runs, trail }
+        }
         log.info(`刷闪编成完成：${current.name} + ${Math.max(0, applied.placed.length - 1)} 僚舰`)
 
         const before = shipById(current.id)

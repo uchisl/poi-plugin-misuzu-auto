@@ -875,6 +875,59 @@ async function dispatchInner(deckId, missionId) {
 }
 
 /**
+ * Wait until the port has finished arriving, then hand back.
+ *
+ * Two things gate a press here, and both are about timing rather than appearance:
+ *
+ *   1. the port has to be *there*.  `api_port/port` is the client's own announcement, measured at
+ *      ~2.1 s after 母港 is pressed — but the API signal expires (it is a timestamped event, not a
+ *      state), so a screen that has been idle for a few minutes reads as `unknown`.  The 出撃
+ *      template is therefore accepted as equal proof: it scores 1.000 on the real port.
+ *   2. the layout has to have stopped sliding.  The client keeps animating for a moment after its
+ *      own fetch completes, and a press during that window is swallowed — which surfaces much later
+ *      as "the supply produced no charge" or "the sortie never started".
+ *
+ * Frame comparison was tried first and does not work here: the port animates continuously (resource
+ * counters, the ship in the dock), so consecutive frames never matched and every call ran to the
+ * timeout.
+ *
+ * @param {{settleMs?: number, maxMs?: number}} [options]
+ * @returns {Promise<{stable: boolean, waitedMs: number, screen: string, via: string}>}
+ */
+async function settleAtPort(options = {}) {
+  const settleMs = Number(options.settleMs) || 1500
+  const maxMs = Number(options.maxMs) || 8000
+  const started = Date.now()
+
+  /** The port counts as arrived if the client said so, or if its 出撃 button is drawn. */
+  const atPort = async () => {
+    if (apiScreen().screen === 'port') return 'api'
+    // eslint-disable-next-line no-await-in-loop
+    await bridge.hoverAway().catch(() => {})
+    if (!uiAnchors.ready(REQUIRED.portSortie)) return null
+    // eslint-disable-next-line no-await-in-loop
+    const hit = await uiAnchors.verify(bridge, REQUIRED.portSortie, { local: true }).catch(() => ({ ok: false }))
+    return hit.ok ? 'template' : null
+  }
+
+  let via = null
+  while (Date.now() - started < maxMs) {
+    // eslint-disable-next-line no-await-in-loop
+    via = await atPort()
+    if (via) break
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(250)
+  }
+
+  // then let the layout finish moving
+  await bridge.hoverAway().catch(() => {})
+  await pacing.pause(settleMs)
+  await bridge.hoverAway().catch(() => {})
+
+  return { stable: Boolean(via), waitedMs: Date.now() - started, screen: apiScreen().screen, via: via || 'none' }
+}
+
+/**
  * Make sure the game is back on the port.
  *
  * Taps are only sent while an overlay is actually covering the port.  Tapping blind
@@ -886,6 +939,7 @@ async function dispatchInner(deckId, missionId) {
 async function returnToPort(maxSteps = 3) {
   if (await portIsShowing()) {
     log.info('已在母港')
+    await settleAtPort()
     return { ok: true, via: REQUIRED.portSortie }
   }
 
@@ -905,6 +959,7 @@ async function returnToPort(maxSteps = 3) {
     await pacing.pause(1500)
     if (await portIsShowing()) {
       log.info('从任务页返回母港')
+      await settleAtPort()
       return { ok: true, via: 'quest home' }
     }
   }
@@ -918,11 +973,13 @@ async function returnToPort(maxSteps = 3) {
     await pacing.pause(1200)
     if (await portIsShowing()) {
       log.info(`清除报告 ${tap + 1} 次后回到母港`)
+      await settleAtPort()
       return { ok: true, via: 'report taps' }
     }
   }
   if (await portIsShowing()) {
     log.info('已在母港')
+    await settleAtPort()
     return { ok: true, via: REQUIRED.portSortie }
   }
 
@@ -937,6 +994,7 @@ async function returnToPort(maxSteps = 3) {
     await bridge.hoverAway().catch(() => {})
     if (await portIsShowing()) {
       log.info('已回到母港')
+      await settleAtPort()
       return { ok: true, via: REQUIRED.portSortie }
     }
   }
@@ -1399,6 +1457,7 @@ module.exports = {
   reportOverlayUp,
   portIsShowing,
   returnToPort,
+  settleAtPort,
   clickGameStart,
   gameNotStarted,
   LOGIN_START,
