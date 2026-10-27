@@ -96,9 +96,19 @@ test('every confirmed arrival settles before returning', () => {
   // four success paths: already home, after 母港 presses, from the quest screen, after clearing a report
   const body = bodyOf(expedition, 'returnToPort')
   const successes = (body.match(/return \{ ok: true, via/g) || []).length
-  const settles = (body.match(/await settleAtPort\(\)/g) || []).length
+  const settles = (body.match(/await finishAtPort\(\)/g) || []).length
   assert.ok(successes >= 4, `four success paths, found ${successes}`)
   assert.strictEqual(settles, successes, `every success path settles (${settles} of ${successes})`)
+})
+
+test('the settle step also clears anything covering the port', () => {
+  // a returning expedition pops its report a moment *after* the port arrives, so arriving is not the
+  // same as being usable: the first press would dismiss the report instead of pressing a button
+  const body = bodyOf(expedition, 'finishAtPort')
+  assert.ok(body.length > 0, 'finishAtPort exists')
+  assert.match(body, /await settleAtPort\(\)/, 'it still settles the layout')
+  assert.match(body, /clearPortOverlays/, 'and clears a late report')
+  assert.match(body, /graceMs/, 'after giving the report a moment to appear')
 })
 
 test('frame comparison is not used, because the port never holds still', () => {
@@ -115,6 +125,39 @@ test('the resupply asks before it presses', () => {
 test('the sortie checks before it starts', () => {
   const body = bodyOf(sortie, 'beginSortie')
   assert.match(body, /if \(!\(await portIsShowing\(\)\)\)/, 'it navigates home if it is not there')
+})
+
+console.log('two flows never drive the client at once')
+
+const engine = read('engine.js')
+
+test('every flow that presses buttons is in the engine gate', () => {
+  // the engine stands aside for any flow that is working.  Anything it does not know about can have
+  // its button presses interleaved: measured, the engine collected an expedition report while a
+  // composition was writing a slot, so the composition's next press dismissed the report instead.
+  const lines = engine.split(/\r?\n/)
+  const start = lines.findIndex(line => line.includes('const busyFlow = ['))
+  assert.ok(start >= 0, 'the gate exists')
+  const end = lines.findIndex((line, i) => i > start && line.includes('].find('))
+  assert.ok(end > start, 'the gate has a closing line')
+  const block = lines.slice(start, end + 1).join('\n')
+  for (const [label, name] of [
+    ['编队', 'formationFlow'],
+    ['刷闪', 'sparkleFlow'],
+    ['任务', 'questFlow'],
+    ['入渠', 'dockFlow'],
+    ['补给', 'resupplyFlow'],
+    ['远征', 'expeditionFlow'],
+  ]) {
+    assert.ok(block.includes(name), `the gate covers ${label}`)
+  }
+})
+
+test('the expedition flow can say whether it is working', () => {
+  // it had a lock for its own entry points but did not expose it, so the engine could not ask
+  assert.match(expedition, /function isBusy\(\)/)
+  assert.match(expedition, /return Boolean\(flowInProgress\) && Date\.now\(\) - flowStartedAt < FLOW_STALE_MS/)
+  assert.match(expedition, /^\s+isBusy,$/m, 'and it is exported')
 })
 
 console.log(`\n${passed} tests passed`)

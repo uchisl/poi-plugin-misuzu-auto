@@ -217,6 +217,12 @@ class Engine {
       ['任务', questFlow],
       ['入渠', dockFlow],
       ['补给', resupplyFlow],
+      // 遠征 belongs here for the same reason as the rest: dispatch, recall and collecting a
+      // report all open screens and press port buttons.  Left out, the engine could collect a
+      // report while a composition was writing a slot — the report covers the port, so the
+      // composition's next press dismissed it instead of pressing the button.  Its lock goes
+      // stale after two minutes, so a flow that died cannot wedge the engine.
+      ['远征', expeditionFlow],
     ].find(entry => typeof entry[1].isBusy === 'function' && entry[1].isBusy())
     if (busyFlow) {
       this.lastProposal = { taskId: 'idle', label: `${busyFlow[0]}流程进行中，等待` }

@@ -756,6 +756,21 @@ function endFlow(name) {
 }
 
 /**
+ * Is an expedition flow driving the client right now?
+ *
+ * The engine asks every flow this before it acts, so that two flows never press buttons at the same
+ * time.  Expedition had the lock but did not expose it: the engine could dispatch, recall or collect a
+ * report while a composition or a sparkling session was mid-press, and the loser of that race simply
+ * did nothing — measured as a 補給 whose charge never arrived, or a 遠征開始 landing on a moving
+ * screen.  A stale lock is not reported, so a flow that died cannot wedge the engine forever.
+ *
+ * @returns {boolean}
+ */
+function isBusy() {
+  return Boolean(flowInProgress) && Date.now() - flowStartedAt < FLOW_STALE_MS
+}
+
+/**
  * Dispatch one expedition.
  *
  * @param {number} deckId deck to send (2..4)
@@ -928,6 +943,29 @@ async function settleAtPort(options = {}) {
 }
 
 /**
+ * Finish arriving at the 母港: let the layout settle, then clear anything that appeared on top of it.
+ *
+ * The order matters and so does the short grace period.  A returning expedition pops its report a
+ * second or two *after* \`api_port/port\`, so a caller told "you are at the port" can still find a report
+ * on screen a moment later.  Every flow then presses a port button — 補給, 出撃, 編成 — and the first
+ * press dismisses the report instead of pressing the button, so the flow desynchronises from there.
+ *
+ * One helper rather than a call at each of \`returnToPort\`'s success points, because every one of them
+ * has the same obligation.
+ *
+ * @param {{manual?: boolean, graceMs?: number}} [options]
+ * @returns {Promise<{taps: number}>}
+ */
+async function finishAtPort(options = {}) {
+  await settleAtPort()
+  // a report does not arrive with the port, it arrives just after it
+  const graceMs = Number(options.graceMs) || 900
+  await pacing.pause(graceMs)
+  const cleared = await clearPortOverlays({ manual: options.manual }).catch(() => ({ taps: 0 }))
+  return { taps: cleared.taps || 0 }
+}
+
+/**
  * Make sure the game is back on the port.
  *
  * Taps are only sent while an overlay is actually covering the port.  Tapping blind
@@ -939,7 +977,7 @@ async function settleAtPort(options = {}) {
 async function returnToPort(maxSteps = 3) {
   if (await portIsShowing()) {
     log.info('已在母港')
-    await settleAtPort()
+    await finishAtPort()
     return { ok: true, via: REQUIRED.portSortie }
   }
 
@@ -959,7 +997,7 @@ async function returnToPort(maxSteps = 3) {
     await pacing.pause(1500)
     if (await portIsShowing()) {
       log.info('从任务页返回母港')
-      await settleAtPort()
+      await finishAtPort()
       return { ok: true, via: 'quest home' }
     }
   }
@@ -973,13 +1011,13 @@ async function returnToPort(maxSteps = 3) {
     await pacing.pause(1200)
     if (await portIsShowing()) {
       log.info(`清除报告 ${tap + 1} 次后回到母港`)
-      await settleAtPort()
+      await finishAtPort()
       return { ok: true, via: 'report taps' }
     }
   }
   if (await portIsShowing()) {
     log.info('已在母港')
-    await settleAtPort()
+    await finishAtPort()
     return { ok: true, via: REQUIRED.portSortie }
   }
 
@@ -994,7 +1032,7 @@ async function returnToPort(maxSteps = 3) {
     await bridge.hoverAway().catch(() => {})
     if (await portIsShowing()) {
       log.info('已回到母港')
-      await settleAtPort()
+      await finishAtPort()
       return { ok: true, via: REQUIRED.portSortie }
     }
   }
@@ -1497,7 +1535,9 @@ module.exports = {
   clearPortOverlays,
   portIsShowing,
   returnToPort,
+  isBusy,
   settleAtPort,
+  finishAtPort,
   clickGameStart,
   gameNotStarted,
   LOGIN_START,
