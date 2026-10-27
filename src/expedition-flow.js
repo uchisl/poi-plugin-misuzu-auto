@@ -1306,6 +1306,45 @@ async function reportOverlayUp() {
 }
 
 /**
+ * Dismiss anything covering the 母港, so its buttons can be pressed.
+ *
+ * A returning expedition shows its report a beat *after* \`api_port/port\` arrives, so a caller that has
+ * just been told "you are at the port" can still find a report on screen.  Pressing a port button then
+ * dismisses the report instead of the button, and the press is silently lost: measured at 03:23, 補給
+ * was pressed onto a report and the charge never came, which surfaced much later as a supply failure.
+ *
+ * Lives here rather than in each caller so there is one judgement of "is the port covered"
+ * (\`reportOverlayUp\`) and one place that taps to clear it.
+ *
+ * @param {{manual?: boolean, tries?: number}} [options]
+ * @returns {Promise<{taps: number, ok: boolean}>}
+ */
+async function clearPortOverlays(options = {}) {
+  const tries = Number(options.tries) || 4
+  let taps = 0
+  for (let i = 0; i < tries; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const up = await reportOverlayUp().catch(() => false)
+    if (!up) break
+    taps += 1
+    // eslint-disable-next-line no-await-in-loop
+    await bridge
+      .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, {
+        source: taps === 1 ? '清除母港弹窗' : `清除母港弹窗 ${taps}`,
+        force: true,
+        manual: Boolean(options.manual),
+      })
+      .catch(() => {})
+    // eslint-disable-next-line no-await-in-loop
+    await bridge.hoverAway().catch(() => {})
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(1000)
+  }
+  if (taps) log.info(`清除了 ${taps} 个母港弹窗`)
+  return { taps, ok: true }
+}
+
+/**
  * Collect a completed expedition.
  *
  * A fleet whose `api_mission` state is 2 has come home but the result has not been
@@ -1455,6 +1494,7 @@ module.exports = {
   waitForPort,
   dismissResultScreens,
   reportOverlayUp,
+  clearPortOverlays,
   portIsShowing,
   returnToPort,
   settleAtPort,

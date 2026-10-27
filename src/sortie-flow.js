@@ -32,6 +32,7 @@ const { resultNextShowing, RESULT_NEXT_AT } = require('./result-next')
 const choiceScreen = require('./choice-screen')
 const { compassShowing, compassTap } = require('./compass-screen')
 const nightScreen = require('./night-screen')
+const sortieScreen = require('./sortie-screen')
 const fs = require('fs')
 const path = require('path')
 const png = require('./vision/png')
@@ -370,37 +371,71 @@ async function beginSortie(options = {}) {
     }
   }
 
-  const startProof = waitForResponse(SORTIE_START_PATHS, 20000)
-  startProof.catch(() => {})
+  // A returning expedition shows its report a moment after the port arrives, so being "at the port"
+  // does not mean its buttons are reachable.  This is the last gate before a run of presses that would
+  // otherwise all land on the report.
+  await require('./expedition-flow').clearPortOverlays({ manual: manualRun }).catch(() => {})
+
+  // Every step below confirms the screen it is about to press, instead of trusting a fixed pause.
+  //
+  // Measured failure this prevents: 出撃 → 海域 → 決定 → 第4艦隊 → 出撃 were all pressed on the
+  // *area grid*, because the card had never actually been selected.  The grid looks unchanged when a
+  // tap misses it, so nothing in the log noticed, and the run died with "no api_req_map/start".
+  const confirm = async (wanted, what) => {
+    const hit = await sortieScreen.waitForScreen(wanted, { timeoutMs: 10000 })
+    if (!hit.ok) {
+      log.warn(`出击中止：${what} 后没有出现「${sortieScreen.SORTIE_SCREENS[wanted].label}」`)
+      return { ok: false, reason: hit.reason }
+    }
+    return { ok: true, at: hit.at }
+  }
 
   // 1) 出撃 from the port, then the 出撃 button of the menu it opens
   await tap(sortieUi.SORTIE_UI.portSortie, '母港「出撃」')
   await pacing.pause(1500)
   await tap(sortieUi.SORTIE_UI.sortie, '出撃菜单「出撃」')
-  await pacing.pause(2000)
 
-  // 2) the area: page turns only when the wanted area is not on the first grid
+  // 2) the area grid: wait for it to be drawn before touching a card.  The menu itself is announced
+  //    by `api_get_member/chart_additional_info`, but the grid is not announced at all beyond
+  //    `mapinfo`, so the template is what decides.
+  const grid = await confirm('map', '出撃菜单「出撃」')
+  if (!grid.ok) return grid
+
+  // 3) page turns only when the wanted area is not on the first grid
   const spot = sortieUi.mapPoint(mapIndex)
   if (!spot.point) return { ok: false, reason: `没有第 ${mapIndex + 1} 个海域的坐标` }
   if (spot.page > 1 && sortieUi.SORTIE_UI.mapNextPage) {
     await tap(sortieUi.SORTIE_UI.mapNextPage, '海域翻页')
     await pacing.pause(1800)
   }
+
+  // 4) the area card, then 決定.  Selecting a card is what turns the grid into the 決定 screen; if
+  //    the tap misses, the grid stays up and 決定 would be pressed onto nothing.
   await tap(spot.point, `海域 ${mapIndex + 1}（第 ${spot.page} 页）`)
-  await pacing.pause(1200)
+  const detail = await confirm('decide', `点选海域 ${mapIndex + 1}`)
+  if (!detail.ok) return detail
 
-  // 3) 決定 → fleet select
   await tap(sortieUi.SORTIE_UI.mapDecide, '「決定」')
-  await pacing.pause(2000)
 
-  // 4) fleet tab, then 出撃
+  // 5) fleet select, then the fleet tab and the red 出撃 button
+  const fleetScreen = await confirm('fleet', '「決定」')
+  if (!fleetScreen.ok) return fleetScreen
+
   const fleet = sortieUi.fleetPoint(fleetId)
   if (!fleet) return { ok: false, reason: `没有第 ${fleetId} 舰队的坐标` }
   await tap(fleet, `第 ${fleetId} 舰队`)
   await pacing.pause(1200)
+
+  // 6) the client answers `api_req_map/start`.  The listener is armed *here*, not at the top of the
+  //    function: it used to start 30 s of waiting before the first press, so the whole navigation —
+  //    出撃 menu, area grid, card, 決定, fleet tab — had to fit inside those 20 s.  Measured: a run
+  //    that took 32 s to reach the red button timed out with "no api_req_map/start" while the sortie
+  //    was about to start normally.
+  const startProof = waitForResponse(SORTIE_START_PATHS, 20000)
+  startProof.catch(() => {})
   await tap(sortieUi.SORTIE_UI.start, '「出撃」')
 
-  // 5) the client answers with api_req_map/start; that is the proof we are at sea
+  // 7) that response is the proof the fleet is at sea
   try {
     await startProof
     log.info(`已出击：${mapIndex + 1} 号海域，第 ${fleetId} 舰队`)

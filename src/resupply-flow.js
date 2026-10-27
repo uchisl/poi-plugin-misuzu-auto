@@ -21,9 +21,16 @@ const poi = require('./poi')
 const bridge = require('./bridge')
 const domain = require('./domain')
 const pacing = require('./pacing')
+const uiAnchors = require('./ui-anchors')
 const sortieFlow = require('./sortie-flow')
 const { log } = require('./log')
 const { sleep } = require('./util')
+
+/** The 母港's own 補給 button — its absence is how the supply screen is recognised. */
+const PORT_SUPPLY_ANCHOR = 'port.supply'
+
+/** Where to tap to dismiss a report covering the port: the middle, away from every port button. */
+const REPORT_TAP = { gx: 900, gy: 430 }
 
 /** Entry from the 母港, and the way back. */
 const SUPPLY_UI = {
@@ -78,6 +85,22 @@ async function press(point, label, manual) {
  */
 async function atPort() {
   return sortieFlow.portIsShowing()
+}
+
+/**
+ * Is the supply screen up?
+ *
+ * It has no API of its own — the client does not announce it — so the test is the absence of the
+ * port: the 母港's 補給 button is not drawn anywhere on the supply screen.
+ *
+ * @returns {Promise<boolean>}
+ */
+async function supplyScreenShowing() {
+  await bridge.hoverAway().catch(() => {})
+  if (!uiAnchors.ready(PORT_SUPPLY_ANCHOR)) return false
+  const hit = await uiAnchors.verify(bridge, PORT_SUPPLY_ANCHOR, { local: true }).catch(() => ({ ok: false }))
+  // still drawn means the press did not leave the port
+  return !hit.ok
 }
 
 /**
@@ -140,11 +163,28 @@ async function run(deckId, options = {}) {
 
   busy = true
   try {
+    // 0) Get rid of anything covering the port before aiming at one of its buttons.
+    //
+    // A returning expedition pops a report a second or two after `api_port/port`, so `returnToPort`
+    // can legitimately report success and the report still arrive behind it.  The 補給 coordinate then
+    // lands on the report, dismissing it, and the next two presses land on the bare port — the failure
+    // only shows up 15 s later as "no charge".  Measured at 03:23: 編成 done, home at :13,
+    // 補給 pressed at :15 onto the report, charge never came.
+    await require('./expedition-flow').clearPortOverlays({ manual: Boolean(options.manual) }).catch(() => {})
+
     // 1) open the supply screen
     await press(SUPPLY_UI.portEntry, '母港「補給」', Boolean(options.manual))
     // Park the cursor before reading anything: a button left hovering animates, and the
     // animation is what makes a template match fail on a screen that is plainly there.
     await pacing.pause(1800)
+
+    // 1b) Confirm the supply screen actually opened.  There is no API for it, so the test is that
+    //     the port's own buttons are gone — if they are still there the press did not take.
+    const opened = await supplyScreenShowing()
+    if (!opened) {
+      log.warn('点击「補給」后仍停在母港，可能被弹窗挡住')
+      return { ok: false, reason: '点击「補給」后没有离开母港' }
+    }
 
     // 2) pick the fleet
     await press(tab, `补给：第 ${id} 舰队`, Boolean(options.manual))
