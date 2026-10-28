@@ -122,6 +122,31 @@ test('the result carries which target matched', () => {
   assert.strictEqual(got.matched, '初霜')
 })
 
+test('the flat packet shape is understood too', () => {
+  // Some clients report the drop as api_ship_id + api_ship_name rather than as api_get_ship.
+  // Reading only the nested form made the watcher see "no drop" for every battle: the log said
+  // 等待 johnston forever while the ship was already in the dock.
+  drop.setTargets('johnston')
+  const got = drop.readResult({ api_ship_id: 595, api_ship_name: 'Johnston' })
+  assert.deepStrictEqual(got.dropped, { id: 595, name: 'Johnston' })
+  assert.strictEqual(got.matched, 'johnston', 'and it matches case-insensitively')
+})
+
+test('a flat name that arrives as an object is still read', () => {
+  drop.setTargets('johnston')
+  const got = drop.readResult({ api_ship_name: { api_name: 'Johnston' } })
+  assert.strictEqual(got.dropped && got.dropped.name, 'Johnston')
+})
+
+test('the nested form still wins when both are present', () => {
+  drop.setTargets('johnston')
+  const got = drop.readResult({
+    api_get_ship: { api_ship_id: 1, api_name: 'Johnston' },
+    api_ship_name: 'SomethingElse',
+  })
+  assert.strictEqual(got.dropped.name, 'Johnston')
+})
+
 console.log('the flow stops on a drop')
 
 const sortie = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')

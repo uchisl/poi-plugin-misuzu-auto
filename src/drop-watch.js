@@ -100,11 +100,34 @@ function matchedTarget(name) {
  */
 function readResult(body) {
   const packet = body || {}
-  // `api_get_ship` is absent when nothing dropped, and sometimes present with a null value
-  const ship = packet.api_get_ship
-  if (!ship || typeof ship !== 'object') return { dropped: null, matched: null }
-  const name = String(ship.api_name || '').trim()
-  const id = Number(ship.api_ship_id) || 0
+
+  // The drop is reported in one of two shapes, depending on the client version and on whether the
+  // battle was a normal or a combined one:
+  //
+  //   api_get_ship: { api_ship_id, api_name }   — the object form
+  //   api_ship_id + api_ship_name               — the flat form
+  //
+  // Only the first was read.  When this client sent the second, the watcher saw "no drop" for every
+  // battle: the log said 等待 johnston forever while the ship was already in the dock.  Both shapes are
+  // accepted rather than guessing which one this client uses.
+  const nested = packet.api_get_ship
+  let id = 0
+  let name = ''
+
+  if (nested && typeof nested === 'object') {
+    id = Number(nested.api_ship_id) || 0
+    name = String(nested.api_name || '').trim()
+  }
+  if (!name) {
+    // the flat form; api_ship_name may also arrive as an object with the name inside
+    const flat = packet.api_ship_name
+    name =
+      typeof flat === 'string'
+        ? flat.trim()
+        : String((flat && (flat.api_name || flat.name)) || '').trim()
+    if (!id) id = Number(packet.api_ship_id) || 0
+  }
+
   if (!name) return { dropped: null, matched: null }
   return { dropped: { id, name }, matched: matchedTarget(name) }
 }
@@ -119,8 +142,17 @@ function install() {
     const path = String((detail && detail.path) || '')
     if (!path.endsWith('battleresult')) return
     if (!wanted.length) return
-    const result = readResult((detail && detail.body) || {})
-    if (!result.dropped) return
+    const body = (detail && detail.body) || {}
+    const result = readResult(body)
+    if (!result.dropped) {
+      // Say something the first time a result arrives with no recognisable drop, listing the keys so a
+      // renamed field shows up in the log instead of as a farm that quietly never stops.
+      if (!install.reported) {
+        install.reported = true
+        log.info(`战斗结果里没有掉落字段（键：${Object.keys(body).join(',')}）`)
+      }
+      return
+    }
     seen.push({ ...result.dropped, at: Date.now(), matched: result.matched })
     if (seen.length > 50) seen.shift()
     if (!result.matched) {
