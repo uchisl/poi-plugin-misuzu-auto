@@ -23,6 +23,18 @@ const sparkleRun = require('./sparkle-run')
 const sortieFlow = require('./sortie-flow')
 const { log } = require('./log')
 
+/**
+ * Are the pre-sortie helpers driving the client?
+ *
+ * The refresh and the repair both press port buttons, and they run from different places — the engine
+ * schedules the refresh on a timer while a sortie asks for a repair — so without a lock they overlapped:
+ * measured, the refresh opened 出撃 at 03:25:06, a repair started at 03:25:07, and the refresh pressed
+ * 母港 at 03:25:09, walking out of the dock screen the repair had just opened.
+ *
+ * One flag for both, because they share the same buttons.
+ */
+let preflightRunning = null
+
 /** A ship at or below this fraction of its HP is repaired before the sortie. */
 const REPAIR_BELOW = 0.5
 
@@ -91,6 +103,18 @@ function needRepair(deckId, options = {}) {
  * @returns {Promise<{ok: boolean, repaired: Array, skipped: Array, reason?: string}>}
  */
 async function repairFleet(deckId, options = {}) {
+  if (preflightRunning) {
+    return { ok: false, repaired: [], skipped: [], reason: `${preflightRunning} 正在执行，跳过修理` }
+  }
+  preflightRunning = '入渠修理'
+  try {
+    return await repairFleetInner(deckId, options)
+  } finally {
+    preflightRunning = null
+  }
+}
+
+async function repairFleetInner(deckId, options = {}) {
   const threshold = Number(options.threshold) || REPAIR_BELOW
   const damaged = needRepair(deckId, { threshold })
   if (!damaged.length) return { ok: true, repaired: [], skipped: [] }
@@ -143,6 +167,11 @@ async function repairFleet(deckId, options = {}) {
       .catch(err => ({ ok: false, reason: err && err.message }))
     if (result.ok) {
       repaired.push({ ...ship, slot, spedUp: Boolean(result.spedUp) })
+      // Re-read the dock before the next ship.  poi's dock list is what says which slots are free, and
+      // it only moves when the client refetches — without this the next iteration asks an hour-old
+      // question and picks the slot that is now occupied.
+      // eslint-disable-next-line no-await-in-loop
+      await dockFlow.refreshDockState().catch(() => {})
     } else if (result.skip) {
       // already in a dock, or no longer damaged — either way there is nothing to do for this ship
       log.info(`跳过 ${ship.name}：${result.reason}`)
@@ -155,6 +184,8 @@ async function repairFleet(deckId, options = {}) {
   // the docks are a detour; every caller expects to carry on from the 母港
   await require('./expedition-flow').returnToPort().catch(() => {})
 
+  // the fleet's HP comes from the port snapshot, so read it again before judging the result
+  await refreshPortState().catch(() => {})
   const after = needRepair(deckId, { threshold })
   if (after.length) {
     return {
@@ -181,6 +212,18 @@ async function repairFleet(deckId, options = {}) {
  * @returns {Promise<{ok: boolean, reason?: string}>}
  */
 async function refreshPortState() {
+  if (preflightRunning) {
+    return { ok: false, reason: `${preflightRunning} 正在执行，跳过刷新` }
+  }
+  preflightRunning = '刷新状态'
+  try {
+    return await refreshPortStateInner()
+  } finally {
+    preflightRunning = null
+  }
+}
+
+async function refreshPortStateInner() {
   const sortieUi = require('./sortie-ui')
   const bridge = require('./bridge')
   const pacing = require('./pacing')
@@ -258,5 +301,6 @@ module.exports = {
   needRepair,
   repairFleet,
   refreshPortState,
+  isBusy: () => Boolean(preflightRunning),
   beforeSortie,
 }

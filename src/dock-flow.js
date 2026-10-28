@@ -63,6 +63,15 @@ const DOCK_UI = {
   speedup: { gx: 1130 },
 }
 
+/**
+ * How long the instant-repair animation runs.
+ *
+ * The dock row ignores input while it plays, so the next ship must not be pressed into this window.
+ * Measured at about three seconds; a little over is deliberate, because being early costs a silently
+ * failed docking while being late costs nothing.
+ */
+const SPEEDUP_ANIMATION_MS = 3500
+
 /** Wait ceiling for a screen change, matching the expedition flow. */
 const WAIT_MS = 6000
 
@@ -354,7 +363,10 @@ async function dockShip(slot, thresholdPercent, options = {}) {
     await tap(speedupPoint, '高速修復')
     await pacing.pause(1200)
     await tap(DOCK_UI.confirm2, '确认高速修復（二次确认）')
-    await pacing.pause(1200)
+    // The repair plays a ~3 s animation, and the whole dock row is unusable while it runs. Pressing the
+    // next ship into that window does nothing — measured as "a second docking that silently did not
+    // happen". So the wait is for the animation, not for the click to register.
+    await pacing.pause(SPEEDUP_ANIMATION_MS)
     spedUp = true
     log.info('已使用高速修復材')
   }

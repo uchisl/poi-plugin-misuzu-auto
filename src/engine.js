@@ -160,6 +160,10 @@ class Engine {
       require('./dock-flow'),
       require('./resupply-flow'),
       require('./expedition-flow'),
+      // the pre-sortie helpers press port buttons too, and the refresh is scheduled from here while a
+      // repair is asked for by a sortie — measured overlapping once, the refresh walking out of the
+      // dock screen the repair had just opened
+      require('./preflight'),
     ]) {
       if (typeof flow.isBusy === 'function' && flow.isBusy()) return false
     }
