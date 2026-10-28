@@ -1046,6 +1046,11 @@ async function runSortie(options = {}) {
 
       if (battle.outcome === 'port') {
         log.info(`第 ${node} 点后回到母港，本次出击结束`)
+        // Let the port finish appearing before this returns.  The battle report sequence is still
+        // animating at the moment the outcome is read, and whatever runs next — the engine's tick, a
+        // refresh, a resupply — presses port buttons.  Measured: the refresh pressed 出撃 in the same
+        // second as this log line and landed on the still-moving screen.
+        await require('./expedition-flow').settleAtPort().catch(() => {})
         return { ok: true, action: 'port', nodes: node, trail, ships: battle.ships }
       }
       if (battle.outcome !== 'choice') {

@@ -230,12 +230,18 @@ async function refreshPortStateInner() {
   const expedition = require('./expedition-flow')
   const sortieFlow = require('./sortie-flow')
 
+  // Nothing may be pressed until the port is genuinely up.  Measured: a sortie returned at 04:02:55
+  // and this refresh pressed 出撃 in the same second, while the battle-report sequence was still
+  // animating — the press landed on whatever was there, walked into the supply screen, and the refresh
+  // then reported success without ever having been at the port.
   if (!(await sortieFlow.portIsShowing())) {
     const home = await expedition.returnToPort().catch(() => ({ ok: false }))
     if (!home.ok) return { ok: false, reason: '刷新状态前没能回到母港' }
   }
+  // let the port finish drawing before aiming at a button
+  await expedition.settleAtPort().catch(() => {})
 
-  // into the sortie menu and back out; the round trip is the point
+  // into the sortie menu
   await bridge
     .clickGameDirect(sortieUi.SORTIE_UI.portSortie.gx, sortieUi.SORTIE_UI.portSortie.gy, {
       source: '刷新状态：出撃菜单',
@@ -246,6 +252,16 @@ async function refreshPortStateInner() {
   await bridge.hoverAway().catch(() => {})
   await pacing.pause(1500)
 
+  // The sortie menu is announced by `api_get_member/chart_additional_info`.  If it did not arrive the
+  // press did not take, and pressing 母港 now would push us somewhere we never entered — the supply
+  // screen in the measured case.  So the step is verified rather than assumed.
+  const announced = expedition.apiScreen().screen
+  if (announced !== 'sortieMenu') {
+    // try to get home from wherever that press left us, and report honestly
+    await expedition.returnToPort().catch(() => {})
+    return { ok: false, reason: `点出撃后没有进入出击菜单（当前 ${announced || '未知'}）` }
+  }
+
   // 母港 leaves the submenu, and the client refetches the port on the way
   await bridge
     .clickGameDirect(107, 386, { source: '刷新状态：返回母港', force: true, manual: true })
@@ -253,14 +269,15 @@ async function refreshPortStateInner() {
   await bridge.hoverAway().catch(() => {})
   await pacing.pause(1800)
 
+  // and confirm the way back, which the earlier version skipped entirely
   if (!(await sortieFlow.portIsShowing())) {
-    // a returning expedition may have covered the port while we were away
-    await expedition.returnToPort().catch(() => {})
+    const home = await expedition.returnToPort().catch(() => ({ ok: false }))
+    if (!home.ok) return { ok: false, reason: '刷新状态后没能回到母港' }
   }
+  await expedition.settleAtPort().catch(() => {})
   log.debug('已进出撃刷新母港状态')
   return { ok: true }
 }
-
 /**
  * May this fleet leave port?  Repairs first, then the roster gate.
  *
