@@ -85,6 +85,34 @@ test('its confirmation reuses the dock confirmation', () => {
   assert.match(dockSrc.slice(at, at + 600), /DOCK_UI\.confirm2/)
 })
 
+test('the repair threshold is a percentage the player can set', () => {
+  // the panel offers a number in percent, because that is how the game shows HP and how the player
+  // thinks about it; the flow converts it to the fraction its comparison uses
+  assert.match(preflightSrc, /Number\.isFinite\(percent\) && percent > 0 \? percent \/ 100/)
+  const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
+  assert.match(settings, /repairBelow: 50/, "the setting exists with a sensible default")
+})
+
+test('zero disables the pre-sortie repair', () => {
+  // a real choice for a fleet that is meant to be spent, not a special case to guard against
+  assert.match(preflightSrc, /Number\(options\.thresholdPercent\) === 0/)
+})
+
+test('the separate 修理 task keeps its own threshold', () => {
+  // `repair.hpThreshold` belongs to the standalone task that tidies the roster on its own schedule;
+  // the pre-sortie repair is about the fleet that is about to sail, and the two are often different
+  const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
+  assert.match(settings, /hpThreshold: 50/)
+  assert.match(settings, /repairBelow: 50/)
+})
+
+test('the panel exposes the threshold with a hint', () => {
+  const panel = fs.readFileSync(path.join(SRC, 'ui/panel.js'), 'utf8')
+  assert.match(panel, /label: '修理阈值'/)
+  assert.match(panel, /sortie\.repairBelow/)
+  assert.match(panel, /0 = 不修/)
+})
+
 test('a ship already in a dock is left alone', () => {
   // the player may have put it there, and pulling it out loses the timer they already paid
   assert.match(preflightSrc, /docked\.has\(Number\(ship\.id\)\)/)

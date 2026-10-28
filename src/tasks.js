@@ -535,6 +535,8 @@ const TASKS = [  /* ---------------------------- repair ------------------------
                 // arrived with no policy and declined the night battle with "未设置夜战策略", on a map
                 // whose nodes were all ticked.
                 world: Number(cfg.world) || 1,
+                // percent; the flow repairs anything below this before the fleet sails
+                repairBelow: cfg.repairBelow === undefined ? 50 : Number(cfg.repairBelow),
                 nodes: cfg.nodes,
                 policy: 'perNode',
                 nodeBudget: Number(cfg.nodeBudget) || 6,

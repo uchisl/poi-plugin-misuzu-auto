@@ -1324,6 +1324,18 @@ const sparkleRun = require('../sparkle-run')
       ),
       h(
         Row,
+        { label: '修理阈值' },
+        h(NumberField, {
+          value: sortie.repairBelow === undefined ? 50 : Number(sortie.repairBelow),
+          min: 0,
+          max: 100,
+          width: 70,
+          onChange: value => patch('sortie.repairBelow', Math.max(0, Math.min(100, Number(value) || 0))),
+        }),
+        h(Hint, null, '血量低于该百分比时先入渠修理再出击（0 = 不修）'),
+      ),
+      h(
+        Row,
         { label: '出击舰队' },
         h(Select, {
           value: String(Number(sortie.fleet) || 1),

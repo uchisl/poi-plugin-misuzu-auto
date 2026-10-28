@@ -980,7 +980,9 @@ async function runSortie(options = {}) {
     manual: Boolean(options.manual),
     repair: options.repair !== false,
     minFree: options.minFreeSlots,
-    threshold: options.repairBelow,
+    // a percentage from the settings; `preflight` converts it to the fraction its threshold uses
+    thresholdPercent:
+      options.repairBelow === undefined ? Number(sortieCfg.repairBelow) : Number(options.repairBelow),
   })
   if (!ready.ok) {
     return { ok: false, action: ready.action, reason: ready.reason, nodes: 0 }

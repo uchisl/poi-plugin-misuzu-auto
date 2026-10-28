@@ -412,6 +412,8 @@ class Engine {
                 nodeBudget: flow.nodeBudget,
                 // the morale *floor*; the flow measures the fleet itself
                 condFloor: flow.condFloor,
+                // percent below which a ship is repaired before sailing
+                repairBelow: flow.repairBelow,
               })
             : flow.type === 'quest'
               ? await questFlow.runOne({ maxAccept: flow.maxAccept })

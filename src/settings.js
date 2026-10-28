@@ -187,6 +187,18 @@ const DEFAULTS = {
      * 初霜改二.  Empty means "never stop for a drop".
      */
     dropTargets: '',
+    /**
+     * Repair a ship before sortieing when its HP is below this percentage.
+     *
+     * A percentage rather than a fraction because that is how the player thinks about it and how the
+     * game shows it.  0 disables the pre-sortie repair entirely.
+     *
+     * Deliberately separate from `repair.hpThreshold`: that one belongs to the standalone 修理 task,
+     * which tidies the whole roster on its own schedule.  This one is about the fleet that is about to
+     * sail, and wanting them different is normal — a high bar for a farming fleet, a low one for a
+     * throwaway.
+     */
+    repairBelow: 50,
     fleet: 1,
     /** 1 単縦 / 2 複縦 / 3 輪形 / 4 梯形 / 5 単横 */
     formation: 1,

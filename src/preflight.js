@@ -311,10 +311,13 @@ async function beforeSortie(deckId, options = {}) {
     return { ok: false, action: 'roster-full', reason: room.reason }
   }
 
-  // 2) repairs
-  if (options.repair !== false) {
+  // 2) repairs.  `thresholdPercent` is what the player set, in percent; 0 means "do not repair before
+  //    sortieing", which is a real choice for a fleet that is meant to be spent.
+  const percent = Number(options.thresholdPercent)
+  const threshold = Number.isFinite(percent) && percent > 0 ? percent / 100 : REPAIR_BELOW
+  if (options.repair !== false && !(Number(options.thresholdPercent) === 0)) {
     const repaired = await repairFleet(deckId, {
-      threshold: options.threshold,
+      threshold,
       manual: options.manual,
     })
     if (!repaired.ok) {
