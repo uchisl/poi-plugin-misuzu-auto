@@ -142,4 +142,45 @@ test('a failed preflight stops the run', () => {
   assert.match(sortieSrc.slice(at, at + 400), /if \(!ready\.ok\)/)
 })
 
+test('repairs run before the "may this fleet sail" test', () => {
+  // Measured bug: the guard ran first, so a fleet with one ship in 大破 was refused outright and the
+  // repairs that would have fixed it were never reached — the automation looked broken while doing
+  // exactly what it was told. Repairing is what makes the fleet legal again, so it must come first,
+  // and the guard must then judge the repaired numbers.
+  const guardAt = sortieSrc.indexOf('sortiePlan.decideBeforeSortie')
+  const repairAt = sortieSrc.indexOf('preflight.beforeSortie')
+  assert.ok(guardAt > 0 && repairAt > 0, 'both steps exist')
+  assert.ok(repairAt < guardAt, 'the repair is attempted before the fleet is judged')
+})
+
+test('the guard re-reads the fleet after the repair', () => {
+  // judging the pre-repair numbers would refuse a fleet that had just been fixed
+  const guardAt = sortieSrc.indexOf('sortiePlan.decideBeforeSortie')
+  const block = sortieSrc.slice(guardAt, guardAt + 300)
+  assert.match(block, /fleetShips\(deckId\)/, 'the ships are read again, not reused')
+})
+
+test('the dock is told which ship to repair', () => {
+  // picking "the most damaged ship in the roster" repaired a stranger while the fleet's own 大破 ship
+  // stayed ashore, so the sortie stayed refused after a repair pass that reported success
+  assert.match(preflightSrc, /shipId: ship\.id/)
+  assert.match(dockSrc, /options\.shipId/)
+  assert.match(dockSrc, /pool\.find\(ship => Number\(ship\.id\) === wanted\)/)
+})
+
+test('a ship already in a dock is reported as a skip, not a failure', () => {
+  // the repair loop must not treat "nothing to do" as "stop repairing"
+  assert.match(dockSrc, /skip: true/)
+  assert.match(preflightSrc, /result\.skip/)
+})
+
+test('the dock screen is opened before asking which slots are free', () => {
+  // `api_get_member/ndock` is what fills poi's dock list; without it the slot query finds nothing
+  // and the repair reports "no free slot" on an empty dock
+  const at = preflightSrc.indexOf('dockFlow.goToDock')
+  const slotAt = preflightSrc.indexOf('dockFlow.freeAutoSlots')
+  assert.ok(at > 0, 'the dock is opened')
+  assert.ok(slotAt > at, 'and the slots are read afterwards')
+})
+
 console.log(`\n${passed} tests passed`)

@@ -107,6 +107,14 @@ async function repairFleet(deckId, options = {}) {
 
   log.info(`出击前修理 ${todo.length} 艘：${todo.map(s => `${s.name} ${s.hp}/${s.maxHp}`).join('、')}`)
 
+  // Enter the dock screen before asking which slots are free.  `api_get_member/ndock` is what fills
+  // poi's dock list, and it only arrives when the screen is opened — without this the slot query
+  // returns nothing and the repair reports "no free slot" on an empty dock.
+  const entered = await dockFlow.goToDock().catch(err => ({ ok: false, reason: err && err.message }))
+  if (!entered.ok) {
+    return { ok: false, repaired: [], skipped, reason: `打不开入渠界面：${entered.reason || '未知原因'}` }
+  }
+
   const repaired = []
   const maxShips = Number(options.maxShips) || 4
   for (const ship of todo.slice(0, maxShips)) {
@@ -120,10 +128,16 @@ async function repairFleet(deckId, options = {}) {
     const slot = free[0]
     // eslint-disable-next-line no-await-in-loop
     const result = await dockFlow
-      .dockShip(slot, Math.round(threshold * 100), { useSpeedup: true })
+      // the ship is named explicitly: docking "the most damaged ship in the roster" would repair a
+      // stranger while this fleet's own 大破 ship stayed ashore, which is the bug that made the
+      // sortie stay refused after a repair pass
+      .dockShip(slot, Math.round(threshold * 100), { useSpeedup: true, shipId: ship.id })
       .catch(err => ({ ok: false, reason: err && err.message }))
     if (result.ok) {
       repaired.push({ ...ship, slot, spedUp: Boolean(result.spedUp) })
+    } else if (result.skip) {
+      // already in a dock, or no longer damaged — either way there is nothing to do for this ship
+      log.info(`跳过 ${ship.name}：${result.reason}`)
     } else {
       log.warn(`修理 ${ship.name} 失败：${result.reason || '未知原因'}`)
       break

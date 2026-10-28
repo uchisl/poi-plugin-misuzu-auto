@@ -953,7 +953,30 @@ async function runSortie(options = {}) {
   // the loop click forever.
   const nodeBudget = Number(options.nodeBudget) || sortiePlan.MAX_BATTLE_NODES
 
-  // 1) never leave port with a hurt fleet
+  // 1) Roster room and repairs come *first*, before the "may this fleet sail" test.
+  //
+  //    The order matters and got it wrong once: the guard test used to run first, so a fleet with one
+  //    ship in 大破 was refused outright — "不出击" — and the repairs that would have fixed it were
+  //    never reached.  From the player's side that looked like the automation refusing to work at all,
+  //    while the whole point of the repair step was to deal with exactly this fleet.
+  //
+  //    Repairing is what makes the fleet legal again, so it has to happen before the fleet is judged.
+  //    The judgement then runs on the numbers *after* the repair, which is the state the fleet is
+  //    actually in when it sails.
+  //
+  //    Required lazily because `preflight` reads this module for the fleet's ships and HP.
+  const preflight = require('./preflight')
+  const ready = await preflight.beforeSortie(deckId, {
+    manual: Boolean(options.manual),
+    repair: options.repair !== false,
+    minFree: options.minFreeSlots,
+    threshold: options.repairBelow,
+  })
+  if (!ready.ok) {
+    return { ok: false, action: ready.action, reason: ready.reason, nodes: 0 }
+  }
+
+  // 2) never leave port with a hurt fleet — re-read after the repairs above
   const before = sortiePlan.decideBeforeSortie({
     ships: fleetShips(deckId),
     minCond: options.minCond,
@@ -964,21 +987,6 @@ async function runSortie(options = {}) {
   if (before.action !== 'sortie') {
     log.info(`不出击：${before.reason}`)
     return { ok: true, action: before.action, reason: before.reason, nodes: 0 }
-  }
-
-  // Before anything else: room in the roster, then repairs.  Both are checked here rather than in the
-  // caller so every path that sorties — the engine's loop, the panel's button, a sparkling session —
-  // gets the same protection.
-  //
-  // Required lazily because preflight reads this module for the fleet's ships and HP.
-  const preflight = require('./preflight')
-  const ready = await preflight.beforeSortie(deckId, {
-    manual: Boolean(options.manual),
-    repair: options.repair !== false,
-    minFree: options.minFreeSlots,
-  })
-  if (!ready.ok) {
-    return { ok: false, action: ready.action, reason: ready.reason, nodes: 0 }
   }
 
   busy = true

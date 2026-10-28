@@ -279,12 +279,36 @@ async function dockShip(slot, thresholdPercent, options = {}) {
     if (!entered.ok) return { ok: false, reason: entered.reason }
   }
 
-  // Pick the worst ship that is not already docked.  The list still shows docked
-  // ships at the top, so the row to press is the target's index among *all* damaged
-  // ships — pressing row 1 again would re-select the ship docked a moment ago.
-  const target = shipsNeedingRepair(thresholdPercent)
-    .slice()
-    .sort((a, b) => a.ratio - b.ratio)[0]
+  // Pick a ship to dock.  Two callers with different needs:
+  //
+  //   - `options.shipId` — repair *this* ship.  The pre-sortie repair needs it: the fleet that is
+  //     about to sail has specific members, and docking the worst-damaged ship in the whole roster
+  //     would repair a stranger while the fleet's own 大破 ship stayed ashore and kept the sortie
+  //     refused.  The roster-wide pick is fine for a general "tidy up", but not for this.
+  //   - nothing given — the worst-damaged ship anywhere, which is the original behaviour.
+  //
+  // The list still shows docked ships at the top, so the row to press is the target's index among
+  // *all* damaged ships — pressing row 1 again would re-select the ship docked a moment ago.
+  let target = null
+  if (options.shipId) {
+    const wanted = Number(options.shipId)
+    const pool = shipsNeedingRepair(thresholdPercent)
+    target = pool.find(ship => Number(ship.id) === wanted) || null
+    if (!target) {
+      // Either it is not damaged any more or it is already in a dock: both mean "nothing to do",
+      // and saying which avoids a pointless retry loop.
+      const docked = dockedShipIds().has(wanted)
+      return {
+        ok: false,
+        reason: docked ? `#${wanted} 已在入渠中` : `#${wanted} 不需要修理`,
+        skip: true,
+      }
+    }
+  } else {
+    target = shipsNeedingRepair(thresholdPercent)
+      .slice()
+      .sort((a, b) => a.ratio - b.ratio)[0]
+  }
   if (!target) return { ok: false, reason: '没有需要修理的舰娘' }
   const row = repairListRow(target.id, thresholdPercent)
   if (row < 0) return { ok: false, reason: `在修理列表里找不到 ${target.name}` }
