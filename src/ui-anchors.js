@@ -593,6 +593,14 @@ async function click(bridge, name, options = {}) {
   }
   lastClickAt.set(name, Date.now())
   await bridge.clickGameDirect(target.gx, target.gy, { source: `锚点 ${name}` })
+  // Park the pointer before returning.  A button left under the cursor keeps animating, and that
+  // animation is what makes the *next* template match fail on a screen that is plainly there.
+  //
+  // Measured: leaving the dock screen pressed 母港 and left the pointer on it, the port then read as
+  // "unknown", and the recovery path concluded a report must be covering the port and tapped the
+  // middle of the screen four times — pressing whatever was under each tap.  The park is the fix for
+  // the whole cascade.
+  await bridge.hoverAway().catch(() => {})
   return { ...anchor, clicked: target }
 }
 

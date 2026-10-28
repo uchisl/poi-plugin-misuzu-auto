@@ -61,6 +61,31 @@ for (const flow of FLOWS) {
   })
 }
 
+test('an anchor click parks the cursor too', () => {
+  // Measured cascade: leaving the dock pressed 母港 and left the pointer on it.  The animation made the
+  // port read as "unknown", the recovery decided a report must be covering it, and four blind taps
+  // went into the middle of the screen.  One missing park caused all of it, so it gets its own test.
+  const source = fs.readFileSync(path.join(SRC, 'ui-anchors.js'), 'utf8')
+  const at = source.indexOf('async function click(')
+  assert.ok(at > 0, 'the anchor click exists')
+  const body = source.slice(at, source.indexOf('\n}', at))
+  const clickAt = body.indexOf('bridge.clickGameDirect(')
+  const parkAt = body.indexOf('hoverAway()', clickAt)
+  assert.ok(clickAt > 0, 'it presses')
+  assert.ok(parkAt > clickAt, 'and parks afterwards')
+})
+
+test('a missing port button is re-checked before calling it a report', () => {
+  // The 出撃 button is drawn a beat after the screen switches; one look turned "still settling" into
+  // "covered by a report" and the recovery tapped the middle of the screen
+  const source = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = source.indexOf('async function reportOverlayUp')
+  assert.ok(at > 0, 'the check exists')
+  const body = source.slice(at, at + 2200)
+  assert.match(body, /for \(let attempt = 0; attempt < 3/, 'it retries')
+  assert.match(body, /if \(hit\.ok\) return false/, 'and a hit still means "not a report"')
+})
+
 test('no flow presses the game without going through its own helper', () => {
   // a stray direct click would bypass the park, so each module keeps exactly one
   for (const flow of FLOWS) {

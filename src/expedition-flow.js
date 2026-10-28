@@ -1353,10 +1353,25 @@ async function reportOverlayUp() {
   if (announced !== 'port') return false
 
   await bridge.hoverAway().catch(() => {})
-  const hit = await uiAnchors
-    .verify(bridge, REQUIRED.portSortie, { local: true })
-    .catch(() => ({ ok: false, score: 0 }))
-  if (hit.ok) return false
+  // Look more than once before concluding the port is covered.
+  //
+  // The 出撃 button is drawn a beat after the screen finishes switching, and the first capture after a
+  // navigation can catch it half-painted.  A single look therefore turned "the screen is still
+  // settling" into "a report is covering the port", and the recovery then tapped the middle of the
+  // screen — measured as four blind taps that pressed whatever sat underneath.  A real report stays
+  // missing for as long as it is up, so retrying costs nothing when the answer is yes.
+  let hit = { ok: false, score: 0 }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    hit = await uiAnchors
+      .verify(bridge, REQUIRED.portSortie, { local: true })
+      .catch(() => ({ ok: false, score: 0 }))
+    if (hit.ok) return false
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(700)
+  }
+  // a report that has already been dismissed leaves the port intact
+  await bridge.hoverAway().catch(() => {})
 
   // A weak score means "some other screen", not "the port is covered by a report".
   // Only a port-shaped screen that is missing the button counts as a report.

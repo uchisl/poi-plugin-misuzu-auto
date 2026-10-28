@@ -171,7 +171,7 @@ async function repairFleetInner(deckId, options = {}) {
       // it only moves when the client refetches — without this the next iteration asks an hour-old
       // question and picks the slot that is now occupied.
       // eslint-disable-next-line no-await-in-loop
-      await dockFlow.refreshDockState().catch(() => {})
+      await refreshPortStateInner().catch(() => {})
     } else if (result.skip) {
       // already in a dock, or no longer damaged — either way there is nothing to do for this ship
       log.info(`跳过 ${ship.name}：${result.reason}`)
@@ -185,7 +185,7 @@ async function repairFleetInner(deckId, options = {}) {
   await require('./expedition-flow').returnToPort().catch(() => {})
 
   // the fleet's HP comes from the port snapshot, so read it again before judging the result
-  await refreshPortState().catch(() => {})
+  await refreshPortStateInner().catch(() => {})
   const after = needRepair(deckId, { threshold })
   if (after.length) {
     return {
