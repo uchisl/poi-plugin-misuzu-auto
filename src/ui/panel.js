@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 
 const React = require('react')
 const { h, fmtDuration, fmtClock, uid } = require('../util')
@@ -1286,12 +1286,40 @@ const sparkleRun = require('../sparkle-run')
         Row,
         { label: '海域' },
         h(Select, {
+          value: String(Number(sortie.world) || 1),
+          options: [1, 2, 3, 4, 5, 6, 7].map(world => ({ value: String(world), label: `第 ${world} 海域` })),
+          onChange: value => {
+            patch('sortie.world', Number(value))
+            // the map number is per world, so a world switch resets it to that world's first map
+            patch('sortie.mapIndex', 0)
+            patch('sortie.mapId', `${Number(value)}-1`)
+          },
+        }),
+      ),
+      h(
+        Row,
+        { label: '地图' },
+        h(Select, {
           value: String(Number(sortie.mapIndex) || 0),
-          options: mapNames.map((name, index) => ({ value: String(index), label: name })),
+          // world 7 only ever shipped four maps and draws no page-turn arrow, so its list stops at 4
+          options: (Number(sortie.world) === 7 ? [1, 2, 3, 4] : [1, 2, 3, 4, 5, 6]).map((mapNo, index) => ({
+            value: String(index),
+            label: `${Number(sortie.world) || 1}-${mapNo}`,
+          })),
           onChange: value => {
             patch('sortie.mapIndex', Number(value))
-            patch('sortie.mapId', mapNames[Number(value)] || '1-1')
+            patch('sortie.mapId', `${Number(sortie.world) || 1}-${Number(value) + 1}`)
           },
+        }),
+      ),
+      h(
+        Row,
+        { label: '捞船目标' },
+        h(TextField, {
+          value: sortie.dropTargets || '',
+          placeholder: '舰名，逗号分隔，如：明石、大淀',
+          width: 220,
+          onChange: value => patch('sortie.dropTargets', value),
         }),
       ),
       h(

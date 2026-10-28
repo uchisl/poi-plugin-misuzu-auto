@@ -33,6 +33,8 @@ const choiceScreen = require('./choice-screen')
 const { compassShowing, compassTap } = require('./compass-screen')
 const nightScreen = require('./night-screen')
 const sortieScreen = require('./sortie-screen')
+const sortieAreas = require('./data/sortie-areas')
+const dropWatch = require('./drop-watch')
 const fs = require('fs')
 const path = require('path')
 const png = require('./vision/png')
@@ -401,18 +403,41 @@ async function beginSortie(options = {}) {
   const grid = await confirm('map', '出撃菜单「出撃」')
   if (!grid.ok) return grid
 
-  // 3) page turns only when the wanted area is not on the first grid
+  // 3) switch to the wanted world before touching a map card.
+  //
+  //    The 海域選択 screen has a row of seven world tabs along the bottom, and the map card grid
+  //    below them shows whichever world is selected.  Picking a card without switching world selects
+  //    a map of the world that happened to be showing — the run goes somewhere the player never asked
+  //    for.  So the tab is pressed first, always, even for world 1: it is also what makes the run
+  //    deterministic when the previous sortie left another world selected.
+  const world = Number(options.world) || 1
+  const tab = sortieAreas.worldTab(world)
+  if (!tab) return { ok: false, reason: `没有第 ${world} 海域的切换标签` }
+  await tap(tab, `切换到第 ${world} 海域`)
+  // the grid repaints when the world changes; wait for it to settle rather than racing the animation
+  await pacing.pause(1600)
+  const worldReady = await confirm('map', `切换第 ${world} 海域`)
+  if (!worldReady.ok) return worldReady
+
+  // 4) map number inside the world.  Later pages exist only where the world has more than four maps,
+  //    and world 7 has four and draws no page-turn arrow at all — pressing where it would be lands on
+  //    whatever is underneath.
   const spot = sortieUi.mapPoint(mapIndex)
   if (!spot.point) return { ok: false, reason: `没有第 ${mapIndex + 1} 个海域的坐标` }
-  if (spot.page > 1 && sortieUi.SORTIE_UI.mapNextPage) {
-    await tap(sortieUi.SORTIE_UI.mapNextPage, '海域翻页')
-    await pacing.pause(1800)
+  if (spot.page > 1) {
+    if (!sortieAreas.hasPageTurn(world)) {
+      return { ok: false, reason: `第 ${world} 海域只有 ${sortieAreas.MAPS_FIRST_PAGE} 张图，没有第 ${mapIndex + 1} 张` }
+    }
+    if (sortieUi.SORTIE_UI.mapNextPage) {
+      await tap(sortieUi.SORTIE_UI.mapNextPage, '海域翻页')
+      await pacing.pause(1800)
+    }
   }
 
-  // 4) the area card, then 決定.  Selecting a card is what turns the grid into the 決定 screen; if
+  // 5) the area card, then 決定.  Selecting a card is what turns the grid into the 決定 screen; if
   //    the tap misses, the grid stays up and 決定 would be pressed onto nothing.
-  await tap(spot.point, `海域 ${mapIndex + 1}（第 ${spot.page} 页）`)
-  const detail = await confirm('decide', `点选海域 ${mapIndex + 1}`)
+  await tap(spot.point, `第 ${world}-${mapIndex + 1} 图（第 ${spot.page} 页）`)
+  const detail = await confirm('decide', `点选海域 ${world}-${mapIndex + 1}`)
   if (!detail.ok) return detail
 
   await tap(sortieUi.SORTIE_UI.mapDecide, '「決定」')
@@ -915,6 +940,15 @@ async function runSortie(options = {}) {
 
   const deckId = Number(options.fleetId) || 1
   const guardOn = (live.safety || {}).guardTaiha !== false
+
+  // Arm the drop watcher before the first click.  The names come from the settings so the panel's
+  // input is the only place to configure them, and a run started by the engine picks them up too.
+  // Called every run rather than once at load, so editing the field takes effect on the next run
+  // without a restart.
+  const wantedNames = options.dropTargets !== undefined ? options.dropTargets : (live.sortie || {}).dropTargets
+  dropWatch.install()
+  dropWatch.setTargets(wantedNames || '')
+  dropWatch.clearHit()
   // A map is at most a handful of nodes; the cap exists so a mis-detected screen cannot make
   // the loop click forever.
   const nodeBudget = Number(options.nodeBudget) || sortiePlan.MAX_BATTLE_NODES
@@ -952,7 +986,11 @@ async function runSortie(options = {}) {
       return { ok: false, reason: `补给失败：${supplied.reason}`, nodes: 0 }
     }
 
-    const begun = await beginSortie({ mapIndex: Number(options.mapIndex) || 0, fleetId: deckId })
+    const begun = await beginSortie({
+      mapIndex: options.mapIndex === undefined ? Number((live.sortie || {}).mapIndex) || 0 : Number(options.mapIndex) || 0,
+      world: Number(options.world) || Number((live.sortie || {}).world) || 1,
+      fleetId: deckId,
+    })
     if (!begun.ok) return { ok: false, reason: begun.reason, nodes: 0 }
 
     for (let node = 1; node <= nodeBudget; node += 1) {
@@ -996,7 +1034,30 @@ async function runSortie(options = {}) {
         }
       }
 
-      // 4) the decision — the 大破 guard wins over everything
+      // 4) the decision — the 大破 guard wins over everything, then a wanted drop ends the run
+      //
+      // The drop check sits above the ordinary decision but below nothing: a 大破 fleet must retreat
+      // anyway, and "stop because the ship we wanted arrived" is the same press with a better reason.
+      // Retreating immediately (rather than advancing one more node) is what the player asked for:
+      // the target is in the dock, and another node can only cost supplies and repair time.
+      const drop = dropWatch.dropHit()
+      if (drop) {
+        log.info(`第 ${node} 点后撤退：已捞到「${drop.name}」`)
+        await tap(sortieUi.SORTIE_UI.retreat, '「撤退」')
+        await pacing.pause(1500)
+        await tapUntil(sortieUi.SORTIE_UI.battleTap, portIsShowing, { maxTaps: 10, label: '返回母港' })
+        dropWatch.clearHit()
+        return {
+          ok: true,
+          action: 'drop',
+          reason: `捞到「${drop.name}」`,
+          drop,
+          nodes: node,
+          trail,
+          ships: battle.ships,
+        }
+      }
+
       const decision = sortiePlan.decideAfterBattle({
         ships: battle.ships || fleetShips(deckId),
         fought: true,

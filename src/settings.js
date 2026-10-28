@@ -166,12 +166,27 @@ const DEFAULTS = {
     enabled: false,
     mapId: '1-1',
     /**
-     * 0-based position of the area in the client's list, so 0 is 1-1.
+     * Which world (海域) the map belongs to: 1-7.
+     *
+     * The 海域選択 screen has a row of seven world tabs, and the map cards below show whichever world
+     * is selected.  Without this the flow picked a card in whatever world happened to be showing, which
+     * could be any of them depending on the previous sortie.
+     */
+    world: 1,
+    /**
+     * 0-based position of the map inside its world, so 0 is x-1.
      *
      * The list has two layouts — a 2×2 grid on the first page, a single column afterwards —
      * so an index is clearer than a page and row, and `sortie-ui` maps it to a point.
      */
     mapIndex: 0,
+    /**
+     * Ship names to farm.  When one of them drops, the run retreats and stops.
+     *
+     * Matched as a substring against the dropped ship's name, so `初霜` also catches 初霜改 and
+     * 初霜改二.  Empty means "never stop for a drop".
+     */
+    dropTargets: '',
     fleet: 1,
     /** 1 単縦 / 2 複縦 / 3 輪形 / 4 梯形 / 5 単横 */
     formation: 1,
