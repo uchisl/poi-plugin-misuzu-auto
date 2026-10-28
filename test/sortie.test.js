@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 
 /**
  * Checks for the sortie decision rules.
@@ -92,9 +92,31 @@ test('an unset policy never fights at night', () => {
   assert.match(decideNightFight({}).reason, /未设置夜战策略/)
 })
 
-test('a 大破 fleet does not fight at night whatever the policy says', () => {
-  assert.strictEqual(decideNightFight({ policy: 'sparkle', taiha: true }).action, 'noNight')
-  assert.strictEqual(decideNightFight({ policy: 'perNode', nodes: [{ night: true }], node: 1, taiha: true }).action, 'noNight')
+test('a 大破 fleet may still fight at night — the night is the same engagement', () => {
+  // What sinks a ship is *advancing* while 大破, not staying in the fight already under way.  The
+  // night battle is part of the engagement the day battle started, so declining it saves nothing —
+  // and for sparkling it throws away the second S rank and MVP chance the policy exists for.
+  assert.strictEqual(decideNightFight({ policy: 'sparkle', taiha: true }).action, 'night')
+  assert.strictEqual(
+    decideNightFight({ policy: 'perNode', nodes: [{ night: true }], node: 1, taiha: true }).action,
+    'night',
+  )
+})
+
+test('a 大破 fleet must not advance — the absolute rule', () => {
+  // Two different questions, and confusing them is how a ship gets sunk:
+  //   夜戦 (this engagement, already under way) — allowed, the fleet is already committed
+  //   進撃 (a fresh engagement)                  — forbidden, always
+  // This test pins the forbidden half.  There is no setting that turns it off, and `runsLeft` cannot
+  // talk it into one more node.
+  assert.strictEqual(decideAfterBattle({ ships: taiha, fought: true }).action, 'retreat')
+  assert.strictEqual(decideAfterBattle({ ships: taiha, fought: true, runsLeft: 99 }).action, 'retreat')
+  assert.strictEqual(decideAfterBattle({ ships: taiha, fought: false }).action, 'retreat')
+  assert.match(decideAfterBattle({ ships: taiha, fought: true }).reason, /大破/)
+})
+
+test('an explicit no-night still wins over everything', () => {
+  assert.strictEqual(decideNightFight({ policy: 'sparkle', wantsNight: false }).action, 'noNight')
 })
 
 test('the sparkle policy always takes the night battle', () => {
@@ -419,12 +441,36 @@ test('the flow recognises the compass instead of pausing and hoping', () => {
   const fn = source.slice(source.indexOf('async function waitForFormationOrBattle'))
   const body = fn.slice(0, fn.indexOf('async function playNode') > 0 ? fn.indexOf('async function playNode') : fn.length)
   assert.match(body, /compassShowing\(\)/, 'the dial is recognised')
-  assert.match(body, /await tap\(compassTap\(\)/, 'and tapped where it is')
-  assert.match(body, /maxCompassTaps/, 'with a cap so a stuck dial cannot loop forever')
+  // the tap goes where the ring was actually found, falling back to the measured centre
+  assert.match(body, /compass\.at/, 'and tapped where the ring was found')
+  assert.match(body, /compassTap\(\)/, 'with the measured centre as the fallback')
+  assert.match(body, /maxCompassAppearances/, 'with a cap so a stuck dial cannot loop forever')
 
   // and the old blind compass tap is gone from the loop
   const loop = source.slice(source.indexOf('async function runSortie'))
   assert.doesNotMatch(loop, /tap\(sortieUi\.SORTIE_UI\.battleTap, '罗盘'\)/, 'no fixed-point compass tap remains')
+})
+
+test('two compass appearances half a minute apart both get handled', () => {
+  // The dial can appear before the first battle of a map, and again between nodes.  A cap of three
+  // taps and a 30 s deadline reported "the compass will not advance" on a map that was still turning.
+  const fs = require('fs')
+  const path = require('path')
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'sortie-flow.js'), 'utf8')
+  const fn = source.slice(source.indexOf('async function waitForFormationOrBattle'))
+  const body = fn.slice(0, fn.indexOf('async function playNode'))
+  assert.match(body, /options\.handles === undefined \? 12/, 'the runaway guard is well above normal play')
+  assert.match(body, /options\.timeoutMs === undefined \? 120000/, 'and the deadline is minutes, not seconds')
+  // the dial is given time to leave before the next reading, rather than a fixed hurry-up
+  assert.match(body, /goneBy/, 'it waits for the dial to disappear')
+})
+
+test('the node wait is long enough for the compass to come back', () => {
+  const fs = require('fs')
+  const path = require('path')
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'sortie-flow.js'), 'utf8')
+  const loop = source.slice(source.indexOf('const battle = await playNode'))
+  assert.match(loop.slice(0, 400), /timeoutMs: 120000/, 'not the old 30 s that cut a turning dial off')
 })
 
 test('the compass detector is used through .ok like the other screen detectors', () => {

@@ -623,7 +623,11 @@ async function settleBattle(deckId, options = {}) {
   //
   // Nothing is tapped blind.  The prompt is recognised by its two button templates (which score
   // 0.000 against 進撃/撤退, so the two screens cannot be confused), and the answer comes from
-  // `decideNightFight` — 大破 always wins, and an unset policy means no night battle.
+  // `decideNightFight`, which follows the per-node plan and an unset policy means no night battle.
+  //
+  // 大破 is recorded here for the log but does not decide anything: the night battle is part of the
+  // engagement already under way, so it cannot sink a fleet that declining would have saved.  The
+  // rule that 大破 must never *advance* is enforced in `decideAfterBattle`, and that one is absolute.
   //
   // The ceiling is generous on purpose: a battle in an event map can run for minutes, and timing
   // out early would abandon a fight that was still going.
@@ -649,12 +653,15 @@ async function settleBattle(deckId, options = {}) {
         taiha: hurt.length > 0,
       })
       nightDecision = { ...verdict, taiha: hurt.map(ship => `${ship.name} ${ship.hp}/${ship.maxHp}`) }
+      // The 大破 line is informational: it says why the fleet will retreat afterwards, not why the
+      // night battle was taken or skipped.
+      const hurtNote = hurt.length ? `（${hurt.length} 艘大破，夜战后必须撤退）` : ''
       if (verdict.action === 'night') {
-        log.info(`夜战提示：${verdict.reason}，选「夜戦突入」`)
+        log.info(`夜战提示：${verdict.reason}，选「夜戦突入」${hurtNote}`)
         // eslint-disable-next-line no-await-in-loop
         await nightScreen.enterNightBattle()
       } else {
-        log.info(`夜战提示：${verdict.reason}，选「追撃しない」`)
+        log.info(`夜战提示：${verdict.reason}，选「追撃しない」${hurtNote}`)
         // eslint-disable-next-line no-await-in-loop
         await nightScreen.declineNightBattle()
       }
@@ -744,39 +751,36 @@ async function settleBattle(deckId, options = {}) {
   }
 }
 /**
- * Wait until the client is either showing the formation screen or already fighting.
+ * Wait until the client is showing the formation screen, is already fighting, or has moved on.
  *
- * After 進撃 the next node normally opens on the formation screen, but not always: a fleet
- * below a certain size skips it and drops straight into battle.  Pressing a formation that
- * will never appear wastes the whole timeout, and pressing it *during* the battle lands on
- * the fight animation — measured earlier as a run that sat on the compass for 49 seconds and
- * then tapped the result page without any battle packet having arrived.
+ * The sequence after 進撃 is not fixed, and every variation below was measured:
  *
- * So both possibilities are watched at once and whichever arrives first decides.
+ *   - the compass (羅針盤) can appear **before the first battle of a map**, not only between nodes.
+ *     A run that only expected it after 進撃 sat on a fresh map doing nothing.
+ *   - it can appear several times in a row, and the gap between two appearances can be **half a
+ *     minute**.  Tapping on a short fixed pause and giving up after three tries reported "the compass
+ *     will not advance" on a map that was simply still turning.
+ *   - a fleet below a certain size skips the formation screen and drops straight into battle, so
+ *     waiting only for the formation burned the whole timeout while the fight was running.
+ *   - a node can also pass **without any battle** — a resource node or a mapless dead end — and go
+ *     straight back to the compass or to the next decision.
  *
- * @param {{timeoutMs?: number, onBattle?: Function}} [options]
- * @returns {Promise<{state: 'formation'|'battle'|'timeout', at: number}>}
- */
-/**
- * Wait until the client is either showing the formation screen or already fighting.
+ * So this waits on the client's own signals rather than on a count of taps: a battle packet, the
+ * formation screen, or a compass that is still turning.  The compass is tapped once per appearance
+ * and then left alone until it disappears, because tapping a dial that is mid-animation does nothing
+ * and a rapid retry only fills the log.
  *
- * After 進撃 the client turns the compass first — a dial that resolves on a single tap — and
- * only then opens the next node.  That dial is recognised by its ring template: the flow taps
- * it, waits for the animation, and keeps looking.
- *
- * The formation screen is not always part of the sequence either: a fleet below a certain size
- * skips it and drops straight into battle.  Waiting only for the formation screen burned the
- * whole timeout while the fight was already running, and the taps that followed landed on the
- * animation.
- *
- * So both possibilities are watched at once and whichever arrives first decides.
+ * The deadline is a safety net, not a schedule: two compasses half a minute apart have to fit inside
+ * it comfortably.
  *
  * @param {{timeoutMs?: number, handles?: number}} [options]
- * @returns {Promise<{state: 'formation'|'battle'|'timeout', at: number, compassTaps?: number}>}
+ *   `handles` caps the number of *appearances* that may be tapped.  It is a runaway guard (a compass
+ *   stuck in a loop), not an expectation — the default is high enough not to be hit in normal play.
+ * @returns {Promise<{state: 'formation'|'battle'|'timeout', at: number, compassTaps?: number, reason?: string}>}
  */
 async function waitForFormationOrBattle(options = {}) {
-  const timeoutMs = options.timeoutMs === undefined ? 30000 : options.timeoutMs
-  const maxCompassTaps = options.handles === undefined ? 3 : options.handles
+  const timeoutMs = options.timeoutMs === undefined ? 120000 : options.timeoutMs
+  const maxCompassAppearances = options.handles === undefined ? 12 : options.handles
   const deadline = Date.now() + timeoutMs
   let battleStarted = false
 
@@ -791,22 +795,48 @@ async function waitForFormationOrBattle(options = {}) {
   try {
     while (Date.now() < deadline) {
       if (battleStarted) return { state: 'battle', at: Date.now(), compassTaps }
+
       // eslint-disable-next-line no-await-in-loop
       const form = await formationScreenShowing()
       if (form.ok) return { state: 'formation', at: Date.now(), score: form.score, compassTaps }
+
       // eslint-disable-next-line no-await-in-loop
       const compass = await compassShowing()
       if (compass.ok) {
-        if (compassTaps >= maxCompassTaps) {
-          return { state: 'timeout', at: Date.now(), reason: '罗盘转了多次仍未推进', compassTaps }
+        if (compassTaps >= maxCompassAppearances) {
+          return { state: 'timeout', at: Date.now(), reason: '罗盘反复出现，仍未推进', compassTaps }
         }
         compassTaps += 1
+        // Tap where the ring was actually found, so the click lands on the dial rather than on a
+        // remembered coordinate that a different layout may not share.
+        const point = compass.at
+          ? { gx: Math.round(compass.at.gx), gy: Math.round(compass.at.gy) }
+          : compassTap()
         // eslint-disable-next-line no-await-in-loop
-        await tap(compassTap(), `罗盘 ${compassTaps}/${maxCompassTaps}`)
-        // eslint-disable-next-line no-await-in-loop
-        await pacing.pause(2500)
+        await tap(point, `罗盘 ${compassTaps}`)
+
+        // Wait for the dial to actually leave before looking again.  A fixed pause that is shorter
+        // than the animation reads the same dial twice and taps it a second time for nothing; this
+        // waits on the observation instead, with a ceiling so a stubborn dial cannot hang the run.
+        const goneBy = Date.now() + 20000
+        let cleared = false
+        while (Date.now() < goneBy) {
+          // eslint-disable-next-line no-await-in-loop
+          await pacing.pause(700)
+          // eslint-disable-next-line no-await-in-loop
+          const still = await compassShowing()
+          if (!still.ok) { cleared = true; break }
+          // the battle may start while the dial spins
+          if (battleStarted) break
+        }
+        if (!cleared && !battleStarted) {
+          // A dial that survived 20 s of waiting is not the same appearance any more; loop and let
+          // the next reading decide, rather than declaring failure here.
+          log.debug(`罗盘 ${compassTaps} 仍未消失，继续观察`)
+        }
         continue
       }
+
       // eslint-disable-next-line no-await-in-loop
       await sleep(600)
     }
@@ -934,7 +964,9 @@ async function runSortie(options = {}) {
       // The node number matters: the formation and the night-battle answer are both chosen per
       // node, so the loop hands its position in, along with the plan it was given.
       const battle = await playNode(deckId, {
-        timeoutMs: 30000,
+        // Long enough for the compass to appear, be turned, disappear, and appear again: two
+        // appearances can be half a minute apart on the maps where the dial keeps coming back.
+        timeoutMs: 120000,
         node,
         nodes: options.nodes,
         policy: options.policy,

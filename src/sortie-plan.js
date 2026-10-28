@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 
 /**
  * The sortie decision rules, with no clicking in them.
@@ -95,18 +95,30 @@ const NIGHT_POLICY = {
 /**
  * Should the night battle be fought at this node?
  *
+ * Note what `taiha` does *not* do here.  A 大破 fleet may take the night battle — the night is part of
+ * the engagement already under way, not a new one.  The absolute rule about 大破 is that it must never
+ * *advance*, and that lives in `decideAfterBattle`.  Confusing the two made sparkling decline the
+ * night battle whenever anything was 大破, which threw away the second S rank and MVP chance the
+ * sparkling policy exists for.
+ *
  * @param {{policy?: object|string, node?: number, taiha?: boolean, wantsNight?: boolean}} options
  *   `policy` — one of `NIGHT_POLICY`, or a setting name; defaults to `nodes`
  *   `node` — which battle node this is, counting from 1
- *   `taiha` — a 大破 was detected; overrides everything
+ *   `taiha` — recorded for the caller's log; it does not change the answer (see above)
  *   `wantsNight` — legacy boolean, `false` means never
  * @returns {{action: 'night'|'noNight', reason: string}}
  */
 function decideNightFight(options = {}) {
-  // A 大破 fleet must not be kept in a night battle: it is the same risk, one round later, and
-  // this is the one rule that is never overridden by a setting.
-  if (options.taiha) return { action: 'noNight', reason: '有大破，不进入夜战' }
-
+  // A 大破 does *not* rule out the night battle, and this is worth stating plainly because it is the
+  // opposite of what the same rule means one step later.
+  //
+  // The night battle happens inside the same engagement as the day battle, so the fleet is already
+  // committed: taking the night does not risk a sinking that declining would avoid.  What sinks a ship
+  // is *advancing* while 大破 — committing the same fleet to a fresh engagement.  So 大破 forbids
+  // 進撃 (see `decideAfterBattle`, where the guard is absolute) and does not forbid 夜戦; the decision
+  // here is left to the player's per-node setting.
+  //
+  // The one thing this function still has to honour is an explicit "no night" from the caller.
   if (options.wantsNight === false) return { action: 'noNight', reason: '设置不夜战' }
 
   // No policy means no night battle.  This is deliberately *not* defaulted: whether a night

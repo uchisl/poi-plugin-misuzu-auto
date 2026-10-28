@@ -53,15 +53,13 @@ test('every options field it reads is one the caller passes', () => {
   const body = bodyOf(sortie, 'settleBattle')
   const read = [...new Set([...body.matchAll(/options\.(\w+)/g)].map(m => m[1]))]
   assert.ok(read.length > 0, 'it reads something')
-  const caller = sortie.slice(sortie.indexOf('const settled = await settleBattle'))
+  // the object is handed straight to playNode, so what matters is that the call site supplies the
+  // field.  Read the whole call, not a fixed window: a comment added above it used to push the field
+  // out of range and fail this test while the code was correct.
+  const at = sortie.indexOf('const battle = await playNode')
+  const callText = sortie.slice(at, sortie.indexOf('})', at) + 2)
   for (const field of read) {
-    // the caller hands the whole object over, so what matters is that playNode was given the field
-    const playNodeCall = sortie.slice(sortie.indexOf('const battle = await playNode'))
-    assert.match(
-      playNodeCall.slice(0, 300),
-      new RegExp(`${field}\\s*[:,]`),
-      `playNode is given \`${field}\`, which settleBattle reads`,
-    )
+    assert.match(callText, new RegExp(`${field}\\s*[:,]`), `playNode is given \`${field}\`, which settleBattle reads`)
   }
 })
 
@@ -73,10 +71,12 @@ test('playNode hands its own options through untouched', () => {
 console.log('the chain from the caller')
 
 test('runSortie forwards the policy to playNode', () => {
-  const call = sortie.slice(sortie.indexOf('const battle = await playNode'))
-  assert.match(call.slice(0, 300), /policy: options\.policy/, 'policy reaches playNode')
-  assert.match(call.slice(0, 300), /nodes: options\.nodes/, 'and so does the per-node plan')
-  assert.match(call.slice(0, 300), /^\s*node,$/m, 'along with the node number')
+  const at = sortie.indexOf('const battle = await playNode')
+  // the whole call expression, so a comment above it cannot push a field out of a fixed window
+  const call = sortie.slice(at, sortie.indexOf('})', at) + 2)
+  assert.match(call, /policy: options\.policy/, 'policy reaches playNode')
+  assert.match(call, /nodes: options\.nodes/, 'and so does the per-node plan')
+  assert.match(call, /^\s*node,$/m, 'along with the node number')
 })
 
 test('sparkling asks for the night battle', () => {
@@ -99,8 +99,14 @@ test('the sparkling policy fights, on any node', () => {
   }
 })
 
-test('a 大破 still refuses, whatever the policy', () => {
-  assert.strictEqual(plan.decideNightFight({ policy: 'sparkle', node: 2, taiha: true }).action, 'noNight')
+test('a 大破 does not veto the night battle', () => {
+  // The night is part of the engagement already under way, so staying in it cannot sink a fleet that
+  // declining would have saved.  What 大破 forbids is *advancing* — see the guard tests in
+  // `sortie.test.js`, where that rule is absolute.
+  assert.strictEqual(plan.decideNightFight({ policy: 'sparkle', node: 2, taiha: true }).action, 'night')
+  // and a per-node tick is still what decides on a normal map
+  const nodes = [{ night: true }]
+  assert.strictEqual(plan.decideNightFight({ policy: 'perNode', nodes, node: 1, taiha: true }).action, 'night')
 })
 
 test('no policy means no night battle', () => {
