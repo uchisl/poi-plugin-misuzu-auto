@@ -398,9 +398,20 @@ class Engine {
             ? await sortieFlow.runSortie({
                 fleetId: flow.fleetId,
                 mapIndex: flow.mapIndex,
+                // the world tab has to travel with the map index: the map grid shows whichever world
+                // is selected, and without this the engine's runs went to world 1 every time
+                world: flow.world,
                 formationId: flow.formationId,
                 runsWanted: flow.runsWanted,
-                minCond: flow.minCond,
+                // The per-node plan and the night policy belong here too.  They were missing, so every
+                // engine-driven run arrived with no policy at all and the night battle was declined
+                // with "未设置夜战策略" no matter what the panel had ticked — the setting existed, was
+                // read by nobody on this path.
+                nodes: flow.nodes,
+                policy: flow.policy,
+                nodeBudget: flow.nodeBudget,
+                // the morale *floor*; the flow measures the fleet itself
+                condFloor: flow.condFloor,
               })
             : flow.type === 'quest'
               ? await questFlow.runOne({ maxAccept: flow.maxAccept })

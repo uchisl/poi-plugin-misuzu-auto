@@ -1,4 +1,4 @@
-﻿'use strict'
+'use strict'
 
 const domain = require('./domain')
 const fleet = require('./fleet')
@@ -123,7 +123,17 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     // highest priority: nothing else can happen until the game is actually running
     priority: 5,
     evaluate(ctx) {
-      if (!ctx.settings.expedition.enabled) return null
+      // Nothing about this depends on the expedition task being enabled: an unstarted game blocks
+      // *every* function, so gating it behind one of them left the plugin sitting on the login screen
+      // doing nothing while 周回出击 was switched on.  Any enabled feature needs the game running.
+      const anyEnabled = Boolean(
+        (ctx.settings.expedition && ctx.settings.expedition.enabled) ||
+          (ctx.settings.sortie && ctx.settings.sortie.enabled) ||
+          (ctx.settings.sparkle && ctx.settings.sparkle.enabled) ||
+          (ctx.settings.repair && ctx.settings.repair.enabled) ||
+          (ctx.settings.quest && ctx.settings.quest.enabled),
+      )
+      if (!anyEnabled) return null
       // a plain boolean resolved by the engine (it needs a screenshot to decide)
       if (!ctx.gameNotStarted) return null
       return {
@@ -521,6 +531,13 @@ const TASKS = [  /* ---------------------------- repair ------------------------
                 // it against this.  Passing it as `minCond` made the flow compare the setting with
                 // itself and refuse every fleet.
                 condFloor: Number(cfg.moraleMin) || 0,
+                // The per-node plan and the night policy.  Without them every engine-driven run
+                // arrived with no policy and declined the night battle with "未设置夜战策略", on a map
+                // whose nodes were all ticked.
+                world: Number(cfg.world) || 1,
+                nodes: cfg.nodes,
+                policy: 'perNode',
+                nodeBudget: Number(cfg.nodeBudget) || 6,
               },
             }),
         cooldownMs: 6000,
@@ -551,8 +568,17 @@ function evaluateAll(ctx) {
     }
   }
 
-  const expeditionBusy = proposals.some(proposal => String(proposal.taskId).startsWith('expedition-'))
-  const filtered = expeditionBusy ? proposals.filter(proposal => proposal.taskId !== 'repair') : proposals
+  // While the game is not running, nothing but the login click makes sense.  Applied once here rather
+  // than in every task, because each task checking for itself is exactly how the expedition refresh
+  // ended up proposing work on the login screen: it only looked at `expedition.enabled` and its own
+  // anchors, both of which are satisfied before the game is up, and then pressed 母港 into a screen
+  // that has no port on it.
+  const playable = ctx.gameNotStarted
+    ? proposals.filter(proposal => proposal.taskId === 'game-start')
+    : proposals
+
+  const expeditionBusy = playable.some(proposal => String(proposal.taskId).startsWith('expedition-'))
+  const filtered = expeditionBusy ? playable.filter(proposal => proposal.taskId !== 'repair') : playable
 
   filtered.sort((a, b) => a.priority - b.priority)
   return filtered

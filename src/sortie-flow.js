@@ -941,6 +941,16 @@ async function runSortie(options = {}) {
   const deckId = Number(options.fleetId) || 1
   const guardOn = (live.safety || {}).guardTaiha !== false
 
+  // Read the run plan from the settings when a caller does not supply it.
+  //
+  // The night policy in particular has to survive every path into this function.  It was silently lost
+  // on the engine's path, and the symptom was "未设置夜战策略" on a run whose nodes were all ticked —
+  // the setting existed and worked, it just never arrived.  Defaulting here means a caller that forgets
+  // gets the player's configuration rather than a silent "no".
+  const sortieCfg = live.sortie || {}
+  const runNodes = options.nodes || sortieCfg.nodes
+  const runPolicy = options.policy || 'perNode'
+
   // Arm the drop watcher before the first click.  The names come from the settings so the panel's
   // input is the only place to configure them, and a run started by the engine picks them up too.
   // Called every run rather than once at load, so editing the field takes effect on the next run
@@ -1039,8 +1049,8 @@ async function runSortie(options = {}) {
         // appearances can be half a minute apart on the maps where the dial keeps coming back.
         timeoutMs: 120000,
         node,
-        nodes: options.nodes,
-        policy: options.policy,
+        nodes: runNodes,
+        policy: runPolicy,
       })
       trail.push({
         node,

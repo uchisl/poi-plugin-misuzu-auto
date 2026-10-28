@@ -74,9 +74,29 @@ test('runSortie forwards the policy to playNode', () => {
   const at = sortie.indexOf('const battle = await playNode')
   // the whole call expression, so a comment above it cannot push a field out of a fixed window
   const call = sortie.slice(at, sortie.indexOf('})', at) + 2)
-  assert.match(call, /policy: options\.policy/, 'policy reaches playNode')
-  assert.match(call, /nodes: options\.nodes/, 'and so does the per-node plan')
+  // resolved values, not the raw options: the flow now falls back to the settings when a caller omits
+  // the plan, and that resolution is exactly what makes the night setting survive every path in
+  assert.match(call, /policy: runPolicy/, 'policy reaches playNode')
+  assert.match(call, /nodes: runNodes/, 'and so does the per-node plan')
   assert.match(call, /^\s*node,$/m, 'along with the node number')
+})
+
+test('a caller that forgets the plan gets the configured one, not "no night"', () => {
+  // Measured: the engine's path dropped `nodes` and `policy`, so every engine-driven run declined the
+  // night battle with 未设置夜战策略 on a map whose nodes were all ticked.  The setting worked; it just
+  // never arrived.  Defaulting to the settings is what stops that class of bug.
+  assert.match(sortie, /const runNodes = options\.nodes \|\| sortieCfg\.nodes/)
+  assert.match(sortie, /const runPolicy = options\.policy \|\| 'perNode'/)
+})
+
+test("the engine's dispatch carries the whole plan", () => {
+  // it used to hand over only fleetId/mapIndex/formationId/runsWanted/minCond
+  const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+  const at = engine.indexOf("flow.type === 'sortie'")
+  const call = engine.slice(at, engine.indexOf('})', at) + 2)
+  for (const field of ['world', 'nodes', 'policy', 'nodeBudget', 'condFloor']) {
+    assert.match(call, new RegExp(`${field}: flow\.${field}`), `the dispatch carries ${field}`)
+  }
 })
 
 test('sparkling asks for the night battle', () => {
