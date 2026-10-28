@@ -966,6 +966,21 @@ async function runSortie(options = {}) {
     return { ok: true, action: before.action, reason: before.reason, nodes: 0 }
   }
 
+  // Before anything else: room in the roster, then repairs.  Both are checked here rather than in the
+  // caller so every path that sorties — the engine's loop, the panel's button, a sparkling session —
+  // gets the same protection.
+  //
+  // Required lazily because preflight reads this module for the fleet's ships and HP.
+  const preflight = require('./preflight')
+  const ready = await preflight.beforeSortie(deckId, {
+    manual: Boolean(options.manual),
+    repair: options.repair !== false,
+    minFree: options.minFreeSlots,
+  })
+  if (!ready.ok) {
+    return { ok: false, action: ready.action, reason: ready.reason, nodes: 0 }
+  }
+
   busy = true
   manualRun = Boolean(options.manual)
   forgetBattle()

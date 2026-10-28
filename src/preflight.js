@@ -1,0 +1,240 @@
+'use strict'
+
+/**
+ * Everything that has to be true before a fleet may leave port.
+ *
+ * Three separate gates, all of them cheap, all of them things that otherwise surface as a confusing
+ * failure much later:
+ *
+ *   - **Ships in the dock.** A ship below half HP that sorties is a retreat waiting to happen, and a
+ *     retreat costs the whole run. Repairing first is strictly better, and instant repair makes it
+ *     affordable — a timed repair would keep the fleet in port for hours, so the repair uses
+ *     高速修復材.
+ *   - **Roster room.** A sortie that drops a ship when the roster is full simply loses the drop. If
+ *     the player is farming a particular ship, "the run succeeded and gained nothing" is the worst
+ *     possible outcome, so the flow refuses to start with too few free slots.
+ *   - **Morale.** Not a gate here, but the numbers are read fresh: morale recovers on a timer, so a
+ *     value cached at the start of a session is wrong within minutes.
+ */
+
+const domain = require('./domain')
+const dockFlow = require('./dock-flow')
+const sparkleRun = require('./sparkle-run')
+const sortieFlow = require('./sortie-flow')
+const { log } = require('./log')
+
+/** A ship at or below this fraction of its HP is repaired before the sortie. */
+const REPAIR_BELOW = 0.5
+
+/**
+ * How many free roster slots are needed before a sortie is allowed.
+ *
+ * Five is the player's number. A map can drop one ship per node and a full run visits up to six, so
+ * anything less risks losing the drop the run was made for.
+ */
+const MIN_FREE_SLOTS = 5
+
+/**
+ * Is there room in the roster for the ships a run might bring back?
+ *
+ * @param {{minFree?: number}} [options]
+ * @returns {{ok: boolean, current: number, max: number, free: number, reason?: string}}
+ */
+function rosterRoom(options = {}) {
+  const need = Number(options.minFree) || MIN_FREE_SLOTS
+  const cap = domain.shipCapacity()
+  if (!cap.known) {
+    // The ceiling is in `info.basic`, which the client sends with the port. If it is missing we are
+    // not looking at a healthy session, and guessing either way is worse than saying so.
+    return { ok: false, current: cap.current, max: 0, free: 0, reason: '读不到舰娘上限（info.basic 缺失）' }
+  }
+  if (cap.free < need) {
+    return {
+      ok: false,
+      current: cap.current,
+      max: cap.max,
+      free: cap.free,
+      reason: `舰娘位置不足：${cap.current}/${cap.max}，只剩 ${cap.free} 个（出击需要 ${need} 个空位）`,
+    }
+  }
+  return { ok: true, current: cap.current, max: cap.max, free: cap.free }
+}
+
+/**
+ * Ships in this fleet that should be repaired before it sails.
+ *
+ * Read from poi's own snapshot, so it is the client's numbers rather than an estimate.
+ *
+ * @param {number} deckId
+ * @param {{threshold?: number}} [options]
+ * @returns {Array<{id: number, name: string, hp: number, maxHp: number, ratio: number}>}
+ */
+function needRepair(deckId, options = {}) {
+  const threshold = Number(options.threshold) || REPAIR_BELOW
+  return sortieFlow
+    .fleetShips(deckId)
+    .filter(ship => Number(ship.maxHp) > 0)
+    .map(ship => ({ ...ship, ratio: Number(ship.hp) / Number(ship.maxHp) }))
+    .filter(ship => ship.ratio < threshold)
+}
+
+/**
+ * Repair the damaged ships of a fleet with instant repair, then come back to the port.
+ *
+ * The fleet is docked one ship at a time because that is how the screen works: a dock holds one ship,
+ * and the instant-repair button is level with the dock it belongs to. Ships already sitting in a dock
+ * are counted as handled — the player may have put them there, and pulling them out would be rude and
+ * would also lose the timer they already paid.
+ *
+ * @param {number} deckId
+ * @param {{threshold?: number, manual?: boolean, maxShips?: number}} [options]
+ * @returns {Promise<{ok: boolean, repaired: Array, skipped: Array, reason?: string}>}
+ */
+async function repairFleet(deckId, options = {}) {
+  const threshold = Number(options.threshold) || REPAIR_BELOW
+  const damaged = needRepair(deckId, { threshold })
+  if (!damaged.length) return { ok: true, repaired: [], skipped: [] }
+
+  const docked = new Set(
+    (require('./poi').getDockStatus() || []).map(dock => Number(dock.shipId)).filter(Boolean),
+  )
+  const todo = damaged.filter(ship => !docked.has(Number(ship.id)))
+  const skipped = damaged.filter(ship => docked.has(Number(ship.id)))
+  if (skipped.length) {
+    log.info(`已在入渠中，跳过：${skipped.map(s => s.name).join('、')}`)
+  }
+  if (!todo.length) return { ok: true, repaired: [], skipped }
+
+  log.info(`出击前修理 ${todo.length} 艘：${todo.map(s => `${s.name} ${s.hp}/${s.maxHp}`).join('、')}`)
+
+  const repaired = []
+  const maxShips = Number(options.maxShips) || 4
+  for (const ship of todo.slice(0, maxShips)) {
+    // slots are tried in order; a slot that is already occupied is skipped rather than overwritten
+    // eslint-disable-next-line no-await-in-loop
+    const free = dockFlow.freeAutoSlots()
+    if (!free.length) {
+      log.warn('没有空闲入渠栏位，停止修理')
+      break
+    }
+    const slot = free[0]
+    // eslint-disable-next-line no-await-in-loop
+    const result = await dockFlow
+      .dockShip(slot, Math.round(threshold * 100), { useSpeedup: true })
+      .catch(err => ({ ok: false, reason: err && err.message }))
+    if (result.ok) {
+      repaired.push({ ...ship, slot, spedUp: Boolean(result.spedUp) })
+    } else {
+      log.warn(`修理 ${ship.name} 失败：${result.reason || '未知原因'}`)
+      break
+    }
+  }
+
+  // the docks are a detour; every caller expects to carry on from the 母港
+  await require('./expedition-flow').returnToPort().catch(() => {})
+
+  const after = needRepair(deckId, { threshold })
+  if (after.length) {
+    return {
+      ok: false,
+      repaired,
+      skipped,
+      reason: `仍有 ${after.length} 艘未修复：${after.map(s => `${s.name} ${s.hp}/${s.maxHp}`).join('、')}`,
+    }
+  }
+  return { ok: true, repaired, skipped }
+}
+
+/**
+ * Make the client re-read the port, so morale and HP are current.
+ *
+ * Morale recovers on a timer (+3 every three minutes), but poi's copy of it only changes when the
+ * client fetches the port again — sitting on the 母港 for an hour leaves a stale number in the panel,
+ * which is what made the morale table need a manual refresh every five minutes.
+ *
+ * The trick is the one the expedition refresh already uses: go 出撃 and come straight back. Leaving
+ * the port is what makes the client refetch on arrival, so the round trip is the whole mechanism; the
+ * destination never matters.
+ *
+ * @returns {Promise<{ok: boolean, reason?: string}>}
+ */
+async function refreshPortState() {
+  const sortieUi = require('./sortie-ui')
+  const bridge = require('./bridge')
+  const pacing = require('./pacing')
+  const expedition = require('./expedition-flow')
+  const sortieFlow = require('./sortie-flow')
+
+  if (!(await sortieFlow.portIsShowing())) {
+    const home = await expedition.returnToPort().catch(() => ({ ok: false }))
+    if (!home.ok) return { ok: false, reason: '刷新状态前没能回到母港' }
+  }
+
+  // into the sortie menu and back out; the round trip is the point
+  await bridge
+    .clickGameDirect(sortieUi.SORTIE_UI.portSortie.gx, sortieUi.SORTIE_UI.portSortie.gy, {
+      source: '刷新状态：出撃菜单',
+      force: true,
+      manual: true,
+    })
+    .catch(() => {})
+  await bridge.hoverAway().catch(() => {})
+  await pacing.pause(1500)
+
+  // 母港 leaves the submenu, and the client refetches the port on the way
+  await bridge
+    .clickGameDirect(107, 386, { source: '刷新状态：返回母港', force: true, manual: true })
+    .catch(() => {})
+  await bridge.hoverAway().catch(() => {})
+  await pacing.pause(1800)
+
+  if (!(await sortieFlow.portIsShowing())) {
+    // a returning expedition may have covered the port while we were away
+    await expedition.returnToPort().catch(() => {})
+  }
+  log.debug('已进出撃刷新母港状态')
+  return { ok: true }
+}
+
+/**
+ * May this fleet leave port?  Repairs first, then the roster gate.
+ *
+ * Order matters: repairing brings a ship *back* to the dock, which does not change the roster count,
+ * so the cheap check could run first — but the roster gate is the one that stops the run outright, and
+ * doing the repair before discovering there is no room would waste repair material.
+ *
+ * @param {number} deckId
+ * @param {{manual?: boolean, repair?: boolean, minFree?: number, threshold?: number}} [options]
+ * @returns {Promise<{ok: boolean, action: string, reason?: string}>}
+ */
+async function beforeSortie(deckId, options = {}) {
+  // 1) roster room — refuse before spending anything
+  const room = rosterRoom({ minFree: options.minFree })
+  if (!room.ok) {
+    log.warn(room.reason)
+    return { ok: false, action: 'roster-full', reason: room.reason }
+  }
+
+  // 2) repairs
+  if (options.repair !== false) {
+    const repaired = await repairFleet(deckId, {
+      threshold: options.threshold,
+      manual: options.manual,
+    })
+    if (!repaired.ok) {
+      return { ok: false, action: 'repair-failed', reason: repaired.reason }
+    }
+  }
+
+  return { ok: true, action: 'ready', room }
+}
+
+module.exports = {
+  REPAIR_BELOW,
+  MIN_FREE_SLOTS,
+  rosterRoom,
+  needRepair,
+  repairFleet,
+  refreshPortState,
+  beforeSortie,
+}

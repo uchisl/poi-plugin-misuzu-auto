@@ -40,16 +40,18 @@ if (!dock) {
 }
 
 console.log('automatic slot rules')
-test('only slots 1, 2 and 3 are automatic', () => {
-  assert.deepStrictEqual(dock.DOCK_SLOTS, [1, 2, 3])
+test('all four slots are available', () => {
+  // the player asked for any free dock to be usable, including the fourth — a slot is only taken when
+  // it is actually empty, so a manual repair already in slot 4 is never disturbed
+  assert.deepStrictEqual(dock.DOCK_SLOTS, [1, 2, 3, 4])
 })
 
-test('the fourth slot is never automatic', () => {
-  assert.strictEqual(dock.isAutoSlot(4), false, 'slot 4 belongs to the player')
+test('the fourth slot is automatic too', () => {
+  assert.strictEqual(dock.isAutoSlot(4), true, 'any free slot may be used')
 })
 
-test('slots 1-3 are automatic', () => {
-  for (const slot of [1, 2, 3]) assert.strictEqual(dock.isAutoSlot(slot), true, `slot ${slot}`)
+test('slots 1-4 are all automatic', () => {
+  for (const slot of [1, 2, 3, 4]) assert.strictEqual(dock.isAutoSlot(slot), true, `slot ${slot}`)
 })
 
 test('nonsense slot ids are rejected', () => {
@@ -59,14 +61,15 @@ test('nonsense slot ids are rejected', () => {
 })
 
 test('the automatic slot count matches the list', () => {
-  assert.strictEqual(dock.AUTO_SLOTS, 3)
+  assert.strictEqual(dock.AUTO_SLOTS, 4)
   assert.strictEqual(dock.AUTO_SLOTS, dock.DOCK_SLOTS.length)
 })
 
 console.log('slot membership is string-safe')
 test('numeric strings are accepted (api ids arrive as strings)', () => {
   assert.strictEqual(dock.isAutoSlot('2'), true)
-  assert.strictEqual(dock.isAutoSlot('4'), false)
+  assert.strictEqual(dock.isAutoSlot('4'), true)
+  assert.strictEqual(dock.isAutoSlot('5'), false)
 })
 
 console.log('repair list row index')

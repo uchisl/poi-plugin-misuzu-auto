@@ -235,6 +235,24 @@ function deckShipIds(deckId) {
  * Every owned ship as the composer needs it: type, level, condition, mountable
  * equipment types and how many slots are still free.
  */
+/**
+ * How full the ship roster is.
+ *
+ * The client reports the ceiling in `info.basic.api_max_chara` and the roster itself in
+ * `info.ships`.  Knowing both is what lets the flow refuse to sortie when a drop would not fit:
+ * a map that drops a ship at 299/300 simply loses the drop, and the run that farmed for it reports
+ * success having gained nothing.
+ *
+ * @returns {{current: number, max: number, free: number, known: boolean}}
+ */
+function shipCapacity() {
+  const basic = poi.getStore('info.basic') || {}
+  const max = Number(basic.api_max_chara) || 0
+  const ships = poi.getShips() || {}
+  const current = Object.keys(ships).length
+  return { current, max, free: max > 0 ? max - current : 0, known: max > 0 }
+}
+
 function candidateShips() {
   const ships = poi.getShips()
   const equips = poi.getStore('const.$equips') || {}
@@ -288,4 +306,5 @@ module.exports = {
   fleetRosterIds,
   deckShipIds,
   candidateShips,
+  shipCapacity,
 }

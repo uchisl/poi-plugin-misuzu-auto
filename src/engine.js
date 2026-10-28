@@ -30,11 +30,26 @@ const bridge = require('./bridge')
 
 const TICK_MS = 1200
 
+/**
+ * How often the port is re-read while automation is idle.
+ *
+ * Morale recovers on a timer — +3 every three minutes, capped at 49 — but poi's copy of it only moves
+ * when the client fetches the port.  Sitting on the 母港 therefore shows a stale number, and the player
+ * had to press refresh themselves every five minutes to see the truth.  A 出撃 round trip makes the
+ * client refetch, which is what this schedules.
+ *
+ * Five minutes matches the cadence the player was already using by hand, and it is slower than the
+ * recovery tick, so a refresh always shows something new.
+ */
+const PORT_REFRESH_MS = 5 * 60 * 1000
+
 class Engine {
   constructor() {
     this.emitter = new Emitter()
     this.timer = null
     this.counters = { sortieRuns: 0, sparkleRuns: 0, actions: 0, errors: 0 }
+    /** When the port was last re-read, so the refresh keeps a fixed cadence. */
+    this.lastPortRefreshAt = 0
     this.cooldowns = {}
     this.backoffUntil = 0
     this.lastError = ''
@@ -122,6 +137,35 @@ class Engine {
   }
 
   /** Feed the learner with the deck states (durations, mission ids). */
+  /**
+   * Is it time to re-read the port?
+   *
+   * Only while the 周回出击 task is enabled — that is the player's instruction: the refresh exists to
+   * keep the morale and HP shown for a farming run current, and pressing 出撃 for its own sake on an
+   * idle client is just noise.
+   *
+   * And only when no other flow is driving the client, because the refresh is two clicks.
+   *
+   * @param {object} cfg
+   * @returns {boolean}
+   */
+  shouldRefreshPort(cfg) {
+    if (!(cfg.sortie && cfg.sortie.enabled)) return false
+    if (Date.now() - this.lastPortRefreshAt < PORT_REFRESH_MS) return false
+    if (require('./sortie-flow').isBusy() || require('./sortie-flow').currentSortieDeck()) return false
+    for (const flow of [
+      require('./formation-flow'),
+      require('./sparkle-flow'),
+      require('./quest-flow'),
+      require('./dock-flow'),
+      require('./resupply-flow'),
+      require('./expedition-flow'),
+    ]) {
+      if (typeof flow.isBusy === 'function' && flow.isBusy()) return false
+    }
+    return true
+  }
+
   syncLearnedState() {
     const cfg = settings.get()
     const deckIds = (cfg.expedition && cfg.expedition.fleets) || []
@@ -158,6 +202,22 @@ class Engine {
     }
 
     if (!cfg.master) {
+      this.notify()
+      return
+    }
+
+    // Re-read the port on a timer, but only while nothing else is happening.  Checking here rather
+    // than inside a task keeps it out of the way: the refresh presses 出撃 and 母港, which must never
+    // happen while a sortie, a composition or an expedition is mid-click.  The busy checks below do
+    // that for tasks, and this runs before them only because it returns immediately in those cases.
+    if (this.shouldRefreshPort(cfg)) {
+      this.lastPortRefreshAt = Date.now()
+      try {
+        await require('./preflight').refreshPortState()
+      } catch (err) {
+        // a failed refresh is not worth an error count: the next tick tries again
+        log.debug(`刷新母港状态失败：${err && err.message}`)
+      }
       this.notify()
       return
     }

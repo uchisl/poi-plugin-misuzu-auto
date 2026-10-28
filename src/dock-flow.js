@@ -26,8 +26,13 @@ const { log } = require('./log')
 const { sleep } = require('./util')
 const pacing = require('./pacing')
 
-/** Dock slots the plugin is allowed to use.  The fourth belongs to the player. */
-const DOCK_SLOTS = [1, 2, 3]
+/**
+ * Dock slots the plugin may use.
+ *
+ * All four: the player asked for any free slot to be usable, including the fourth.  The slot is only
+ * taken when it is actually empty, so a manual repair sitting in slot 4 is never disturbed.
+ */
+const DOCK_SLOTS = [1, 2, 3, 4]
 const AUTO_SLOTS = DOCK_SLOTS.length
 
 /**
@@ -48,6 +53,14 @@ const DOCK_UI = {
   confirm: { gx: 1020, gy: 655 },
   /** second confirmation dialog that appears after 入渠開始 */
   confirm2: { gx: 760, gy: 600 },
+  /**
+   * 高速修復材 (instant repair) button.
+   *
+   * It only appears once a ship is in a dock, and it sits level with that dock's row: the same
+   * vertical position as the slot itself, at x = 1130 on the right-hand edge.  Its own confirmation
+   * reuses the 入渠 dialog's position, so confirm2 is pressed again.
+   */
+  speedup: { gx: 1130 },
 }
 
 /** Wait ceiling for a screen change, matching the expedition flow. */
@@ -258,7 +271,7 @@ async function goToDock(maxSteps = 6) {
  * @param {number} slot dock slot number (1..3)
  * @returns {Promise<{ok: boolean, picked?: string, reason?: string}>}
  */
-async function dockShip(slot, thresholdPercent) {
+async function dockShip(slot, thresholdPercent, options = {}) {
   // Refuse to click blind: the slot/ship/confirm coordinates only mean something on
   // the dock screen, and pressing them from the port hits unrelated buttons.
   if (expeditionFlow.apiScreen().screen !== 'dock') {
@@ -304,6 +317,24 @@ async function dockShip(slot, thresholdPercent) {
   const confirmed = await waitForDockStart(null, before, 8000)
   if (!confirmed.ok) return { ok: false, reason: confirmed.reason }
 
+  // 高速修復材, when asked for: the repair is instant instead of running on a timer, which is what
+  // makes "repair before a sortie" usable at all — a timed repair would keep the fleet in port for
+  // hours and the run would never start.
+  //
+  // The button only exists once a ship occupies a dock, and it is level with that dock's row, so its
+  // y is the same arithmetic as the slot.  Its confirmation is the same dialog as 入渠開始's, which is
+  // why the same point is pressed again.
+  let spedUp = false
+  if (options.useSpeedup) {
+    const speedupPoint = { gx: DOCK_UI.speedup.gx, gy: slotPoint.gy }
+    await tap(speedupPoint, '高速修復')
+    await pacing.pause(1200)
+    await tap(DOCK_UI.confirm2, '确认高速修復（二次确认）')
+    await pacing.pause(1200)
+    spedUp = true
+    log.info('已使用高速修復材')
+  }
+
   // report which ship actually went in, so the log is readable
   const docks = poi.getDockStatus() || []
   const occupied = docks.find(dock => Number(dock.id) === Number(slot))
@@ -311,7 +342,7 @@ async function dockShip(slot, thresholdPercent) {
   const ship = shipId ? (domain.candidateShips() || []).find(s => Number(s.id) === shipId) : null
   const picked = ship ? ship.name : shipId ? `#${shipId}` : ''
   log.info(`入渠完成：${picked || '舰娘'} → 栏位 ${slot}`)
-  return { ok: true, picked }
+  return { ok: true, picked, spedUp }
 }
 
 function dockedShipIds() {
