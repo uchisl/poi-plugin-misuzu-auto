@@ -183,4 +183,37 @@ test('the dock screen is opened before asking which slots are free', () => {
   assert.ok(slotAt > at, 'and the slots are read afterwards')
 })
 
+console.log('the task layer does not pre-empt the repair')
+
+const tasksSrc = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+
+test('the sortie task does not decline for damage', () => {
+  // Measured bug: the task filtered the fleet out for 大破 before the sortie flow was called, so the
+  // repair never ran and the log repeated "有大破舰，跳过出击" once a second.  Nothing in the task
+  // layer may decide about damage: it cannot repair, so declining there makes repair impossible.
+  const from = tasksSrc.indexOf('--------------------------- sortie -')
+  const to = tasksSrc.indexOf('\n]', from)
+  const sortieTask = tasksSrc.slice(from, to > from ? to : from + 3000)
+  assert.ok(sortieTask.includes("id: 'sortie'"), 'the sortie task was found')
+  // comments are stripped first: the explanation of the removed check names it
+  const code = sortieTask.replace(/\/\/[^\n]*/g, '')
+  assert.doesNotMatch(code, /minHpRatio/, 'no HP check in the task')
+  assert.doesNotMatch(code, /有大破舰/, 'and no "skip for 大破" message')
+})
+
+test('the task still declines for morale, which only time fixes', () => {
+  const from = tasksSrc.indexOf('--------------------------- sortie -')
+  const to = tasksSrc.indexOf('\n]', from)
+  const sortieTask = tasksSrc.slice(from, to > from ? to : from + 3000)
+  assert.match(sortieTask, /stats\.minCond < Number\(cfg\.moraleMin/, 'morale is still gated')
+})
+
+test('damage is still enforced inside the flow, twice', () => {
+  // the rule has not been weakened, only moved to where a repair can happen first
+  assert.match(preflightSrc, /beforeSortie/)
+  assert.match(sortieSrc, /sortiePlan\.decideBeforeSortie/)
+  // and the mid-run re-check after 進撃 is still there
+  assert.match(sortieSrc, /进击后复查发现大破/)
+})
+
 console.log(`\n${passed} tests passed`)

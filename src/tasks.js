@@ -492,13 +492,17 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const stats = domain.fleetStats(cfg.fleet)
       if (!stats) return null
       if (stats.minCond < Number(cfg.moraleMin || 0)) return null
-      // 大破 must never leave port.  `guardTaiha: false` is a deliberate override, so the
-      // check is skipped only when the player turned it off.
-      const guarded = (ctx.settings.safety || {}).guardTaiha !== false
-      if (guarded && stats.minHpRatio <= 0.25) {
-        log.warn(`第 ${cfg.fleet} 舰队有大破舰，跳过出击`)
-        return null
-      }
+      // Damage is deliberately *not* a reason to decline here.
+      //
+      // This check used to live here, and it made the repair step unreachable: a fleet with one ship
+      // in 大破 was filtered out before the sortie flow was ever called, so the repair that would have
+      // fixed it never ran, and the log repeated "有大破舰，跳过出击" once a second forever.
+      //
+      // "Never leave port with a 大破 fleet" is still enforced twice, but inside the flow, where the
+      // repair can happen first: `preflight.beforeSortie` repairs, then `decideBeforeSortie` judges
+      // the repaired numbers.  Declining here would pre-empt both.
+      //
+      // Morale is the opposite case: nothing but time fixes it, so declining early is right.
 
       const fleet = Number(cfg.fleet) || 1
       return {
