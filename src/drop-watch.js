@@ -101,31 +101,37 @@ function matchedTarget(name) {
 function readResult(body) {
   const packet = body || {}
 
-  // The drop is reported in one of two shapes, depending on the client version and on whether the
-  // battle was a normal or a combined one:
+  // Measured on this client, 23:15:52, from a real drop:
   //
-  //   api_get_ship: { api_ship_id, api_name }   — the object form
-  //   api_ship_id + api_ship_name               — the flat form
+  //   "api_get_ship": {
+  //     "api_ship_id": 43,
+  //     "api_ship_type": "駆逐艦",
+  //     "api_ship_name": "時雨",          ← the name lives here
+  //     "api_ship_getmes": "..."
+  //   }
   //
-  // Only the first was read.  When this client sent the second, the watcher saw "no drop" for every
-  // battle: the log said 等待 johnston forever while the ship was already in the dock.  Both shapes are
-  // accepted rather than guessing which one this client uses.
+  // So the field is `api_ship_name`, not `api_name`.  Reading `api_name` returned undefined for every
+  // battle, `readResult` reported "no drop", and the farm ran on for hours after the ship was in the
+  // dock.  Note also that a top-level `api_ship_id` is an *array* (our own fleet's ids), so it is only
+  // trusted inside `api_get_ship`.
   const nested = packet.api_get_ship
   let id = 0
   let name = ''
 
   if (nested && typeof nested === 'object') {
     id = Number(nested.api_ship_id) || 0
-    name = String(nested.api_name || '').trim()
+    // both spellings, in case another client version uses the shorter one
+    name = String(nested.api_ship_name || nested.api_name || '').trim()
   }
   if (!name) {
-    // the flat form; api_ship_name may also arrive as an object with the name inside
+    // A flat form, for completeness: the drop reported at the top level.  Only a string or a nested
+    // object is accepted — an array is our own fleet, never a drop.
     const flat = packet.api_ship_name
-    name =
-      typeof flat === 'string'
-        ? flat.trim()
-        : String((flat && (flat.api_name || flat.name)) || '').trim()
-    if (!id) id = Number(packet.api_ship_id) || 0
+    if (typeof flat === 'string') name = flat.trim()
+    else if (flat && typeof flat === 'object' && !Array.isArray(flat)) {
+      name = String(flat.api_ship_name || flat.api_name || '').trim()
+      if (!id) id = Number(flat.api_ship_id) || 0
+    }
   }
 
   if (!name) return { dropped: null, matched: null }
@@ -138,21 +144,42 @@ function readResult(body) {
 function install() {
   if (installed) return
   installed = true
+
+  // The roster as it was before the fight, per result.  Used only when the packet carries no field we
+  // recognise — see below.
+  let rosterBefore = null
+
   poi.onResponse(detail => {
     const path = String((detail && detail.path) || '')
     if (!path.endsWith('battleresult')) return
     if (!wanted.length) return
+
     const body = (detail && detail.body) || {}
     const result = readResult(body)
+
     if (!result.dropped) {
-      // Say something the first time a result arrives with no recognisable drop, listing the keys so a
-      // renamed field shows up in the log instead of as a farm that quietly never stops.
+      // Nothing recognisable in the packet.  Do not give up on the drop: compare the roster against a
+      // snapshot taken before this fight, and treat a new ship as the drop.  This is the fallback that
+      // keeps the feature working when the packet's field names change, which is exactly what happened
+      // once already — the farm ran for hours after the ship was in the dock.
+      const found = newShipSince(rosterBefore)
+      if (found) {
+        const matched = matchedTarget(found.name)
+        seen.push({ id: found.id, name: found.name, at: Date.now(), matched, via: 'roster' })
+        if (seen.length > 50) seen.shift()
+        if (matched) {
+          hit = { name: found.name, id: found.id, target: matched, at: Date.now() }
+          log.info(`掉落识别：捞到「${found.name}」（目标 ${matched}，按舰娘名单变化判断），本场战斗后停止出击`)
+        }
+        return
+      }
       if (!install.reported) {
         install.reported = true
         log.info(`战斗结果里没有掉落字段（键：${Object.keys(body).join(',')}）`)
       }
       return
     }
+
     seen.push({ ...result.dropped, at: Date.now(), matched: result.matched })
     if (seen.length > 50) seen.shift()
     if (!result.matched) {
@@ -163,6 +190,62 @@ function install() {
     hit = { name: result.dropped.name, id: result.dropped.id, target: result.matched, at: Date.now() }
     log.info(`掉落识别：捞到「${result.dropped.name}」（目标 ${result.matched}），本场战斗后停止出击`)
   })
+
+  // Snapshot the roster *before* each fight.  Taken after the result it would already contain the drop
+  // and the diff below would always be empty — the fallback would never fire, which is worse than not
+  // having it, because it looks like it is working.
+  poi.onResponse(detail => {
+    const path = String((detail && detail.path) || '')
+    // a new node, a new fight: either is early enough, and both arrive before `battleresult`
+    if (!/api_req_map\/(start|next)$/.test(path) && !/battle$/.test(path)) return
+    rosterBefore = rosterIds()
+  })
+  // and keep one from now, in case the first result arrives before any battle packet
+  rosterBefore = rosterIds()
+}
+
+/** Every owned ship's `{id, name}`, keyed by roster id. */
+function rosterIds() {
+  const ships = poi.getShips() || {}
+  // `info.ships` carries stats, not names: the name lives in the master table, keyed by `api_ship_id`.
+  // Reading `api_name` off the roster entry therefore returned nothing, and the fallback could never
+  // match — it would have found a new id and then discarded it for having no name.
+  const master = poi.getStore('const.$ships') || {}
+  const out = new Map()
+  for (const key of Object.keys(ships)) {
+    const ship = ships[key]
+    if (!ship) continue
+    const id = Number(ship.api_id) || Number(key) || 0
+    if (!id) continue
+    const masterId = Number(ship.api_ship_id) || 0
+    const entry = masterId ? master[masterId] || master[String(masterId)] : null
+    const name = String((entry && entry.api_name) || ship.api_name || '').trim()
+    out.set(id, { id, name })
+  }
+  return out
+}
+
+/**
+ * A ship that appeared since the snapshot.
+ *
+ * Only used as a fallback for a packet we cannot read, so it errs towards silence: it needs exactly one
+ * new id, because a port refetch can also add ships for other reasons (a quest reward, a remodel) and
+ * guessing there would stop a farm for no reason.
+ *
+ * @param {Map<number, {id: number, name: string}>|null} before
+ * @returns {{id: number, name: string}|null}
+ */
+function newShipSince(before) {
+  if (!before) return null
+  const now = rosterIds()
+  const added = []
+  for (const [id, ship] of now) {
+    if (!before.has(id)) added.push(ship)
+  }
+  if (added.length !== 1) return null
+  // the name is the only thing we have to match on; the master store is what carries it
+  if (!added[0].name) return null
+  return added[0]
 }
 
 module.exports = {

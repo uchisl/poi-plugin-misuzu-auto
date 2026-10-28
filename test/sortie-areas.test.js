@@ -122,13 +122,49 @@ test('the result carries which target matched', () => {
   assert.strictEqual(got.matched, '初霜')
 })
 
-test('the flat packet shape is understood too', () => {
-  // Some clients report the drop as api_ship_id + api_ship_name rather than as api_get_ship.
-  // Reading only the nested form made the watcher see "no drop" for every battle: the log said
-  // 等待 johnston forever while the ship was already in the dock.
+test('the real packet shape is read', () => {
+  // Captured from the client on a real drop: the name is api_ship_name, not api_name.  Reading the
+  // wrong field returned undefined for every battle, so the farm never noticed a drop.
+  const real = {
+    api_ship_id: [1518, 1575, 1575, 1501, 1501, 1501],
+    api_win_rank: 'S',
+    api_get_ship: {
+      api_ship_id: 43,
+      api_ship_type: '駆逐艦',
+      api_ship_name: '時雨',
+      api_ship_getmes: '...',
+    },
+  }
+  drop.setTargets('時雨')
+  const got = drop.readResult(real)
+  assert.deepStrictEqual(got.dropped, { id: 43, name: '時雨' })
+  assert.strictEqual(got.matched, '時雨')
+})
+
+test('a drop that is not the target is still recorded, just not matched', () => {
+  // knowing what dropped is useful even when it is not what was being farmed
+  const real = { api_get_ship: { api_ship_id: 43, api_ship_name: '時雨' } }
   drop.setTargets('johnston')
-  const got = drop.readResult({ api_ship_id: 595, api_ship_name: 'Johnston' })
-  assert.deepStrictEqual(got.dropped, { id: 595, name: 'Johnston' })
+  const got = drop.readResult(real)
+  assert.strictEqual(got.dropped.name, '時雨')
+  assert.strictEqual(got.matched, null)
+})
+
+test('the fleet id array at the top level is never mistaken for a drop', () => {
+  // api_ship_id at the top level lists our own ships; treating it as the drop would match nonsense
+  const body = { api_ship_id: [1518, 1575, 1501], api_win_rank: 'S' }
+  drop.setTargets('johnston')
+  assert.strictEqual(drop.readResult(body).dropped, null)
+})
+
+test('a flat api_ship_name is understood too', () => {
+  // A fallback for other client versions.  Only the *name* is taken from this shape: a top-level
+  // api_ship_id on this client is an array of our own fleet's ids, so it must never be read as the
+  // drop's id.  The name is what matching needs anyway.
+  drop.setTargets('johnston')
+  const got = drop.readResult({ api_ship_name: 'Johnston' })
+  assert.strictEqual(got.dropped.name, 'Johnston')
+  assert.strictEqual(got.dropped.id, 0, 'no id is invented from the top level')
   assert.strictEqual(got.matched, 'johnston', 'and it matches case-insensitively')
 })
 
