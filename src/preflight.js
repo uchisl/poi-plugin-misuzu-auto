@@ -125,7 +125,15 @@ async function repairFleet(deckId, options = {}) {
       log.warn('没有空闲入渠栏位，停止修理')
       break
     }
-    const slot = free[0]
+    // `freeAutoSlots` returns dock records, not numbers: `{id, shipId, due}`.  Passing the record
+    // straight on made the click land at (380, NaN) — the slot's y is computed from its number, so a
+    // record produced NaN and the press was sent to nowhere, which then looked like "the ship never
+    // entered the dock".
+    const slot = Number(free[0] && free[0].id)
+    if (!slot) {
+      log.warn('入渠栏位数据异常，停止修理')
+      break
+    }
     // eslint-disable-next-line no-await-in-loop
     const result = await dockFlow
       // the ship is named explicitly: docking "the most damaged ship in the roster" would repair a
