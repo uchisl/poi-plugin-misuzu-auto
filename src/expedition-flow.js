@@ -135,6 +135,17 @@ const STEP_WAIT_MS = 2500
  */
 const REPORT_TAP = { gx: 900, gy: 430 }
 
+/**
+ * A score this high is not a coincidence and can settle a question on its own.
+ *
+ * The ordinary threshold (0.75) answers "is this button somewhere on the screen", which is fine for
+ * deciding whether it is safe to press.  It is not enough to decide *which screen* is up: 遠征 scores
+ * 0.759 on the 母港 — just over the line — and on the strength of that a healthy port was reported as
+ * the sortie submenu, so the navigator kept trying to leave a submenu that was not open.  A template
+ * taken from a screen while it was showing scores ~1.00 there, so anything in this band is real.
+ */
+const STRONG_SCORE = 0.9
+
 /** Anchors the flow needs before it can run. */
 const REQUIRED = {
   // 遠征 is a second level entry: 母港 → 「出撃」 → 「遠征」
@@ -293,11 +304,27 @@ async function detectScreen() {
     return { screen: api.screen, scores: seen, via: api.path || 'api' }
   }
 
-  // 3. 遠征 exists only in the submenu, and it matched a clean 1.00 there.
-  const entry = await check(REQUIRED.expeditionEntry)
-  if (entry.ok) return { screen: 'sortieMenu', scores: seen }
+  // 3. The port.  This has to be decided *before* the 遠征 menu test below, because 遠征 also matches
+  //    weakly on the port — measured 0.759 against the 0.75 threshold, just enough to be "found" — so
+  //    a healthy port was being reported as the sortie submenu.  The navigator then tried to leave a
+  //    submenu that was not open, and everything downstream waited for a screen that never changed.
+  //
+  //    The port's own evidence is much stronger than that weak hit: the 出撃 button matches ~1.00 and
+  //    the API has announced the port.  So a strong 出撃 match wins outright, and the weak 遠征 hit is
+  //    only believed when 出撃 is genuinely absent.
+  const portSortie = await check(REQUIRED.portSortie)
+  if (portSortie.ok && Number(portSortie.score || 0) >= STRONG_SCORE) {
+    return { screen: 'port', scores: seen, via: 'api_port/port + 出撃' }
+  }
 
-  // 4. The API's last word, but only when the screen agrees with it.
+  // 4. 遠征 exists only in the submenu, and it matched a clean 1.00 there.  A strong score is
+  //    required precisely because it also matches weakly on the port (0.759) — the port itself is
+  //    settled above, so by here a weak 遠征 hit means "some other screen", not the submenu.
+  const entry = await check(REQUIRED.expeditionEntry)
+  if (entry.ok && Number(entry.score || 0) >= STRONG_SCORE) return { screen: 'sortieMenu', scores: seen }
+  if (entry.ok) return { screen: 'unknown', scores: seen, weakEntry: entry.score }
+
+  // 5. The API's last word, but only when the screen agrees with it.
   //
   //    This used to be an unconditional `if (api.screen === 'port') return port`,
   //    which was wrong: pressing 出撃 opens the sortie submenu and the API keeps
@@ -309,17 +336,15 @@ async function detectScreen() {
   //    button on screen is reported as unknown, which makes the caller re-read rather
   //    than act.
   if (api.screen === 'port') {
-    const sortie = await check(REQUIRED.portSortie)
-    if (sortie.ok) return { screen: 'port', scores: seen, via: 'api_port/port' }
+    if (portSortie.ok) return { screen: 'port', scores: seen, via: 'api_port/port' }
     return { screen: 'unknown', scores: seen, lastApi: api.screen, staleApi: true }
   }
 
-  // 5. Last resort: the bottom bar's 出撃 button is on the port, so its presence
+  // 6. Last resort: the bottom bar's 出撃 button is on the port, so its presence
   //    means the port is showing.  Without this, a forgotten API state (the signal
   //    is cleared whenever the flow deliberately re-reads the screen) made a healthy
   //    port look unknown and the flow stalled instead of clicking.
-  const sortie = await check(REQUIRED.portSortie)
-  if (sortie.ok) return { screen: 'port', scores: seen, via: REQUIRED.portSortie }
+  if (portSortie.ok) return { screen: 'port', scores: seen, via: REQUIRED.portSortie }
 
   return { screen: 'unknown', scores: seen, lastApi: api.screen }
 }
