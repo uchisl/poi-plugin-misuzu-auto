@@ -31,6 +31,36 @@ const taiha = [
   { name: '夕立改二', hp: 4, maxHp: 30 },
 ]
 
+console.log('the morale floor')
+
+test('a fleet at 45 sails when the floor is 40', () => {
+  // Measured bug: the reading and the setting were both called `minCond`, so the check compared 45
+  // against its own default of 49 and refused a fleet the player had explicitly allowed.
+  const fleet = [{ name: 'A', hp: 30, maxHp: 30, cond: 45 }]
+  assert.strictEqual(decideBeforeSortie({ ships: fleet, minCond: 45, condFloor: 40 }).action, 'sortie')
+})
+
+test('a fleet at 39 is refused when the floor is 40', () => {
+  const fleet = [{ name: 'A', hp: 30, maxHp: 30, cond: 39 }]
+  const verdict = decideBeforeSortie({ ships: fleet, minCond: 39, condFloor: 40 })
+  assert.strictEqual(verdict.action, 'skip')
+  assert.match(verdict.reason, /士气不足/)
+  assert.match(verdict.reason, /39/, 'the reason names the reading')
+  assert.match(verdict.reason, /40/, 'and the floor, so the player can see the gap')
+})
+
+test('the reading and the floor are compared, not the floor with itself', () => {
+  // the exact shapes that were wrong before: a healthy fleet with a low floor must pass
+  assert.strictEqual(decideBeforeSortie({ ships: [{ name: 'A', hp: 9, maxHp: 10 }], minCond: 49, condFloor: 40 }).action, 'sortie')
+  assert.strictEqual(decideBeforeSortie({ ships: [{ name: 'A', hp: 9, maxHp: 10 }], minCond: 41, condFloor: 40 }).action, 'sortie')
+  assert.strictEqual(decideBeforeSortie({ ships: [{ name: 'A', hp: 9, maxHp: 10 }], minCond: 40, condFloor: 40 }).action, 'sortie')
+})
+
+test('no floor set means morale does not block the sortie', () => {
+  // 0 is "the player did not set a limit", not "a limit of zero"
+  assert.strictEqual(decideBeforeSortie({ ships: [{ name: 'A', hp: 9, maxHp: 10 }], minCond: 20, condFloor: 0 }).action, 'sortie')
+})
+
 console.log('大破 guard')
 
 test('a 大破 fleet always retreats', () => {

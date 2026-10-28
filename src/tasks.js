@@ -517,7 +517,10 @@ const TASKS = [  /* ---------------------------- repair ------------------------
                 mapIndex: Number(cfg.mapIndex) || 0,
                 formationId: Number(cfg.formation) || 1,
                 runsWanted: runs,
-                minCond: Number(cfg.moraleMin) || 0,
+                // the floor, not a reading: `runSortie` measures the fleet's own morale and compares
+                // it against this.  Passing it as `minCond` made the flow compare the setting with
+                // itself and refuse every fleet.
+                condFloor: Number(cfg.moraleMin) || 0,
               },
             }),
         cooldownMs: 6000,

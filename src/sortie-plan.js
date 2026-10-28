@@ -187,9 +187,16 @@ function decideBeforeSortie(input = {}) {
   const check = guard.findTaiha(ships)
   if (!check.ok) return { action: 'skip', reason: `出击前已是大破：${guard.describe(check.taiha)}` }
 
+  // Morale: the fleet's *lowest* ship against the floor the player set.
+  //
+  // `minCond` is a reading — the worst morale currently in the fleet — and `condFloor` is the setting.
+  // Comparing the reading against its own default made the check always fail: 45 < 49, so a fleet at
+  // 45 was refused even though the player had set the limit at 40.  The default belongs on the setting
+  // side only.
   const minCond = Number(input.minCond)
-  if (Number.isFinite(minCond) && minCond < Number(input.condFloor || 49)) {
-    return { action: 'skip', reason: `士气不足（最低 ${minCond}）` }
+  const floor = Number(input.condFloor) || 0
+  if (Number.isFinite(minCond) && floor > 0 && minCond < floor) {
+    return { action: 'skip', reason: `士气不足（最低 ${minCond}，下限 ${floor}）` }
   }
 
   if (Number(input.runsWanted) > 0 && Number(input.runsDone) >= Number(input.runsWanted)) {

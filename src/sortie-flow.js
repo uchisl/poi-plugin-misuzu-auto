@@ -977,9 +977,19 @@ async function runSortie(options = {}) {
   }
 
   // 2) never leave port with a hurt fleet — re-read after the repairs above
+  //
+  // Two different numbers, and they used to be confused: `minCond` is the fleet's *worst morale right
+  // now*, and `condFloor` is the limit the player set.  Passing the setting in as `minCond` made the
+  // check compare 40 against 49 and refuse every fleet; reading morale only from `fleetShips` was no
+  // better, because that function is built for the battle-damage check and does not carry morale at all.
+  // So the reading comes from the one fleet reader that does carry it.
+  const moraleShips = require('./sparkle-flow').fleetShips(deckId)
+  const currentMinCond = moraleShips.length
+    ? Math.min(...moraleShips.map(ship => Number(ship.cond) || 0))
+    : 0
   const before = sortiePlan.decideBeforeSortie({
     ships: fleetShips(deckId),
-    minCond: options.minCond,
+    minCond: currentMinCond,
     condFloor: options.condFloor,
     runsDone: options.runsDone,
     runsWanted: options.runsWanted,

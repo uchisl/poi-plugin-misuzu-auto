@@ -103,8 +103,20 @@ function needRepair(deckId, options = {}) {
  * @returns {Promise<{ok: boolean, repaired: Array, skipped: Array, reason?: string}>}
  */
 async function repairFleet(deckId, options = {}) {
+  // Wait for whatever else is using the client, rather than failing.
+  //
+  // The refresh only runs when nothing else wants the client, but the two can still meet: the engine
+  // decides to refresh on one tick, and a sortie that was blocked (low morale, cooldown) becomes
+  // eligible on the next.  Returning an error there failed the whole sortie with "刷新状态 正在执行，
+  // 跳过修理", which is a scheduling detail leaking out as a failure.  The refresh takes a few seconds,
+  // so waiting is both correct and cheap.
+  const deadline = Date.now() + (Number(options.waitMs) || 15000)
+  while (preflightRunning && Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    await require('./pacing').pause(800)
+  }
   if (preflightRunning) {
-    return { ok: false, repaired: [], skipped: [], reason: `${preflightRunning} 正在执行，跳过修理` }
+    return { ok: false, repaired: [], skipped: [], reason: `${preflightRunning} 占用中，等待超时` }
   }
   preflightRunning = '入渠修理'
   try {
@@ -212,6 +224,8 @@ async function repairFleetInner(deckId, options = {}) {
  * @returns {Promise<{ok: boolean, reason?: string}>}
  */
 async function refreshPortState() {
+  // A repair outranks the refresh: the refresh exists to keep numbers fresh, while a repair is what
+  // lets a sortie happen at all.  So this gives up immediately instead of waiting.
   if (preflightRunning) {
     return { ok: false, reason: `${preflightRunning} 正在执行，跳过刷新` }
   }
