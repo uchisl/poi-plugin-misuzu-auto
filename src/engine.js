@@ -210,21 +210,6 @@ class Engine {
       return
     }
 
-    // Re-read the port on a timer, but only while nothing else is happening.  Checking here rather
-    // than inside a task keeps it out of the way: the refresh presses 出撃 and 母港, which must never
-    // happen while a sortie, a composition or an expedition is mid-click.  The busy checks below do
-    // that for tasks, and this runs before them only because it returns immediately in those cases.
-    if (this.shouldRefreshPort(cfg)) {
-      this.lastPortRefreshAt = Date.now()
-      try {
-        await require('./preflight').refreshPortState()
-      } catch (err) {
-        // a failed refresh is not worth an error count: the next tick tries again
-        log.debug(`刷新母港状态失败：${err && err.message}`)
-      }
-      this.notify()
-      return
-    }
     if (runner.busy) {
       this.notify()
       return
@@ -337,7 +322,22 @@ class Engine {
     // click) may be halfway through a screen, and a background click yanks them out
     // of it.  Each flow already returns to the port when it finishes, so there is
     // nothing to repair — the tidy-up only ever caused damage.
-    if (!proposals.length) return
+    if (!proposals.length) {
+      // Nothing to do: this is the moment for housekeeping.  The refresh presses 出撃 and 母港, so it
+      // must be last in line — at the top of the tick it outranked the tasks, and it blocked a repair
+      // that a sortie was waiting on.  Here it can only run when nothing else wants the client.
+      if (this.shouldRefreshPort(cfg)) {
+        this.lastPortRefreshAt = Date.now()
+        try {
+          await require('./preflight').refreshPortState()
+        } catch (err) {
+          // a failed refresh is not worth an error count: the next tick tries again
+          log.debug(`刷新母港状态失败：${err && err.message}`)
+        }
+        this.notify()
+      }
+      return
+    }
 
     const proposal = proposals[0]
     await this.runProposal(proposal)
