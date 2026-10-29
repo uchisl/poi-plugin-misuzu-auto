@@ -510,9 +510,16 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       if (!(percent > 0)) return null
 
       const damaged = require('./preflight').needRepair(deckId, { threshold: percent / 100 })
-      if (!damaged.length) return null
+      // A ship already in a dock is being repaired, so there is nothing to propose.  Without this the
+      // task kept proposing the same fleet every few seconds while the timer ran, and the log filled
+      // with "已在入渠中，跳过" — measured at one line every seven seconds for a 28-minute repair.
+      const docked = new Set(
+        (require('./poi').getDockStatus() || []).map(dock => Number(dock.shipId)).filter(Boolean),
+      )
+      const pending = damaged.filter(ship => !docked.has(Number(ship.id)))
+      if (!pending.length) return null
 
-      const names = damaged.map(ship => `${ship.name} ${ship.hp}/${ship.maxHp}`).join('、')
+      const names = pending.map(ship => `${ship.name} ${ship.hp}/${ship.maxHp}`).join('、')
       return {
         taskId: 'sortie-repair',
         label: `出击前修理：${names}`,
@@ -524,7 +531,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         },
         // long enough that a docking is not retried while the game is still animating it
         cooldownMs: 30000,
-        meta: { ships: damaged.map(ship => ship.id) },
+        meta: { ships: pending.map(ship => ship.id) },
       }
     },
   },
