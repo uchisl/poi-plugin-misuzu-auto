@@ -979,10 +979,13 @@ async function runSortie(options = {}) {
   const ready = await preflight.beforeSortie(deckId, {
     manual: Boolean(options.manual),
     repair: options.repair !== false,
-    minFree: options.minFreeSlots,
     // a percentage from the settings; `preflight` converts it to the fraction its threshold uses
     thresholdPercent:
       options.repairBelow === undefined ? Number(sortieCfg.repairBelow) : Number(options.repairBelow),
+    // instant repair or wait: the player's call, because buckets are a finite resource
+    useBucket: options.useBucket === undefined ? sortieCfg.useBucket !== false : options.useBucket !== false,
+    // 0 from the settings means "do not refuse for a full roster"
+    minFree: options.minFreeSlots === undefined ? Number(sortieCfg.minFreeSlots) : Number(options.minFreeSlots),
   })
   if (!ready.ok) {
     return { ok: false, action: ready.action, reason: ready.reason, nodes: 0 }

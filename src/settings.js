@@ -199,6 +199,23 @@ const DEFAULTS = {
      * throwaway.
      */
     repairBelow: 50,
+    /**
+     * Use 高速修復材 (instant repair) for the pre-sortie repairs.
+     *
+     * On: the repair finishes immediately and the sortie starts.
+     * Off: the ship is put in the dock and the run *waits* for the timer, which can be hours.  That is
+     * a real choice — the buckets are a finite resource — so it is the player's call, not a hard-coded
+     * convenience.  When off, the flow also stops calling it a failure: waiting is the plan.
+     */
+    useBucket: true,
+    /**
+     * Refuse to sortie when fewer than this many ship slots are free.  0 disables the check.
+     *
+     * A drop that arrives with a full roster is simply lost, and a run farming a particular ship then
+     * reports success having gained nothing. Five is a safe default; 0 is for players who would rather
+     * keep going and clean up later.
+     */
+    minFreeSlots: 5,
     fleet: 1,
     /** 1 単縦 / 2 複縦 / 3 輪形 / 4 梯形 / 5 単横 */
     formation: 1,

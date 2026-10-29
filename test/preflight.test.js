@@ -66,10 +66,41 @@ test('a ship below half HP is repaired', () => {
   assert.match(preflightSrc, /ship\.ratio < threshold/)
 })
 
-test('repairs use the instant-repair material', () => {
-  // a timed repair would keep the fleet in port for hours and the run would never start
-  assert.match(preflightSrc, /useSpeedup: true/)
+test('the instant-repair material is used only when it is switched on', () => {
+  // buckets are a finite resource, so using them is the player's choice rather than a convenience the
+  // automation takes for granted.  With it off the run waits for the timer instead.
+  assert.match(preflightSrc, /useSpeedup: options\.useSpeedup !== false/)
   assert.match(dockSrc, /高速修復/)
+})
+
+test('with buckets off the flow waits for the repair instead of failing', () => {
+  // the fleet cannot sail until it is repaired, and waiting is the plan — not an error
+  assert.match(preflightSrc, /async function waitForDocks/)
+  assert.match(preflightSrc, /if \(options\.waitForRepair && repaired\.length\)/)
+  assert.match(preflightSrc, /getDockStatus/)
+})
+
+test('the fleet slot floor can be switched off', () => {
+  // 0 means "do not check": some players would rather keep going and clean up later
+  assert.match(preflightSrc, /if \(configured === 0\)/)
+  const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
+  assert.match(settings, /minFreeSlots: 5/)
+})
+
+test('both options reach the flow from the settings', () => {
+  const sortie = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  assert.match(sortie, /useBucket: options\.useBucket === undefined \? sortieCfg\.useBucket/)
+  assert.match(sortie, /minFree: options\.minFreeSlots === undefined \? Number\(sortieCfg\.minFreeSlots\)/)
+})
+
+test('the panel offers both, in the sortie tab', () => {
+  const panel = fs.readFileSync(path.join(SRC, 'ui/panel.js'), 'utf8')
+  assert.match(panel, /label: '高速修復材'/)
+  assert.match(panel, /label: '空船位下限'/)
+  // and they read `sortie.*`: putting them in the repair tab used `sortie` where only `repair` existed,
+  // which threw on render and took the whole panel down
+  assert.match(panel, /sortie\.useBucket/)
+  assert.match(panel, /sortie\.minFreeSlots/)
 })
 
 test('the speedup button is level with its dock', () => {
@@ -167,7 +198,9 @@ test('the sortie runs the preflight before it sails', () => {
 
 test('a failed preflight stops the run', () => {
   const at = sortieSrc.indexOf('preflight.beforeSortie')
-  assert.match(sortieSrc.slice(at, at + 400), /if \(!ready\.ok\)/)
+  // read to the end of the call, not a fixed window: options were added and pushed the check out of range
+  const call = sortieSrc.slice(at, sortieSrc.indexOf('})', at) + 200)
+  assert.match(call, /if \(!ready\.ok\)/)
 })
 
 test('repairs run before the "may this fleet sail" test', () => {

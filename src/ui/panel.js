@@ -1324,6 +1324,27 @@ const sparkleRun = require('../sparkle-run')
       ),
       h(
         Row,
+        { label: '高速修復材' },
+        h(Switch, {
+          checked: sortie.useBucket !== false,
+          onChange: value => patch('sortie.useBucket', value),
+        }),
+        h(Hint, null, sortie.useBucket === false ? '入渠排队等修理完成再出击' : '入渠后用高速修復材立即完成'),
+      ),
+      h(
+        Row,
+        { label: '空船位下限' },
+        h(NumberField, {
+          value: sortie.minFreeSlots === undefined ? 5 : Number(sortie.minFreeSlots),
+          min: 0,
+          max: 100,
+          width: 70,
+          onChange: value => patch('sortie.minFreeSlots', Math.max(0, Math.min(100, Number(value) || 0))),
+        }),
+        h(Hint, null, '剩余船位少于该数时拒绝出击（0 = 不检查）'),
+      ),
+      h(
+        Row,
         { label: '修理阈值' },
         h(NumberField, {
           value: sortie.repairBelow === undefined ? 50 : Number(sortie.repairBelow),

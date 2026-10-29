@@ -53,7 +53,14 @@ const MIN_FREE_SLOTS = 5
  * @returns {{ok: boolean, current: number, max: number, free: number, reason?: string}}
  */
 function rosterRoom(options = {}) {
-  const need = Number(options.minFree) || MIN_FREE_SLOTS
+  // 0 is a deliberate "do not check": some players would rather keep going and clean up later, which
+  // is a real trade-off rather than a mistake to guard against
+  const configured = options.minFree === undefined ? MIN_FREE_SLOTS : Number(options.minFree)
+  if (configured === 0) {
+    const c = domain.shipCapacity()
+    return { ok: true, current: c.current, max: c.max, free: c.free, skipped: true }
+  }
+  const need = configured > 0 ? configured : MIN_FREE_SLOTS
   const cap = domain.shipCapacity()
   if (!cap.known) {
     // The ceiling is in `info.basic`, which the client sends with the port. If it is missing we are
@@ -175,7 +182,10 @@ async function repairFleetInner(deckId, options = {}) {
       // the ship is named explicitly: docking "the most damaged ship in the roster" would repair a
       // stranger while this fleet's own 大破 ship stayed ashore, which is the bug that made the
       // sortie stay refused after a repair pass
-      .dockShip(slot, Math.round(threshold * 100), { useSpeedup: true, shipId: ship.id })
+      .dockShip(slot, Math.round(threshold * 100), {
+        useSpeedup: options.useSpeedup !== false,
+        shipId: ship.id,
+      })
       .catch(err => ({ ok: false, reason: err && err.message }))
     if (result.ok) {
       repaired.push({ ...ship, slot, spedUp: Boolean(result.spedUp) })
@@ -190,6 +200,16 @@ async function repairFleetInner(deckId, options = {}) {
     } else {
       log.warn(`修理 ${ship.name} 失败：${result.reason || '未知原因'}`)
       break
+    }
+  }
+
+  // Without instant repair the ships sit in the dock for however long they need.  Waiting is the
+  // point of turning buckets off, so it is done here rather than reported as a failure: the caller
+  // asked for a repaired fleet, and the only way to get one is to let the timer run.
+  if (options.waitForRepair && repaired.length) {
+    const waited = await waitForDocks(deckId, { threshold, onWait: options.onWait })
+    if (!waited.ok) {
+      return { ok: false, repaired, skipped, reason: waited.reason }
     }
   }
 
@@ -208,6 +228,57 @@ async function repairFleetInner(deckId, options = {}) {
     }
   }
   return { ok: true, repaired, skipped }
+}
+
+/**
+ * Wait for the docks to finish, when no instant-repair material is being used.
+ *
+ * The fleet cannot sail until its ships are repaired, and a timed repair can take hours.  That is
+ * exactly why turning buckets off is a deliberate choice rather than a bug: the run takes as long as
+ * the repair takes.
+ *
+ * The pool is re-read from the client each round, because the timer only moves when poi refetches the
+ * port — and the refetch is what this loop does.  The ceiling exists so a mis-read dock cannot hang a
+ * session forever; it is generous because a real repair can be long.
+ *
+ * @param {number} deckId
+ * @param {{threshold?: number, maxWaitMs?: number, onWait?: Function}} [options]
+ * @returns {Promise<{ok: boolean, reason?: string, waitedMs?: number}>}
+ */
+async function waitForDocks(deckId, options = {}) {
+  const threshold = Number(options.threshold) || REPAIR_BELOW
+  const maxWaitMs = Number(options.maxWaitMs) || 6 * 60 * 60 * 1000
+  const started = Date.now()
+  let announced = false
+
+  while (Date.now() - started < maxWaitMs) {
+    const still = needRepair(deckId, { threshold })
+    if (!still.length) return { ok: true, waitedMs: Date.now() - started }
+
+    const docks = (require('./poi').getDockStatus() || []).filter(dock => Number(dock.shipId))
+    const remain = docks.reduce((max, dock) => Math.max(max, Number(dock.remain) || 0), 0)
+    if (!announced) {
+      announced = true
+      const minutes = Math.ceil(remain / 60000)
+      log.info('等待入渠完成：' + still.length + ' 艘，预计 ' + minutes + ' 分钟（未使用高速修復材）')
+    }
+    if (typeof options.onWait === 'function') {
+      try {
+        options.onWait({ remain, ships: still.length })
+      } catch (_) {
+        // a status callback must never break the wait
+      }
+    }
+
+    // a refetch is what makes the client notice a finished repair
+    // eslint-disable-next-line no-await-in-loop
+    await refreshPortStateInner().catch(() => {})
+    // eslint-disable-next-line no-await-in-loop
+    await require('./pacing').pause(remain > 60000 ? 30000 : 5000)
+  }
+
+  const limit = Math.round(maxWaitMs / 60000)
+  return { ok: false, reason: '等待入渠超时（' + limit + ' 分钟）' }
 }
 
 /**
@@ -319,6 +390,10 @@ async function beforeSortie(deckId, options = {}) {
     const repaired = await repairFleet(deckId, {
       threshold,
       manual: options.manual,
+      // the player's choice: a bucket finishes the repair now, no bucket means waiting for the timer
+      useSpeedup: options.useBucket !== false,
+      waitForRepair: options.useBucket === false,
+      onWait: options.onWait,
     })
     if (!repaired.ok) {
       return { ok: false, action: 'repair-failed', reason: repaired.reason }

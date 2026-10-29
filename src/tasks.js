@@ -537,6 +537,8 @@ const TASKS = [  /* ---------------------------- repair ------------------------
                 world: Number(cfg.world) || 1,
                 // percent; the flow repairs anything below this before the fleet sails
                 repairBelow: cfg.repairBelow === undefined ? 50 : Number(cfg.repairBelow),
+                useBucket: cfg.useBucket !== false,
+                minFreeSlots: cfg.minFreeSlots === undefined ? 5 : Number(cfg.minFreeSlots),
                 nodes: cfg.nodes,
                 policy: 'perNode',
                 nodeBudget: Number(cfg.nodeBudget) || 6,

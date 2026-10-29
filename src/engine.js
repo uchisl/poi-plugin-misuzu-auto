@@ -414,6 +414,8 @@ class Engine {
                 condFloor: flow.condFloor,
                 // percent below which a ship is repaired before sailing
                 repairBelow: flow.repairBelow,
+                useBucket: flow.useBucket,
+                minFreeSlots: flow.minFreeSlots,
               })
             : flow.type === 'quest'
               ? await questFlow.runOne({ maxAccept: flow.maxAccept })
