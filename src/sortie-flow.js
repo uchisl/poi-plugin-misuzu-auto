@@ -1002,8 +1002,17 @@ async function runSortie(options = {}) {
   const currentMinCond = moraleShips.length
     ? Math.min(...moraleShips.map(ship => Number(ship.cond) || 0))
     : 0
+
+  // A ship in a dock is mid-repair: poi's snapshot still holds its pre-repair HP, which reads as 大破.
+  // Judging on that number declined a fleet that was already being mended, and did it every few seconds
+  // for the whole length of the repair.  The 大破 rule itself is untouched — a ship that is *not* in a
+  // dock and is still at 大破 HP still stops the sortie.
+  const dockedNow = new Set(
+    (require('./poi').getDockStatus() || []).map(dock => Number(dock.shipId)).filter(Boolean),
+  )
   const before = sortiePlan.decideBeforeSortie({
-    ships: fleetShips(deckId),
+    // read again after the repair above, minus the ships the docks are already mending
+    ships: fleetShips(deckId).filter(ship => !dockedNow.has(Number(ship.id))),
     minCond: currentMinCond,
     condFloor: options.condFloor,
     runsDone: options.runsDone,

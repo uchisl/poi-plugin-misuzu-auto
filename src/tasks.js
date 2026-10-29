@@ -553,6 +553,19 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const stats = domain.fleetStats(cfg.fleet)
       if (!stats) return null
       if (stats.minCond < Number(cfg.moraleMin || 0)) return null
+
+      // A fleet ship sitting in a dock is mid-repair: its HP in poi's snapshot is the pre-repair
+      // number, so the flow would read it as 大破 and decline — measured as an endless loop of
+      // "已在入渠中，跳过" + "不出击：出击前已是大破" once every seven seconds for the whole repair.
+      // The ship is being handled; the right answer is to wait, not to keep asking.
+      const deckId = Number(cfg.fleet) || 1
+      const docked = new Set(
+        (require('./poi').getDockStatus() || []).map(dock => Number(dock.shipId)).filter(Boolean),
+      )
+      const inDock = require('./sortie-flow')
+        .fleetShips(deckId)
+        .filter(ship => docked.has(Number(ship.id)))
+      if (inDock.length) return null
       // Damage is deliberately *not* a reason to decline here.
       //
       // This check used to live here, and it made the repair step unreachable: a fleet with one ship
