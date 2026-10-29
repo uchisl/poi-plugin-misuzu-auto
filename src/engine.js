@@ -48,8 +48,18 @@ class Engine {
     this.emitter = new Emitter()
     this.timer = null
     this.counters = { sortieRuns: 0, sparkleRuns: 0, actions: 0, errors: 0 }
-    /** When the port was last re-read, so the refresh keeps a fixed cadence. */
+    /** When the port was last re-read, so a refresh is not repeated needlessly. */
     this.lastPortRefreshAt = 0
+    /**
+     * When the port first became idle, or 0 while something is happening.
+     *
+     * The refresh is meant for a client that is *sitting* at the port: morale recovers on a timer and
+     * poi's copy of it goes stale.  Timing it from the last refresh was the wrong clock — a session
+     * that keeps doing things never idles, yet still hit the five-minute mark and got a refresh it did
+     * not need.  What matters is uninterrupted idleness, so this records the start of it and any
+     * activity clears it.
+     */
+    this.idleSince = 0
     this.cooldowns = {}
     this.backoffUntil = 0
     this.lastError = ''
@@ -132,6 +142,9 @@ class Engine {
   stop() {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    // the idle clock describes a running session; carrying it across a stop would let a refresh fire
+    // the moment the scheduler is switched back on
+    this.idleSince = 0
     log.info('调度器已停止')
     this.notify()
   }
@@ -151,6 +164,9 @@ class Engine {
    */
   shouldRefreshPort(cfg) {
     if (!(cfg.sortie && cfg.sortie.enabled)) return false
+    // the client must have been idle the whole time, not merely five minutes since the last refresh
+    if (!this.idleSince) return false
+    if (Date.now() - this.idleSince < PORT_REFRESH_MS) return false
     if (Date.now() - this.lastPortRefreshAt < PORT_REFRESH_MS) return false
     if (require('./sortie-flow').isBusy() || require('./sortie-flow').currentSortieDeck()) return false
     for (const flow of [
@@ -326,8 +342,13 @@ class Engine {
       // Nothing to do: this is the moment for housekeeping.  The refresh presses 出撃 and 母港, so it
       // must be last in line — at the top of the tick it outranked the tasks, and it blocked a repair
       // that a sortie was waiting on.  Here it can only run when nothing else wants the client.
+      // nothing to do this tick: start or continue the idle clock
+      if (!this.idleSince) this.idleSince = Date.now()
       if (this.shouldRefreshPort(cfg)) {
         this.lastPortRefreshAt = Date.now()
+        // restart the clock, so a refresh is not followed by another one five minutes later for the
+        // same uninterrupted stretch
+        this.idleSince = Date.now()
         try {
           await require('./preflight').refreshPortState()
         } catch (err) {
@@ -338,6 +359,10 @@ class Engine {
       }
       return
     }
+
+    // Something is about to happen, so this is not an idle client any more.  The clock restarts from the
+    // next quiet tick — which is exactly the "idle for five minutes" the refresh is meant for.
+    this.idleSince = 0
 
     const proposal = proposals[0]
     await this.runProposal(proposal)

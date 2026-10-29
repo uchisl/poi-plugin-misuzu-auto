@@ -159,5 +159,23 @@ test('the expedition flow can say whether it is working', () => {
   assert.match(expedition, /return Boolean\(flowInProgress\) && Date\.now\(\) - flowStartedAt < FLOW_STALE_MS/)
   assert.match(expedition, /^\s+isBusy,$/m, 'and it is exported')
 })
+console.log('the port refresh waits for real idleness')
 
+test('a refresh needs five uninterrupted idle minutes', () => {
+  // Measured: the clock ran from the last refresh, so a session that kept doing things still hit the
+  // five-minute mark and refreshed a client that was never sitting still.
+  const engineSrc2 = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+  const at = engineSrc2.indexOf('shouldRefreshPort(cfg) {')
+  assert.ok(at > 0, 'the check exists')
+  const body = engineSrc2.slice(at, at + 700)
+  assert.match(body, /Date\.now\(\) - this\.idleSince < PORT_REFRESH_MS/, 'it measures idleness')
+  assert.match(body, /if \(!this\.idleSince\) return false/, 'and needs an idle clock at all')
+})
+
+test('any activity restarts the idle clock', () => {
+  // "idle for five minutes" only means something if doing something clears it
+  const engineSrc2 = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+  assert.match(engineSrc2, /this\.idleSince = 0\n\n    const proposal/)
+  assert.match(engineSrc2, /if \(!this\.idleSince\) this\.idleSince = Date\.now\(\)/)
+})
 console.log(`\n${passed} tests passed`)
