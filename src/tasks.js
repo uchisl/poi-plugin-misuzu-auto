@@ -407,7 +407,12 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           // anchors take precedence: no macro to record or keep in sync
           flow: anchorsReady.ok ? { type: 'dispatch', deckId: deck.deckId, missionId } : null,
           macro: anchorsReady.ok ? null : macro,
-          cooldownMs: 3000,
+          // Short on purpose: the engine applies a cooldown after *success* too, so a long one lets the
+          // sortie task (60) take the next tick while another fleet is still waiting to be sent out.
+          // Measured: deck 2 was dispatched at 00:59:24 and the sortie started at 00:59:25, leaving
+          // deck 4 idle — its dispatch proposal was locked out for three seconds, and by then the
+          // sortie owned the client.  Long enough only to stop the same dispatch repeating.
+          cooldownMs: 800,
           meta: { deckId: deck.deckId, missionId },
         }
       }
@@ -566,6 +571,41 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const stats = domain.fleetStats(cfg.fleet)
       if (!stats) return null
       if (stats.minCond < Number(cfg.moraleMin || 0)) return null
+
+      // Expeditions first: a sortie holds the client for a minute or more, and a fleet that is sitting
+      // idle with a mission assigned should be sent out before that happens.  Relying on the dispatch
+      // cooldown to order them does not work — a 3 s cooldown let the sortie take the next tick and
+      // leave deck 4 un-dispatched; measured, and shortening it only narrowed the window.
+      const expCfg = ctx.settings.expedition
+      if (expCfg && expCfg.enabled && expCfg.autoRedispatch) {
+        const expDecks = domain.expeditionDecks(expCfg.fleets)
+        // Same test the dispatch task applies, not merely "state 0 with an assignment": a fleet whose
+        // composition does not satisfy the mission will never be dispatched, and yielding to it forever
+        // would stop the sortie for good.  Yielding only to a dispatch that can actually happen is what
+        // keeps this from becoming a deadlock.
+        const idleWithMission = expDecks.some(deck => {
+          if (deck.state !== 0) return false
+          const assign = (expCfg.assign || {})[deck.deckId] || (expCfg.assign || {})[String(deck.deckId)]
+          const missionId = Number(assign) || 0
+          if (!missionId) return false
+          const ready =
+            expCfg.useAnchors !== false
+              ? expeditionFlow.readiness(deck.deckId, missionId)
+              : { ok: false }
+          const hasMacro = Boolean((expCfg.macros || {})[missionId] || expCfg.dispatchMacro)
+          if (!ready.ok && !hasMacro) return false
+          if (expCfg.checkComposition !== false) {
+            const check = fleet.checkDeck(deck.deckId, missionId, {
+              greatSuccess: Boolean((expCfg.gsAssign || {})[deck.deckId]),
+            })
+            if (!check.ok) return false
+          }
+          return true
+        })
+        // a returned report also has to be collected before the long sortie takes over
+        const waitingReport = expCfg.autoRecall && expDecks.some(deck => deck.state === 2 || deck.due)
+        if (idleWithMission || waitingReport) return null
+      }
 
       // A fleet ship sitting in a dock is mid-repair: its HP in poi's snapshot is the pre-repair
       // number, so the flow would read it as 大破 and decline — measured as an endless loop of

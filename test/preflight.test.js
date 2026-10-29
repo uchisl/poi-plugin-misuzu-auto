@@ -328,5 +328,29 @@ test('the yield is only in place when collection is enabled', () => {
   const body = tasksSrc2.slice(at, tasksSrc2.indexOf("id: 'quest'", at))
   assert.match(body, /if \(cfg\.autoRecall && decks\.some/)
 })
+console.log('the sortie steps aside for expeditions')
 
+test('a sortie waits while a fleet is ready to be dispatched', () => {
+  // A sortie holds the client for a minute or more.  Ordering them with a cooldown does not work:
+  // measured, deck 2 was dispatched at 00:59:24 and the sortie took the next tick at 00:59:25, leaving
+  // deck 4 idle with a mission assigned.
+  const tasksSrc3 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = tasksSrc3.indexOf("id: 'sortie'")
+  assert.ok(at > 0, 'the sortie task exists')
+  const body = tasksSrc3.slice(at, tasksSrc3.indexOf("id: 'sortie-repair'", at) > at
+    ? tasksSrc3.indexOf("id: 'sortie-repair'", at)
+    : at + 4000)
+  assert.match(body, /idleWithMission/, 'it looks for a fleet waiting to go out')
+  assert.match(body, /if \(idleWithMission \|\| waitingReport\) return null/, 'and steps aside')
+})
+
+test('it only steps aside for a dispatch that can actually happen', () => {
+  // yielding to a fleet whose composition will never satisfy its mission would stop the sortie for
+  // good — the deadlock this guard exists to prevent
+  const tasksSrc3 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = tasksSrc3.indexOf('const idleWithMission')
+  const body = tasksSrc3.slice(at, at + 1400)
+  assert.match(body, /checkDeck/, 'the same composition test dispatch uses')
+  assert.match(body, /readiness/, 'and the same anchor test')
+})
 console.log(`\n${passed} tests passed`)
