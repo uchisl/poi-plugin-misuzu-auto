@@ -62,6 +62,39 @@ const CATEGORY = {
   11: '改修',
 }
 
+/**
+ * The quest categories worth accepting, given what the plugin has switched on.
+ *
+ * A quest is finished by doing the thing it is about, so it only deserves one of the six slots while
+ * that thing is actually running. An 遠征 quest is completed by expeditions; the same quest with only
+ * 出击 enabled would sit in a slot until it expired.
+ *
+ * 補給 comes first: the pre-sortie resupply and the dock work both happen before a sortie, so a quest
+ * they complete is the cheapest one to carry.
+ *
+ * `api_category`: 1 編成, 2 出撃, 3 遠征, 4 補給, 5 工廠, 6 改修, 7 改装, 8-10 出撃, 11 改修.
+ *
+ * @param {object} settings
+ * @returns {number[]}
+ */
+function preferredCategories(settings) {
+  const out = []
+  const on = name => Boolean(settings && settings[name] && settings[name].enabled)
+  if (on('sortie') || on('repair')) out.push(4)
+  if (on('expedition')) out.push(3)
+  if (on('sortie')) out.push(2, 8, 9, 10)
+  return out
+}
+
+/**
+ * The `api_type` values this plugin accepts on its own.
+ *
+ * Daily and weekly only. The one-shot quests (`api_type: 4`) are a fixed list the player works
+ * through deliberately, and the monthlies have a whole month to be taken — neither is worth an
+ * automatic slot.
+ */
+const ACCEPT_TYPES = [1, 2]
+
 /** How a quest is named in logs and the panel. */
 function label(quest) {
   if (!quest) return '(未知任务)'
@@ -177,6 +210,8 @@ module.exports = {
   STATE,
   TYPE,
   CATEGORY,
+  ACCEPT_TYPES,
+  preferredCategories,
   label,
   typeName,
   categoryName,

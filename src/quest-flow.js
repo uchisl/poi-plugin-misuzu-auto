@@ -368,6 +368,10 @@ async function runOne(options = {}) {
     const decision = questPlan.nextAction(fresh.quests, {
       freeSlots: questData.freeSlots(),
       maxAccept: options.maxAccept || 1,
+      // the same filter the task applies, so a manual run and an automatic one agree on what may be
+      // accepted; the two reading different lists is how a manual run could take a one-shot quest
+      types: questData.ACCEPT_TYPES,
+      preferCategories: questData.preferredCategories(live),
     })
     if (!decision) {
       log.info('没有需要处理的任务')

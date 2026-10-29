@@ -11,7 +11,7 @@
 
 const assert = require('assert')
 const { plan, nextAction, compare } = require('../src/quest-plan')
-const { STATE, normalise, label, typeName, categoryName } = require('../src/quest-data')
+const { STATE, normalise, label, typeName, categoryName, ACCEPT_TYPES, preferredCategories } = require('../src/quest-data')
 
 let passed = 0
 function test(name, body) {
@@ -157,5 +157,64 @@ test('a completed quest is collected even when the slate is full', () => {
   assert.strictEqual(action.action, 'claim')
   assert.strictEqual(action.quest.no, 6)
 })
+console.log('which quests to accept')
+
+test('only daily and weekly quests are accepted', () => {
+  // The one-shot quests are a fixed list the player works through deliberately; accepting them
+  // automatically fills the six slots with quests nothing in this plugin finishes.
+  const oneShots = [
+    { no: 201, state: 1, type: 4, category: 1, title: 'a' },
+    { no: 202, state: 1, type: 4, category: 2, title: 'b' },
+  ]
+  const decision = plan(oneShots, { freeSlots: 6, maxAccept: 1, types: ACCEPT_TYPES })
+  assert.strictEqual(decision.accept.length, 0, 'one-shots are never accepted')
+})
+
+test('a monthly quest is not accepted either', () => {
+  const monthlies = [{ no: 249, state: 1, type: 3, category: 2, title: 'm' }]
+  assert.strictEqual(plan(monthlies, { freeSlots: 6, maxAccept: 1, types: ACCEPT_TYPES }).accept.length, 0)
+})
+
+test('quests matching a switched-on feature come first', () => {
+  // an expedition quest is finished by running expeditions; with only 出击 on it would occupy a slot
+  // until it expired
+  const quests = [
+    { no: 101, state: 1, type: 1, category: 2, title: 'sortie' },
+    { no: 102, state: 1, type: 1, category: 3, title: 'expedition' },
+  ]
+  const expeditionFirst = plan(quests, {
+    freeSlots: 6,
+    maxAccept: 1,
+    types: ACCEPT_TYPES,
+    preferCategories: preferredCategories({ expedition: { enabled: true } }),
+  })
+  assert.strictEqual(expeditionFirst.accept[0].no, 102)
+
+  const sortieFirst = plan(quests, {
+    freeSlots: 6,
+    maxAccept: 1,
+    types: ACCEPT_TYPES,
+    preferCategories: preferredCategories({ sortie: { enabled: true } }),
+  })
+  assert.strictEqual(sortieFirst.accept[0].no, 101)
+})
+
+test('the resupply category leads, because it is finished before a sortie', () => {
+  const prefs = preferredCategories({ sortie: { enabled: true }, expedition: { enabled: true } })
+  assert.strictEqual(prefs[0], 4, '補給 comes first')
+  assert.ok(prefs.includes(3), '遠征 is there while expeditions run')
+  assert.ok(prefs.includes(2), 'and 出撃 while sorties run')
+})
+
+test('nothing is preferred when nothing is switched on', () => {
+  // and an empty preference list must not filter anything out — it only reorders
+  assert.deepStrictEqual(preferredCategories({}), [])
+  const quests = [{ no: 101, state: 1, type: 1, category: 2, title: 'x' }]
+  assert.strictEqual(
+    plan(quests, { freeSlots: 6, maxAccept: 1, types: ACCEPT_TYPES, preferCategories: [] }).accept.length,
+    1,
+  )
+})
+
 
 console.log(`\n${passed} tests passed`)

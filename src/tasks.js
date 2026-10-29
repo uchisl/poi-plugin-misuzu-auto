@@ -439,6 +439,11 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const decision = questPlan.nextAction(quests, {
         freeSlots: questData.freeSlots(),
         maxAccept: Number(cfg.maxAccept) || 1,
+        // daily and weekly only: the one-shot quests are a list the player works through by hand,
+        // and accepting them here just fills the six slots with quests nothing in this plugin finishes
+        types: questData.ACCEPT_TYPES,
+        // categories that a switched-on feature will actually be working on, first
+        preferCategories: questData.preferredCategories(ctx.settings),
       })
       if (!decision) return null
 

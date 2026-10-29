@@ -68,6 +68,10 @@ function compare(a, b) {
 function plan(quests, options = {}) {
   const list = Array.isArray(quests) ? quests : []
   const allow = typeof options.allow === 'function' ? options.allow : () => true
+  // null means "no restriction"; an empty array would mean "accept nothing", which is why the check
+  // is on length rather than truthiness
+  const types = Array.isArray(options.types) && options.types.length ? options.types : null
+  const prefer = Array.isArray(options.preferCategories) ? options.preferCategories : []
 
   const claim = list
     .filter(quest => quest && quest.state === STATE.COMPLETED && allow(quest))
@@ -75,7 +79,21 @@ function plan(quests, options = {}) {
 
   const candidates = list
     .filter(quest => quest && quest.state === STATE.UNSELECTED && allow(quest))
-    .sort(compare)
+    // `types` restricts acceptance by api_type.  The player's rule: accept the daily and weekly
+    // quests, never the one-shot ones.  One-shot quests are a fixed list the player works through by
+    // hand; accepting them automatically just fills the six slots with quests nothing here finishes.
+    .filter(quest => !types || types.includes(Number(quest.type)))
+    // `preferCategories` moves the categories a switched-on feature will actually be working on to
+    // the front.  An expedition quest is worth a slot while expeditions run, because that is what
+    // completes it; the same quest with only 出击 on would just occupy a slot.
+    .sort((a, b) => {
+      const ap = prefer.indexOf(Number(a.category))
+      const bp = prefer.indexOf(Number(b.category))
+      const aw = ap < 0 ? 99 : ap
+      const bw = bp < 0 ? 99 : bp
+      if (aw !== bw) return aw - bw
+      return compare(a, b)
+    })
 
   const room = Math.max(0, Number(options.freeSlots) || 0)
   const cap = Number(options.maxAccept) > 0 ? Number(options.maxAccept) : Infinity
