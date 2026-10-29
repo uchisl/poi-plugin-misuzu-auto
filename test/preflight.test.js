@@ -306,5 +306,27 @@ test('damage is still enforced inside the flow, twice', () => {
   // and the mid-run re-check after 進撃 is still there
   assert.match(sortieSrc, /进击后复查发现大破/)
 })
+console.log('expedition ordering')
+
+test('dispatching waits while a report is still waiting to be collected', () => {
+  // Measured: deck 3 came back, its report was collected at 00:35:35 and deck 3 was re-dispatched at
+  // 00:36:46 — while deck 4's report had also returned but was never collected, leaving that deck at
+  // state 2 and invisible to dispatch.  Supplies (30) and the sortie (60) then outranked dispatch (40)
+  // and the fleet sat idle indefinitely.
+  const tasksSrc2 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = tasksSrc2.indexOf("id: 'expedition-dispatch'")
+  assert.ok(at > 0, 'the dispatch task exists')
+  const body = tasksSrc2.slice(at, tasksSrc2.indexOf("id: 'quest'", at))
+  assert.match(body, /decks\.some\(deck => deck\.state === 2 \|\| deck\.due\)/, 'it yields to recall')
+})
+
+test('the yield is only in place when collection is enabled', () => {
+  // with autoRecall off nothing drains those decks, and yielding to a queue nobody serves would stall
+  // dispatching forever
+  const tasksSrc2 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = tasksSrc2.indexOf("id: 'expedition-dispatch'")
+  const body = tasksSrc2.slice(at, tasksSrc2.indexOf("id: 'quest'", at))
+  assert.match(body, /if \(cfg\.autoRecall && decks\.some/)
+})
 
 console.log(`\n${passed} tests passed`)

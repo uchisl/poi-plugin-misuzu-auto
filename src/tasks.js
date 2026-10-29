@@ -185,7 +185,9 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         taskId: 'expedition-recall',
         label: `回收远征：${returned.name}`,
         ...(canFlow ? { flow: { type: 'recall', deckId: returned.deckId } } : { macro: cfg.recallMacro }),
-        cooldownMs: 2000,
+        // long enough for the report screen and the port refetch to settle before the next deck is
+        // considered; two seconds let two collections overlap and one of them lose
+        cooldownMs: 4000,
         meta: { deckId: returned.deckId, missionId: returned.mission && returned.mission.id },
       }
     },
@@ -331,6 +333,17 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const cfg = ctx.settings.expedition
       if (!cfg.enabled || !cfg.autoRedispatch) return null
       const decks = domain.expeditionDecks(cfg.fleets)
+
+      // Collect first, dispatch second.  A report that has come back but not been collected leaves its
+      // deck at state 2, which this task cannot use — and `expedition-recall` only clears one deck per
+      // tick.  Dispatching in between means the idle decks queue up behind a backlog of reports that
+      // nothing is draining fast enough.  `due` covers the same situation one step earlier: the timer
+      // is done but the client has not noticed until the port is refetched.
+      //
+      // Only when collection is actually enabled: with autoRecall off nothing will ever drain those
+      // decks, and yielding to a queue nobody serves would stall dispatching forever.
+      if (cfg.autoRecall && decks.some(deck => deck.state === 2 || deck.due)) return null
+
       for (const deck of decks) {
         if (deck.state !== 0) continue
         const assignment = (cfg.assign || {})[deck.deckId] || (cfg.assign || {})[String(deck.deckId)]
