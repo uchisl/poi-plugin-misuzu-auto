@@ -219,6 +219,12 @@ async function repairFleetInner(deckId, options = {}) {
   // the fleet's HP comes from the port snapshot, so read it again before judging the result
   await refreshPortStateInner().catch(() => {})
   const after = needRepair(deckId, { threshold })
+  // `allowPending` is for the caller that only wants the ships *put* in the docks: they finish on the
+  // game's timer, and reporting "still damaged" would turn a job well started into an error.  The run
+  // that waits for them is the one that asks for the verdict.
+  if (after.length && options.allowPending) {
+    return { ok: true, repaired, skipped, pending: after.map(ship => ship.name) }
+  }
   if (after.length) {
     return {
       ok: false,

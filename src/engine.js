@@ -421,6 +421,16 @@ class Engine {
               ? await questFlow.runOne({ maxAccept: flow.maxAccept })
             : flow.type === 'compose'
               ? await formationFlow.applyDeck(flow.deckId, flow.shipIds)
+            : flow.type === 'sortieRepair'
+            ? await require('./preflight').repairFleet(flow.deckId, {
+                threshold: (Number(flow.thresholdPercent) || 50) / 100,
+                useSpeedup: flow.useBucket !== false,
+                // never wait here: a timed repair can be hours, and blocking the engine for that long
+                // would stall every other task.  Putting the ships in the docks is the job; they finish
+                // on the game's own timer, and the sortie task will find them repaired.
+                waitForRepair: false,
+                allowPending: true,
+              })
             : flow.type === 'dockRefresh'
               ? await dockFlow.refreshDockState()
               : flow.type === 'repair'

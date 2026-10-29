@@ -248,6 +248,36 @@ console.log('the task layer does not pre-empt the repair')
 
 const tasksSrc = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
 
+test('the repair gets its own entry point, so morale cannot starve it', () => {
+  // Measured: a fleet sat with Johnston at 3/17 for half an hour, log empty, because the sortie task
+  // declined for low morale and the repair lives *inside* the sortie flow.  Anything that pre-empts
+  // the flow also pre-empts the repair — the same shape as the 大破 bug before it.
+  const at = tasksSrc.indexOf("id: 'sortie-repair'")
+  assert.ok(at > 0, 'the task exists')
+  const end = tasksSrc.indexOf('  },', at)
+  const body = tasksSrc.slice(at, end)
+  assert.match(body, /needRepair/, 'it looks at the fleet HP')
+  assert.doesNotMatch(body, /minCond/, 'and never at morale, which is the point')
+  assert.match(body, /type: 'sortieRepair'/, 'it has its own flow type')
+})
+
+test('a docking that is only started is not reported as a failure', () => {
+  // the ships finish on the game's timer; saying "still damaged" would turn a job well started into
+  // an error, and the task would retry the same docking forever
+  assert.match(preflightSrc, /options\.allowPending/)
+  assert.match(preflightSrc, /pending: after\.map\(ship => ship\.name\)/)
+})
+
+test('the engine does not block on a timed repair', () => {
+  // a repair without buckets can be hours; blocking the tick that long would stall every other task
+  const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+  const at = engine.indexOf("flow.type === 'sortieRepair'")
+  assert.ok(at > 0)
+  const call = engine.slice(at, engine.indexOf('})', at) + 400)
+  assert.match(call, /waitForRepair: false/)
+  assert.match(call, /allowPending: true/)
+})
+
 test('the sortie task does not decline for damage', () => {
   // Measured bug: the task filtered the fleet out for 大破 before the sortie flow was called, so the
   // repair never ran and the log repeated "有大破舰，跳过出击" once a second.  Nothing in the task

@@ -485,6 +485,50 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     },
   },
 
+  /* ------------------------ sortie-repair ------------------------- */
+  {
+    id: 'sortie-repair',
+    title: '出击前修理',
+    // Ahead of the expeditions (15) but behind the roster-wide repair task (10): this one is about
+    // the fleet that is about to sail, and it must not be starved by a long expedition rotation.
+    priority: 12,
+    evaluate(ctx) {
+      const cfg = ctx.settings.sortie
+      if (!cfg.enabled) return null
+
+      // Why this task exists at all: the sortie task declines while morale is recovering, and it has to
+      // — nothing but time fixes morale. But that early decline also stopped the repair from ever
+      // running, because the repair lives inside the sortie flow. Measured: a fleet sat at Johnston
+      // 3/17 for half an hour with the log empty, waiting on morale, when the ship could have been in
+      // the dock the whole time.
+      //
+      // Same shape as the 大破 bug before it: anything that pre-empts the flow also pre-empts the
+      // repair that the flow would have done. So the repair gets its own entry point, and it runs
+      // whatever the morale is doing.
+      const deckId = Number(cfg.fleet) || 1
+      const percent = cfg.repairBelow === undefined ? 50 : Number(cfg.repairBelow)
+      if (!(percent > 0)) return null
+
+      const damaged = require('./preflight').needRepair(deckId, { threshold: percent / 100 })
+      if (!damaged.length) return null
+
+      const names = damaged.map(ship => `${ship.name} ${ship.hp}/${ship.maxHp}`).join('、')
+      return {
+        taskId: 'sortie-repair',
+        label: `出击前修理：${names}`,
+        flow: {
+          type: 'sortieRepair',
+          deckId,
+          thresholdPercent: percent,
+          useBucket: cfg.useBucket !== false,
+        },
+        // long enough that a docking is not retried while the game is still animating it
+        cooldownMs: 30000,
+        meta: { ships: damaged.map(ship => ship.id) },
+      }
+    },
+  },
+
   /* ---------------------------- sortie ---------------------------- */
   {
     id: 'sortie',
