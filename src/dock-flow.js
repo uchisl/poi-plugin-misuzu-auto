@@ -301,7 +301,11 @@ async function dockShip(slot, thresholdPercent, options = {}) {
   let target = null
   if (options.shipId) {
     const wanted = Number(options.shipId)
-    const pool = shipsNeedingRepair(thresholdPercent)
+    // `force` skips the *threshold* test, not the damage test.  It exists for the ships the pre-sortie
+    // repair sends along because their repair fits inside a wait it is already paying for: they are
+    // above the threshold by definition — that is what makes them "free" — so the threshold filter
+    // rejected every one of them with "不需要修理" and only the worst ship ever got docked.
+    const pool = options.force ? damagedShips(1) : shipsNeedingRepair(thresholdPercent)
     target = pool.find(ship => Number(ship.id) === wanted) || null
     if (!target) {
       // Either it is not damaged any more or it is already in a dock: both mean "nothing to do",
@@ -319,7 +323,11 @@ async function dockShip(slot, thresholdPercent, options = {}) {
       .sort((a, b) => a.ratio - b.ratio)[0]
   }
   if (!target) return { ok: false, reason: '没有需要修理的舰娘' }
-  const row = repairListRow(target.id, thresholdPercent)
+  // The row index is this ship's position among the ships the game lists as damaged, so the same
+  // threshold has to be used for both the lookup and the row — otherwise a forced ship sits at a row
+  // the search never looked at.
+  const rowThreshold = options.force ? 100 : thresholdPercent
+  const row = repairListRow(target.id, rowThreshold)
   if (row < 0) return { ok: false, reason: `在修理列表里找不到 ${target.name}` }
 
   const before = dockedShipIds()

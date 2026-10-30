@@ -636,7 +636,6 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       //
       // Morale is the opposite case: nothing but time fixes it, so declining early is right.
 
-      const fleet = Number(cfg.fleet) || 1
       return {
         taskId: 'sortie',
         label: `周回 ${cfg.mapId || '1-1'}（第 ${ctx.counters.sortieRuns + 1} 次）`,
@@ -645,7 +644,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           : {
               flow: {
                 type: 'sortie',
-                fleetId: fleet,
+                fleetId: deckId,
                 mapIndex: Number(cfg.mapIndex) || 0,
                 formationId: Number(cfg.formation) || 1,
                 runsWanted: runs,
@@ -667,7 +666,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
               },
             }),
         cooldownMs: 6000,
-        meta: { mapId: cfg.mapId, fleet },
+        meta: { mapId: cfg.mapId, fleet: deckId },
       }
     },
   },

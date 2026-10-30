@@ -235,7 +235,9 @@ async function repairFleetInner(deckId, options = {}) {
       `顺带入渠 ${extra.length} 艘（修理时间短于必须修的 ${Math.round(longest / 60000)} 分钟，不额外占用等待）：` +
         extra.map(ship => ship.name).join('、'),
     )
-    todo.push(...extra)
+    // tagged so `dockShip` knows these are being docked for the wait, not for their HP: they sit
+    // *above* the threshold by definition, and the threshold filter rejected every one of them
+    todo.push(...extra.map(ship => ({ ...ship, forced: true })))
   }
   const skipped = damaged.filter(ship => docked.has(Number(ship.id)))
   if (skipped.length) {
@@ -244,6 +246,26 @@ async function repairFleetInner(deckId, options = {}) {
   if (!todo.length) return { ok: true, repaired: [], skipped }
 
   log.info(`出击前修理 ${todo.length} 艘：${todo.map(s => `${s.name} ${s.hp}/${s.maxHp}`).join('、')}`)
+
+  // Claim and accept quests first.
+  //
+  // The reason is ordering, not convenience: several daily quests are *about* docking and resupply
+  // ("入渠修理N次", "補給N次"), and a docking done before the quest is accepted counts for nothing —
+  // the player has to do it again.  This costs one extra stop at the port, before the docks.
+  //
+  // A failure here is not fatal: the repair is what the caller asked for, and a quest that could not
+  // be touched this time will still be there next run.
+  if (options.questsFirst !== false) {
+    try {
+      const questFlow = require('./quest-flow')
+      const claimed = await questFlow.runOne({ maxAccept: 2 })
+      if (claimed && claimed.ok && claimed.action !== 'none') {
+        log.info(`入渠前先处理任务：${claimed.action === 'claim' ? '领取奖励' : '接取'}`)
+      }
+    } catch (err) {
+      log.debug(`入渠前的任务处理失败（不影响修理）：${err && err.message}`)
+    }
+  }
 
   // Enter the dock screen before asking which slots are free.  `api_get_member/ndock` is what fills
   // poi's dock list, and it only arrives when the screen is opened — without this the slot query
@@ -280,15 +302,21 @@ async function repairFleetInner(deckId, options = {}) {
       .dockShip(slot, Math.round(threshold * 100), {
         useSpeedup: options.useSpeedup !== false,
         shipId: ship.id,
+        force: Boolean(ship.forced),
       })
       .catch(err => ({ ok: false, reason: err && err.message }))
     if (result.ok) {
       repaired.push({ ...ship, slot, spedUp: Boolean(result.spedUp) })
-      // Re-read the dock before the next ship.  poi's dock list is what says which slots are free, and
-      // it only moves when the client refetches — without this the next iteration asks an hour-old
-      // question and picks the slot that is now occupied.
+      // Re-read the dock before the next ship: poi's dock list is what says which slots are free, and
+      // it only moves when the client refetches.
+      //
+      // This used to call `refreshPortStateInner`, which is a full 出撃 → 母港 round trip.  Doing that
+      // between ships walked out of the dock screen after every docking — measured, the log showed a
+      // navigation pair at 17:23:35 and another at 17:23:57 in the middle of one repair pass, which is
+      // also why the screen had to be reopened each time.  Re-entering the dock screen is what actually
+      // refetches `api_get_member/ndock`, so that is what this does instead.
       // eslint-disable-next-line no-await-in-loop
-      await refreshPortStateInner().catch(() => {})
+      await refreshDockStateLight().catch(() => {})
     } else if (result.skip) {
       // already in a dock, or no longer damaged — either way there is nothing to do for this ship
       log.info(`跳过 ${ship.name}：${result.reason}`)
@@ -329,6 +357,24 @@ async function repairFleetInner(deckId, options = {}) {
     }
   }
   return { ok: true, repaired, skipped }
+}
+
+/**
+ * Refetch the dock list without leaving the dock screen.
+ *
+ * `api_get_member/ndock` arrives when the screen is opened, so closing and reopening it is enough —
+ * the 出撃 → 母港 round trip the old code did was a much larger detour that also broke the screen the
+ * loop was standing on.
+ *
+ * @returns {Promise<{ok: boolean}>}
+ */
+async function refreshDockStateLight() {
+  const expedition = require('./expedition-flow')
+  // already on the dock screen: step out to the port and straight back in
+  const home = await expedition.returnToPort().catch(() => ({ ok: false }))
+  if (!home.ok) return { ok: false }
+  const back = await dockFlow.goToDock().catch(() => ({ ok: false }))
+  return { ok: Boolean(back.ok) }
 }
 
 /**
