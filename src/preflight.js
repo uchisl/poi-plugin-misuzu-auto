@@ -80,6 +80,83 @@ function rosterRoom(options = {}) {
 }
 
 /**
+ * Which ships to dock, given how long the fleet will be waiting anyway.
+ *
+ * The run is going to sit in port until the worst ship is repaired, so any ship whose own repair
+ * fits inside that wait is free to send along: it adds no waiting at all.  Measured on a real fleet —
+ *
+ *   Johnston      2/17   42 min   (below the 26% threshold, so it must be docked)
+ *   対馬改        8/17   31 min   (above the threshold, but shorter than 42)
+ *   能美          4/9     7 min   (same)
+ *
+ * Docking only Johnston wastes 31 and 7 minutes of a wait that is already being paid for.
+ *
+ * Only applies when the repair is timed.  With 高速修復材 each docking is instant and independent,
+ * so "free because we are waiting anyway" is meaningless — the set stays exactly the ships that need
+ * it.
+ *
+ * @param {number} deckId
+ * @param {{threshold: number, useSpeedup?: boolean}} options
+ * @returns {{required: Array, free: Array}} `required` must be docked; `free` rides along
+ */
+function planDocking(deckId, options = {}) {
+  const threshold = Number(options.threshold) || REPAIR_BELOW
+  const ships = sortieFlow.fleetShips(deckId)
+  const required = ships.filter(ship => Number(ship.maxHp) > 0 && Number(ship.hp) / Number(ship.maxHp) < threshold)
+  if (!required.length) return { required: [], free: [] }
+
+  // instant repair: the set is exactly what needs it
+  if (options.useSpeedup !== false) return { required, free: [] }
+
+  // the wait is set by the longest repair among the ships that must be docked
+  const times = repairTimes(deckId)
+  const requiredIds = new Set(required.map(ship => Number(ship.id)))
+  const longest = required.reduce((max, ship) => {
+    const info = times.get(Number(ship.id))
+    return Math.max(max, info ? info.ms : 0)
+  }, 0)
+  if (!(longest > 0)) return { required, free: [] }
+
+  const extra = ships.filter(ship => {
+    const id = Number(ship.id)
+    if (requiredIds.has(id)) return false
+    // a full-health ship has nothing to repair
+    if (Number(ship.hp) >= Number(ship.maxHp)) return false
+    const info = times.get(id)
+    if (!info || !(info.ms > 0)) return false
+    // strictly shorter, so a tie is not docked on a guess
+    return info.ms < longest
+  })
+
+  return { required, free: extra }
+}
+
+/**
+ * Each ship's repair time, from the client.
+ *
+ * `api_ndock_time` is computed by the game itself and carried on the ship record, so there is no
+ * formula to reproduce and no way to disagree with what the dock will actually show.
+ *
+ * @param {number} deckId
+ * @returns {Map<number, {ms: number, minutes: number}>}
+ */
+function repairTimes(deckId) {
+  const poi = require('./poi')
+  const ships = poi.getShips() || {}
+  const wanted = new Set(sortieFlow.fleetShips(deckId).map(ship => Number(ship.id)))
+  const out = new Map()
+  for (const key of Object.keys(ships)) {
+    const ship = ships[key]
+    if (!ship) continue
+    const id = Number(ship.api_id) || Number(key) || 0
+    if (!wanted.has(id)) continue
+    const ms = Number(ship.api_ndock_time) || 0
+    out.set(id, { ms, minutes: Math.round(ms / 60000) })
+  }
+  return out
+}
+
+/**
  * Ships in this fleet that should be repaired before it sails.
  *
  * Read from poi's own snapshot, so it is the client's numbers rather than an estimate.
@@ -142,6 +219,24 @@ async function repairFleetInner(deckId, options = {}) {
     (require('./poi').getDockStatus() || []).map(dock => Number(dock.shipId)).filter(Boolean),
   )
   const todo = damaged.filter(ship => !docked.has(Number(ship.id)))
+
+  // Without buckets the run waits for the slowest repair anyway, so any ship whose own repair fits
+  // inside that wait is docked along with it — free, because the waiting is already happening.
+  const planned = planDocking(deckId, { threshold, useSpeedup: options.useSpeedup })
+  const extra = planned.free.filter(ship => !docked.has(Number(ship.id)))
+  if (extra.length) {
+    const longest = Math.max(
+      ...planned.required.map(ship => {
+        const info = repairTimes(deckId).get(Number(ship.id))
+        return info ? info.ms : 0
+      }),
+    )
+    log.info(
+      `顺带入渠 ${extra.length} 艘（修理时间短于必须修的 ${Math.round(longest / 60000)} 分钟，不额外占用等待）：` +
+        extra.map(ship => ship.name).join('、'),
+    )
+    todo.push(...extra)
+  }
   const skipped = damaged.filter(ship => docked.has(Number(ship.id)))
   if (skipped.length) {
     log.info(`已在入渠中，跳过：${skipped.map(s => s.name).join('、')}`)
@@ -415,6 +510,8 @@ module.exports = {
   rosterRoom,
   needRepair,
   repairFleet,
+  planDocking,
+  repairTimes,
   refreshPortState,
   isBusy: () => Boolean(preflightRunning),
   beforeSortie,
