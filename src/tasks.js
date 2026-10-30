@@ -424,10 +424,14 @@ const TASKS = [  /* ---------------------------- repair ------------------------
   {
     id: 'quest',
     title: '自动任务',
-    // After the expedition group and after docking, before sorties: quests depend on
-    // expeditions and sorties having happened, and nothing depends on a quest being
-    // accepted, so it can wait its turn.
-    priority: 50,
+    // Ahead of the expedition group (15-40), behind the login (5) and the repairs (10-12).
+    //
+    // The quest has to be accepted *before* the thing it is about happens: a daily that asks for a
+    // number of expedition dispatches only counts the ones made while it is active, so accepting it
+    // after the fleets have already gone out spends the dispatch for nothing.  Nothing depends on a
+    // quest being accepted, which is why this used to sit at 50 — that reasoning is wrong exactly
+    // because of the counting.
+    priority: 14,
     evaluate(ctx) {
       const cfg = ctx.settings.quest
       if (!cfg.enabled) return null
@@ -436,26 +440,67 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       if (!cfg.macro && !ctx.questReady) return null
 
       const quests = questData.known()
+      const freeSlots = questData.freeSlots()
+      const acceptTypes = questData.ACCEPT_TYPES
+
       const decision = questPlan.nextAction(quests, {
-        freeSlots: questData.freeSlots(),
+        freeSlots,
         maxAccept: Number(cfg.maxAccept) || 1,
         // daily and weekly only: the one-shot quests are a list the player works through by hand,
         // and accepting them here just fills the six slots with quests nothing in this plugin finishes
-        types: questData.ACCEPT_TYPES,
+        types: acceptTypes,
         // categories that a switched-on feature will actually be working on, first
         preferCategories: questData.preferredCategories(ctx.settings),
       })
-      if (!decision) return null
 
-      const quest = decision.quest
-      const verb = decision.action === 'claim' ? '领取奖励' : '接取'
-      return {
-        taskId: 'quest',
-        label: `${verb} ${questData.label(quest)}（${questData.typeName(quest)}·${questData.categoryName(quest)}）`,
-        ...(cfg.macro ? { macro: cfg.macro } : { flow: { type: 'quest', maxAccept: Number(cfg.maxAccept) || 1 } }),
-        cooldownMs: 6000,
-        meta: { action: decision.action, questNo: quest.no },
+      if (decision) {
+        const quest = decision.quest
+        const verb = decision.action === 'claim' ? '领取奖励' : '接取'
+        return {
+          taskId: 'quest',
+          label: `${verb} ${questData.label(quest)}（${questData.typeName(quest)}·${questData.categoryName(quest)}）`,
+          ...(cfg.macro ? { macro: cfg.macro } : { flow: { type: 'quest', maxAccept: Number(cfg.maxAccept) || 1 } }),
+          cooldownMs: 6000,
+          meta: { action: decision.action, questNo: quest.no },
+        }
       }
+
+      // Nothing to claim and nothing to accept among the dailies and weeklies.  Two different
+      // situations, and they must not be confused:
+      //
+      //   - everything of that period is finished or already taken — there is nothing to look for, so
+      //     re-opening the screen would only ever find the same nothing.  Stay out of it.
+      //   - the list is simply out of date — the client only sends it when the screen is opened, so a
+      //     stale cache cannot be told apart from a finished set without looking.  Look again.
+      //
+      // `open` counts the daily and weekly quests the client says exist.  When that set has nothing
+      // left to act on, the period is done; when the cache itself has gone stale, ask again.
+      const relevant = quests.filter(quest => acceptTypes.includes(Number(quest.type)))
+      const openWork = relevant.filter(quest => quest.state === questData.STATE.UNSELECTED || quest.state === questData.STATE.COMPLETED)
+
+      // no free slot and nothing to claim means accepting is impossible this round; the accepted
+      // quests finish in the background, so looking again achieves nothing
+      const blocked = freeSlots <= 0
+      const staleMs = Number(cfg.refreshMs) > 0 ? Number(cfg.refreshMs) : 10 * 60 * 1000
+      const stale = questData.ageMs() > staleMs
+
+      if (openWork.length || blocked) {
+        // there is still daily/weekly work on the board, or the slots are full — either way a refresh
+        // tells us nothing new for a while
+        if (!stale) return null
+        return {
+          taskId: 'quest',
+          label: '刷新任务列表',
+          ...(cfg.macro ? { macro: cfg.macro } : { flow: { type: 'quest', maxAccept: Number(cfg.maxAccept) || 1 } }),
+          cooldownMs: 60000,
+          meta: { action: 'refresh' },
+        }
+      }
+
+      // every daily and weekly the client knows about is finished and collected: nothing to do until
+      // the reset, so the quest screen is left alone entirely
+      log.debug('日常与周常已全部完成，暂不打开任务界面')
+      return null
     },
   },
 

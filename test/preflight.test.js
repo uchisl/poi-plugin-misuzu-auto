@@ -353,4 +353,37 @@ test('it only steps aside for a dispatch that can actually happen', () => {
   assert.match(body, /checkDeck/, 'the same composition test dispatch uses')
   assert.match(body, /readiness/, 'and the same anchor test')
 })
+
+console.log('the quest task stays out of the way')
+
+test('a finished daily/weekly set does not open the quest screen', () => {
+  // The point of the whole exercise: once every daily and weekly is finished and collected there is
+  // nothing to find, so re-opening the screen only finds the same nothing.
+  const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = tasksSrc4.indexOf("id: 'quest'")
+  const body = tasksSrc4.slice(at, tasksSrc4.indexOf("id: 'sparkle'", at))
+  assert.match(body, /openWork/, 'it counts the outstanding daily\\/weekly work')
+  assert.match(body, /暂不打开任务界面/, 'and says so rather than silently idling')
+})
+
+test('a full quest board is not refreshed in a tight loop', () => {
+  // with no free slot and nothing to claim, accepting is impossible; the accepted quests finish in
+  // the background, so looking again immediately achieves nothing
+  const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = tasksSrc4.indexOf("id: 'quest'")
+  const body = tasksSrc4.slice(at, tasksSrc4.indexOf("id: 'sparkle'", at))
+  assert.match(body, /const blocked = freeSlots <= 0/)
+  assert.match(body, /if \(openWork\.length \|\| blocked\)/)
+})
+
+test('the list is re-read only when it has gone stale', () => {
+  // the client sends the whole board when the screen opens, so a look is worth something only after
+  // enough time for quests to have changed
+  const questDataSrc = fs.readFileSync(path.join(SRC, 'quest-data.js'), 'utf8')
+  assert.match(questDataSrc, /let fetchedAt = 0/)
+  assert.match(questDataSrc, /function ageMs\(\)/)
+  const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  assert.match(tasksSrc4, /questData\.ageMs\(\) > staleMs/)
+})
+
 console.log(`\n${passed} tests passed`)

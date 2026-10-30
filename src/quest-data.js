@@ -32,11 +32,15 @@ const STATE = {
 }
 
 /**
- * `api_type` values, which are the tab a quest belongs to.
+ * `api_type` — the quest's period, which is also the tab it belongs to.
  *
- * Read off the live data rather than assumed: the `単発` quests (162, 179, 190 — the
- * one-shot composition quests) all report `api_type: 4`, while 201 is `1` and the
- * monthly 249 is `3`.
+ * Confirmed against the live client and cross-checked with the wiki codes: the weekly quests 213
+ * (`Bw3`) and 221 (`Bw4`) both report `api_type: 2`, while the monthly 249 (`Bm1`) and 256 (`Bm2`)
+ * report `3`.  The one-shot composition quests (162, 179, 190) report `4`, and 201 reports `1`.
+ *
+ * The suffix in the wiki code says the same thing more readably — none/d = daily, w = weekly,
+ * m = monthly, q = quarterly, y = yearly — but that table lives in another plugin, so this mapping
+ * has to come from the client's own field.
  */
 const TYPE = {
   1: 'daily',
@@ -142,9 +146,20 @@ function normalise(raw) {
  */
 const seen = new Map()
 
+/**
+ * When the client last sent a quest list.
+ *
+ * The list is only fetched when the quest screen is opened, and it only ever holds the tab that is
+ * showing.  Without a timestamp the task had no way to tell "I have all the quests" from "I have the
+ * two I saw twenty minutes ago", and it sat waiting for a candidate that would never appear — nothing
+ * to accept, so nothing proposed, so the screen was never opened, so no list was ever fetched.
+ */
+let fetchedAt = 0
+
 /** Record a batch of quests, newest state winning per quest number. */
 function remember(list) {
   if (!Array.isArray(list)) return
+  fetchedAt = Date.now()
   let added = 0
   for (const raw of list) {
     const quest = normalise(raw)
@@ -153,6 +168,11 @@ function remember(list) {
     seen.set(quest.no, quest)
   }
   return added
+}
+
+/** Milliseconds since the client last sent a quest list; `Infinity` if it never has. */
+function ageMs() {
+  return fetchedAt ? Date.now() - fetchedAt : Infinity
 }
 
 /** Drop everything remembered.  Tests use it; nothing in the plugin needs to. */
@@ -219,6 +239,7 @@ module.exports = {
   remember,
   forget,
   known,
+  ageMs,
   completed,
   inProgress,
   freeSlots,
