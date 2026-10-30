@@ -447,7 +447,9 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // requirement this setup cannot meet is left on the board rather than filling a slot until it
       // expires.  410 needs a 東京急行 run, so it stays unaccepted while the expeditions are 2/5/6.
       const conditions = require('./quest-conditions')
-      const conditionTable = conditions.parse(cfg.conditions)
+      // the built-in table first, then whatever the player wrote — their line wins, and `N: 任意`
+      // clears an entry the built-in table had
+      const conditionTable = require('./quest-requirements').merge(conditions.parse(cfg.conditions))
 
       const decision = questPlan.nextAction(quests, {
         freeSlots,

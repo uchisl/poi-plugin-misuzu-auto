@@ -370,7 +370,9 @@ async function runOne(options = {}) {
     // player-stated conditions are included for the same reason — manual and automatic must not
     // disagree about whether a quest is finishable.
     const conditions = require('./quest-conditions')
-    const conditionTable = conditions.parse(live.quest && live.quest.conditions)
+    const conditionTable = require('./quest-requirements').merge(
+      conditions.parse(live.quest && live.quest.conditions),
+    )
     const decision = questPlan.nextAction(fresh.quests, {
       freeSlots: questData.freeSlots(),
       maxAccept: options.maxAccept || 1,

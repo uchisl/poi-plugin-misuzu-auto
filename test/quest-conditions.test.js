@@ -178,4 +178,56 @@ test('a union of maps works for a multi-map quest', () => {
   assert.strictEqual(qc.allowQuest(241, table, at34).ok, true, '3-4')
 })
 
+console.log('the built-in table')
+
+test('the eight quests that need a specific map or expedition are covered', () => {
+  const qr = require('../src/quest-requirements')
+  assert.deepStrictEqual(qr.covered().sort((a, b) => a - b), [226, 229, 241, 242, 243, 261, 410, 411])
+})
+
+test('a sortie quest only passes on its own area', () => {
+  const qr = require('../src/quest-requirements')
+  const table = qr.merge(qc.parse(''))
+  const at15 = { sortie: { world: 1, mapIndex: 4 } }
+  const at23 = { sortie: { world: 2, mapIndex: 2 } }
+  // Bd7 wants 2-1..2-5
+  assert.strictEqual(qc.allowQuest(226, table, at15).ok, false)
+  assert.strictEqual(qc.allowQuest(226, table, at23).ok, true)
+  // Bw10 wants 1-5
+  assert.strictEqual(qc.allowQuest(261, table, at15).ok, true)
+  assert.strictEqual(qc.allowQuest(261, table, at23).ok, false)
+})
+
+test('the expedition quests accept either 東京急行 variant', () => {
+  const qr = require('../src/quest-requirements')
+  const table = qr.merge(qc.parse(''))
+  const t37 = { expedition: { assign: { 2: 37 } }, sortie: { world: 1, mapIndex: 0 } }
+  const t38 = { expedition: { assign: { 2: 38 } }, sortie: { world: 1, mapIndex: 0 } }
+  const other = { expedition: { assign: { 2: 2 } }, sortie: { world: 1, mapIndex: 0 } }
+  assert.strictEqual(qc.allowQuest(410, table, t37).ok, true)
+  assert.strictEqual(qc.allowQuest(410, table, t38).ok, true, '東京急行(弐) counts too')
+  assert.strictEqual(qc.allowQuest(410, table, other).ok, false)
+})
+
+test('a player line overrides the built-in one', () => {
+  const qr = require('../src/quest-requirements')
+  const table = qr.merge(qc.parse('261: 任意'))
+  const at15 = { sortie: { world: 1, mapIndex: 4 } }
+  // the built-in said 1-5; 任意 removes the requirement, so any map passes
+  assert.strictEqual(qc.allowQuest(261, table, at15).ok, true)
+  assert.strictEqual(qc.allowQuest(261, table, { sortie: { world: 9, mapIndex: 0 } }).ok, true)
+})
+
+test('an empty setting still leaves the built-in table in force', () => {
+  const qr = require('../src/quest-requirements')
+  const table = qr.merge(qc.parse(''))
+  assert.strictEqual(table.size, 8)
+})
+
+test('a quest the table does not cover is unaffected', () => {
+  const qr = require('../src/quest-requirements')
+  const table = qr.merge(qc.parse(''))
+  // Bd1 is "win once anywhere" — no requirement, so it is accepted on any configuration
+  assert.strictEqual(qc.allowQuest(201, table, { sortie: { world: 7, mapIndex: 0 } }).ok, true)
+})
 console.log(`\n${passed} tests passed`)

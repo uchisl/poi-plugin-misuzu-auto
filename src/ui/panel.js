@@ -1640,7 +1640,7 @@ function QuestTab() {
           width: 220,
           onChange: value => patch('quest.conditions', value),
         }),
-        h(Hint, null, '条件不满足时不接取；远征N / 出击W-M / 补给 / 演习 / 任意'),
+        h(Hint, null, '已内置 8 条需要特定海域/远征的任务；这里可以覆盖，写 任意 可清除'),
       ),
       h(
         'div',
