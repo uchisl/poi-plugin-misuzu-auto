@@ -443,6 +443,12 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const freeSlots = questData.freeSlots()
       const acceptTypes = questData.ACCEPT_TYPES
 
+      // The player's stated conditions, checked against the live configuration: a quest whose
+      // requirement this setup cannot meet is left on the board rather than filling a slot until it
+      // expires.  410 needs a 東京急行 run, so it stays unaccepted while the expeditions are 2/5/6.
+      const conditions = require('./quest-conditions')
+      const conditionTable = conditions.parse(cfg.conditions)
+
       const decision = questPlan.nextAction(quests, {
         freeSlots,
         maxAccept: Number(cfg.maxAccept) || 1,
@@ -451,6 +457,10 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         types: acceptTypes,
         // categories that a switched-on feature will actually be working on, first
         preferCategories: questData.preferredCategories(ctx.settings),
+        // a hard "never take this one"
+        skip: questData.parseQuestNumbers ? questData.parseQuestNumbers(cfg.skipQuests) : [],
+        // and the conditions, which can become true later
+        meets: no => conditions.allowQuest(no, conditionTable, ctx.settings),
       })
 
       if (decision) {

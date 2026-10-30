@@ -1621,6 +1621,28 @@ function QuestTab() {
         }),
       ),
       h(
+        Row,
+        { label: '跳过任务' },
+        h(TextField, {
+          value: quest.skipQuests || '',
+          placeholder: '任务号，逗号分隔，如：410, 411',
+          width: 220,
+          onChange: value => patch('quest.skipQuests', value),
+        }),
+        h(Hint, null, '这些任务永远不会被接取'),
+      ),
+      h(
+        Row,
+        { label: '任务条件' },
+        h(TextField, {
+          value: quest.conditions || '',
+          placeholder: '每行一条，如 410: 远征110',
+          width: 220,
+          onChange: value => patch('quest.conditions', value),
+        }),
+        h(Hint, null, '条件不满足时不接取；远征N / 出击W-M / 补给 / 演习 / 任意'),
+      ),
+      h(
         'div',
         { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 } },
         h(

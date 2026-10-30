@@ -72,6 +72,19 @@ function plan(quests, options = {}) {
   // is on length rather than truthiness
   const types = Array.isArray(options.types) && options.types.length ? options.types : null
   const prefer = Array.isArray(options.preferCategories) ? options.preferCategories : []
+  // Quest numbers the player has declared un-finishable with the current setup.  Only acceptance is
+  // filtered: a quest that is already completed should still be collected, because the reward is free
+  // and holding it blocks a slot.
+  const skip = new Set(
+    (Array.isArray(options.skip) ? options.skip : []).map(Number).filter(n => Number.isFinite(n) && n > 0),
+  )
+  // Player-stated completion conditions: a quest whose requirement the current configuration does not
+  // meet is not accepted.  This is stricter than the skip list because a condition can become true
+  // later — 410 only needs expedition 110 to be dispatched — while a skipped quest never is.
+  const meets =
+    typeof options.meets === 'function'
+      ? options.meets
+      : () => ({ ok: true, why: '' })
 
   const claim = list
     .filter(quest => quest && quest.state === STATE.COMPLETED && allow(quest))
@@ -79,6 +92,9 @@ function plan(quests, options = {}) {
 
   const candidates = list
     .filter(quest => quest && quest.state === STATE.UNSELECTED && allow(quest))
+    .filter(quest => !skip.has(Number(quest.no)))
+    // acceptance only: a quest that somehow completed is still collected, since the reward is free
+    .filter(quest => meets(Number(quest.no)).ok)
     // `types` restricts acceptance by api_type.  The player's rule: accept the daily and weekly
     // quests, never the one-shot ones.  One-shot quests are a fixed list the player works through by
     // hand; accepting them automatically just fills the six slots with quests nothing here finishes.

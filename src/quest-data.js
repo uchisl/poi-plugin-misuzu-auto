@@ -97,6 +97,24 @@ function preferredCategories(settings) {
  * through deliberately, and the monthlies have a whole month to be taken — neither is worth an
  * automatic slot.
  */
+/**
+ * Parse a "quest numbers" setting — `410`, `410, 411`, `410 411`, `410、411` all work.
+ *
+ * Only digits matter, so every separator people actually type is treated the same.
+ *
+ * @param {string} text
+ * @returns {number[]}
+ */
+function parseQuestNumbers(text) {
+  if (typeof text !== 'string' || !text.trim()) return []
+  const out = []
+  for (const chunk of text.split(/[^0-9]+/)) {
+    const n = Number(chunk)
+    if (Number.isFinite(n) && n > 0) out.push(n)
+  }
+  return out
+}
+
 const ACCEPT_TYPES = [1, 2]
 
 /** How a quest is named in logs and the panel. */
@@ -232,6 +250,7 @@ module.exports = {
   CATEGORY,
   ACCEPT_TYPES,
   preferredCategories,
+  parseQuestNumbers,
   label,
   typeName,
   categoryName,

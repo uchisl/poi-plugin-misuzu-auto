@@ -159,6 +159,39 @@ const DEFAULTS = {
      * doing them one at a time keeps a single mis-press from cascading through the list.
      */
     maxAccept: 1,
+    /**
+     * Quest numbers to leave alone, separated by commas or spaces.
+     *
+     * Some quests cannot be finished by anything this plugin does.  The clearest case is an
+     * expedition quest that demands one specific mission — 410 (Dw2) needs a 東京急行 run, so
+     * accepting it while the expeditions are configured for 2/5/6 fills a slot with a quest that
+     * expires unfulfilled.
+     *
+     * The requirement is not machine-readable: the client only sends counters, and the shipped quest
+     * tables carry the condition as prose in `desc`/`memo`.  Rather than parse that text, the player
+     * names the quests to skip.  Quest numbers are what the client uses everywhere else, so they are
+     * the format: `410` or `410, 411, 433`.
+     */
+    skipQuests: '',
+    /**
+     * Per-quest completion conditions, one per line: `410: 远征110`.
+     *
+     * A quest is only worth one of the six slots if this setup will actually finish it.  410 needs a
+     * 東京急行 expedition, so while the fleets are running 2/5/6 it would sit in a slot until it
+     * expired.  Write the requirement here and the plugin accepts the quest only when the requirement
+     * holds — so it picks the quest up on the week the expeditions are switched over, instead of never.
+     *
+     * Condition kinds:
+     *   远征N        some fleet must be assigned expedition N right now
+     *   出击W-M      the sortie must target that world and map (出击1-5)
+     *   补给 / 入渠   always true — the plugin resupplies and docks before every sortie
+     *   演习 / 工厂 / 建造 / 开发 / 改修  — always false, not automated
+     *   任意         no requirement
+     *
+     * Several conditions can be combined with commas; all must hold: `433: 远征110, 出击1-5`.
+     * A quest with no line here has no condition, so leaving this blank keeps the old behaviour.
+     */
+    conditions: '',
     /** an optional recorded macro; when set it is replayed instead of the built-in flow */
     macro: null,
   },

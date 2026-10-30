@@ -365,13 +365,19 @@ async function runOne(options = {}) {
     const fresh = await refreshQuestList()
     if (!fresh.ok) return { ok: false, reason: fresh.reason }
 
+    // The same filter the task applies, so a manual run and an automatic one agree on what may be
+    // accepted; the two reading different lists is how a manual run could take a one-shot quest.  The
+    // player-stated conditions are included for the same reason — manual and automatic must not
+    // disagree about whether a quest is finishable.
+    const conditions = require('./quest-conditions')
+    const conditionTable = conditions.parse(live.quest && live.quest.conditions)
     const decision = questPlan.nextAction(fresh.quests, {
       freeSlots: questData.freeSlots(),
       maxAccept: options.maxAccept || 1,
-      // the same filter the task applies, so a manual run and an automatic one agree on what may be
-      // accepted; the two reading different lists is how a manual run could take a one-shot quest
       types: questData.ACCEPT_TYPES,
       preferCategories: questData.preferredCategories(live),
+      skip: questData.parseQuestNumbers(live.quest && live.quest.skipQuests),
+      meets: no => conditions.allowQuest(no, conditionTable, live),
     })
     if (!decision) {
       log.info('没有需要处理的任务')
