@@ -572,4 +572,42 @@ test('one opening handles several quests', () => {
   assert.ok(body.indexOf('refreshQuestList()') < body.indexOf('for (let step'), 'the board is read before the loop')
 })
 
+console.log('a batch stays on the expedition list')
+
+test('only the last fleet of a batch returns to the port', () => {
+  // Going home and walking back costs about nine seconds per fleet, all of it on screens that are
+  // about to be reopened.  The list is already where the next dispatch begins.
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function dispatchAll')
+  const body = src.slice(at, src.indexOf('async function dispatchInner', at))
+  assert.match(body, /const isLast = index === list\.length - 1/, 'it knows which one is last')
+  assert.match(body, /stayInList: !isLast/, 'and stays for the others')
+})
+
+test('the port is still reached after the batch, whichever way it ended', () => {
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function dispatchAll')
+  const body = src.slice(at, src.indexOf('async function dispatchInner', at))
+  assert.match(body, /however the batch ended/, 'it says so')
+  assert.match(body, /await returnToPort\(\)\.catch\(\(\) => \(\{\}\)\)/, 'and does it')
+})
+
+test('a single dispatch still goes home', () => {
+  // the old behaviour is right for one fleet: leaving the screens open makes the next independent flow
+  // start from the wrong place
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function dispatchInner')
+  const body = src.slice(at, at + 6000)
+  assert.match(body, /if \(options\.stayInList\)/)
+  assert.match(body, /\} else \{/)
+  assert.match(body, /await returnToPort\(\)/)
+})
+
+test('the list is given a moment before the next row is pressed', () => {
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function dispatchInner')
+  const body = src.slice(at, at + 6000)
+  assert.match(body, /options\.settleMs \|\| 5000/, 'five seconds after the fleet leaves')
+})
+
 console.log(`\n${passed} tests passed`)

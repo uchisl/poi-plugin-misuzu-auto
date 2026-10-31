@@ -825,8 +825,8 @@ function isBusy() {
  * @param {number} missionId expected expedition id
  * @returns {Promise<{ok: boolean, started?: object, reason?: string}>}
  */
-async function dispatch(deckId, missionId) {
-  return withFlow('dispatch', () => dispatchInner(deckId, missionId))
+async function dispatch(deckId, missionId, options = {}) {
+  return withFlow('dispatch', () => dispatchInner(deckId, missionId, options))
 }
 
 /**
@@ -847,12 +847,14 @@ async function dispatchAll(batch) {
   const sent = []
   const failed = []
   const list = Array.isArray(batch) ? batch : []
-  for (const item of list) {
+  for (let index = 0; index < list.length; index += 1) {
+    const item = list[index]
     const deckId = Number(item && item.deckId)
     const missionId = Number(item && item.missionId)
     if (!deckId || !missionId) continue
+    const isLast = index === list.length - 1
     // eslint-disable-next-line no-await-in-loop
-    const result = await dispatch(deckId, missionId).catch(err => ({
+    const result = await dispatch(deckId, missionId, { stayInList: !isLast }).catch(err => ({
       ok: false,
       reason: err && err.message ? err.message : String(err),
     }))
@@ -866,10 +868,12 @@ async function dispatchAll(batch) {
       await returnToPort().catch(() => ({}))
     }
   }
+  // however the batch ended, the caller is not staying on the expedition screens
+  await returnToPort().catch(() => ({}))
   return { ok: sent.length > 0, sent, failed }
 }
 
-async function dispatchInner(deckId, missionId) {
+async function dispatchInner(deckId, missionId, options = {}) {
   // last line of defence: this function physically clicks the game, so it refuses
   // to run while the master switch is off
   const live = require('./settings').settings.get()
@@ -961,10 +965,18 @@ async function dispatchInner(deckId, missionId) {
   // `state === 1` and the expedition we asked for.
   const confirm = await waitForDispatch(deckId, missionId, 10000)
 
-  // Always finish on the port.  The expesition screens are left open otherwise, and
-  // the *next* flow then starts from the wrong place — that is what made a second
-  // dispatch in the same batch click into a stale screen.
-  await returnToPort()
+  // Usually finish on the port: leaving the expedition screens open means the next independent flow
+  // starts from the wrong place — that is what made a second dispatch click into a stale screen.
+  //
+  // Inside a batch the opposite is true.  Going home and walking back costs about nine seconds per
+  // fleet, all of it spent on screens that are about to be reopened, so the caller asks to stay.  The
+  // screens are already where the next dispatch begins.
+  if (options.stayInList) {
+    // the fleet has just left; the list needs a moment before the next row can be pressed
+    await pacing.pause(options.settleMs || 5000)
+  } else {
+    await returnToPort()
+  }
 
   if (!confirm.ok) {
     return { ok: false, reason: confirm.reason }
