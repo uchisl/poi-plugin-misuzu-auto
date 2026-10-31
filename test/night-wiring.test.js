@@ -161,4 +161,39 @@ test('the wait is generous enough for an event-map battle', () => {
   assert.match(sortie, /const NIGHT_WAIT_MS = 180000/, 'three minutes')
 })
 
+console.log('the plan reaches the decision')
+
+test('playNode hands the per-node plan to decideNightFight', () => {
+  // Measured: the log said 没有第 4 点的设置 on a run whose fourth node was ticked.  decideNightFight
+  // reads `policy.nodes || options.nodes`; `policy` arrives as the string 'perNode', which normalises
+  // to `{ mode: 'perNode' }` with no nodes on it — so without `options.nodes` the plan was always
+  // empty and every node was declined whatever the player had ticked.
+  const at = sortie.indexOf('sortiePlan.decideNightFight')
+  assert.ok(at > 0, 'the call exists')
+  const call = sortie.slice(at, sortie.indexOf('})', at) + 2)
+  assert.match(call, /nodes:\s*options\.nodes/, 'the plan travels with the call')
+  assert.match(call, /node:\s*Number\(options\.node\)/, 'and so does the node number')
+})
+
+test('the decision follows a per-node plan once it arrives', () => {
+  const nodes = [
+    { formation: 1, night: false },
+    { formation: 1, night: false },
+    { formation: 1, night: true },
+    { formation: 1, night: false },
+  ]
+  const plan = require('../src/sortie-plan')
+  assert.strictEqual(plan.decideNightFight({ policy: 'perNode', nodes, node: 3 }).action, 'night')
+  assert.strictEqual(plan.decideNightFight({ policy: 'perNode', nodes, node: 1 }).action, 'noNight')
+})
+
+test('a missing plan is reported as missing, not as unchecked', () => {
+  // the two messages mean different things to whoever reads the log: one is a configuration bug, the
+  // other is the player's choice
+  const plan = require('../src/sortie-plan')
+  const missing = plan.decideNightFight({ policy: 'perNode', node: 4 })
+  assert.match(missing.reason, /没有第 4 点的设置/)
+  const unchecked = plan.decideNightFight({ policy: 'perNode', nodes: [{ night: false }], node: 1 })
+  assert.match(unchecked.reason, /未勾选/)
+})
 console.log(`\n${passed} tests passed`)

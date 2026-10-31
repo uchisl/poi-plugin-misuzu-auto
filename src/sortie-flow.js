@@ -674,6 +674,12 @@ async function settleBattle(deckId, options = {}) {
       // eslint-disable-next-line no-await-in-loop
       const verdict = sortiePlan.decideNightFight({
         policy: options.policy,
+        // The per-node plan has to travel with the call.  `decideNightFight` reads
+        // `policy.nodes || options.nodes`, and `policy` arrives as the string 'perNode', which
+        // normalises to `{ mode: 'perNode' }` — no `nodes` on it.  Leaving `options.nodes` out
+        // therefore left the plan empty, and every node was declined with "没有第 N 点的设置" no
+        // matter what the player had ticked.
+        nodes: options.nodes,
         node: Number(options.node) || 1,
         taiha: hurt.length > 0,
       })
