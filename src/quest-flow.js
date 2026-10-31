@@ -366,6 +366,7 @@ async function claimReward(quest, index) {
     12000,
   )
   response.catch(() => {})
+  const beforeSnapshot = snapshotStates()
   const pressed = await pressRow(index, `领取 ${questData.label(quest)}`)
   if (!pressed.ok) return { ok: false, reason: pressed.reason }
 
@@ -380,6 +381,12 @@ async function claimReward(quest, index) {
   // a collected quest is removed from the list rather than flagged, hence `null`
   const settled = await waitForQuestState(quest.no, null, 8000)
   if (settled.ok) {
+    // the reward is collected by a press on the row; if a different quest left the board, the press
+    // went to the wrong row and the log would otherwise credit the intended one
+    const wrong = diffStates(beforeSnapshot).filter(no => Number(no) !== Number(quest.no))
+    if (wrong.length) {
+      log.warn(`领取时行号可能不对：想领 ${questData.label(quest)}，但 #${wrong[0]} 也从列表里消失了`)
+    }
     await dismissConfirm()
     log.info(`任务奖励已领取：${questData.label(quest)}`)
     return { ok: true, questNo: quest.no }
@@ -410,6 +417,40 @@ async function claimReward(quest, index) {
  * @param {number} [timeoutMs]
  * @returns {Promise<{ok: boolean, state?: number, reason?: string}>}
  */
+/**
+ * Every quest's state, by number.
+ *
+ * Used to answer "which quest changed?" after a press.  The client's own responses to
+ * `api_req_quest/start` and `api_req_quest/clearitemget` carry no quest number, so this comparison is
+ * the only way to find out whether the press landed on the row it was aimed at.
+ *
+ * @returns {Map<number, number>}
+ */
+function snapshotStates() {
+  const out = new Map()
+  for (const quest of questData.known()) out.set(Number(quest.no), quest.state)
+  return out
+}
+
+/**
+ * The quest numbers whose state differs from a snapshot, or that have disappeared.
+ *
+ * @param {Map<number, number>} before
+ * @returns {number[]}
+ */
+function diffStates(before) {
+  const changed = []
+  for (const quest of questData.known()) {
+    const was = before.get(Number(quest.no))
+    if (was === undefined) continue
+    if (was !== quest.state) changed.push(Number(quest.no))
+  }
+  // a collected quest leaves the board entirely, so "gone" is a change too
+  const now = new Set(questData.known().map(quest => Number(quest.no)))
+  for (const no of before.keys()) if (!now.has(no)) changed.push(no)
+  return changed
+}
+
 async function waitForQuestState(no, expected, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs
   let last = null
@@ -506,6 +547,8 @@ async function undoAndRelocate(wanted, pressedIndex, acceptedNo) {
 async function acceptQuest(quest, index, options = {}) {
   const response = poi.onceResponse(detail => detail && detail.path && detail.path.endsWith('api_req_quest/start'), 12000)
   response.catch(() => {})
+  // taken before the press: afterwards there is nothing left to compare against
+  const beforeSnapshot = snapshotStates()
   const pressed = await pressRow(index, `接取 ${questData.label(quest)}`)
   if (!pressed.ok) return { ok: false, reason: pressed.reason }
 
@@ -516,42 +559,48 @@ async function acceptQuest(quest, index, options = {}) {
     /* fall through: the state check below is what actually decides */
   }
 
-  // The response names the quest the client actually accepted.  That is the strongest evidence
-  // available and it arrives before the stored state settles, so it is checked first: a mismatch means
-  // the press landed on a different row, which the old "did my quest change?" test could not see — it
-  // only knew the answer was "no", never "you accepted something else".
+  // Which quest actually changed?
   //
-  // Measured: the daily tab shows six quests, #402 sits on row 3, and the press went to row 4 which is
-  // #503.  The state check then reported "请求已被受理，但 #503 状态没有变成 2（当前 1）" — true, useless
-  // and confusing, because #503 had in fact just been accepted and was on its way to state 2.
-  const acceptedNo = Number(
-    (responded && responded.body && (responded.body.api_quest_id || responded.body.api_quest_no)) || 0,
-  )
-  if (acceptedNo > 0 && acceptedNo !== Number(quest.no)) {
+  // The response cannot say: `api_req_quest/start` carries only `api_result` and `api_result_msg` —
+  // no quest number, as the comment on `waitForQuestState` records.  An earlier version looked for a
+  // quest-number field in the body; it does not exist, so that check never fired once.
+  //
+  // Comparing the board before and after the press is the evidence there is, and it is decisive:
+  // exactly one quest changes state when one row is pressed.  The comparison has to wait for the
+  // client to catch up first, hence `waitForQuestState` ahead of it.
+  const settled = await waitForQuestState(quest.no, questData.STATE.IN_PROGRESS, 8000)
+  const changed = diffStates(beforeSnapshot).filter(no => Number(no) !== Number(quest.no))
+
+  if (changed.length) {
+    const acceptedNo = changed[0]
     const other = questData.known().find(item => Number(item.no) === acceptedNo)
     const label = other ? questData.label(other) : `#${acceptedNo}`
-    log.warn(`点错了行：想接 ${questData.label(quest)}，实际接取了 ${label}`)
 
-    // Every mis-press leaves the board one quest worse off, so it is undone rather than reported and
-    // abandoned — otherwise a row still in progress occupies a slot for a whole period.  Cancelling is
-    // the same press in the same place, with no confirmation on either side, so this is safe.
-    if (options.retry === false) {
-      return { ok: false, reason: `点错了行：想接 ${label === questData.label(quest) ? '' : label}，实际接取了 ${label}`, acceptedNo }
-    }
+    // If the wanted quest also settled, the press was fine and something else changed for its own
+    // reasons — a quest completing on the board, say.  Only a wanted quest that did *not* change, while
+    // another did, means the press landed on the wrong row.
+    if (settled.ok) {
+      log.debug(`接取 ${questData.label(quest)} 时 #${acceptedNo} 也变了，但目标已就位，忽略`)
+    } else {
+      log.warn(`点错了行：想接 ${questData.label(quest)}，实际接取了 ${label}`)
 
-    const fixed = await undoAndRelocate(quest, index, acceptedNo)
-    if (!fixed.ok) {
-      return { ok: false, reason: `点错了行，且没能纠正：${fixed.reason}`, acceptedNo }
+      // Every mis-press leaves the board one quest worse off, so it is undone rather than reported and
+      // abandoned — otherwise a row still in progress occupies a slot for a whole period.  Cancelling is
+      // the same press in the same place, with no confirmation on either side, so this is safe.
+      if (options.retry === false) {
+        return { ok: false, reason: `点错了行：实际接取了 ${label}`, acceptedNo }
+      }
+      const fixed = await undoAndRelocate(quest, index, acceptedNo)
+      if (!fixed.ok) return { ok: false, reason: `点错了行，且没能纠正：${fixed.reason}`, acceptedNo }
+      // one corrected attempt only: if the row is still wrong the layout is not something this code
+      // understands, and pressing again would keep taking quests off the board
+      const second = await acceptQuest(quest, fixed.index, { retry: false })
+      if (!second.ok) return { ok: false, reason: `纠正后仍然失败：${second.reason}`, acceptedNo }
+      return { ok: true, questNo: quest.no, corrected: true }
     }
-    // one corrected attempt only: if the row is still wrong the layout is not something this code
-    // understands, and pressing again would keep taking quests off the board
-    const second = await acceptQuest(quest, fixed.index, { retry: false })
-    if (!second.ok) return { ok: false, reason: `纠正后仍然失败：${second.reason}`, acceptedNo }
-    return { ok: true, questNo: quest.no, corrected: true }
   }
 
-  // the click may land a moment before the client catches up, hence the wait
-  const settled = await waitForQuestState(quest.no, questData.STATE.IN_PROGRESS, 8000)
+
   if (settled.ok) {
     // No dialog here: accepting is a single press with nothing to confirm.  Only a *collect* raises
     // one.  Tapping the confirm spot after an accept would put a click into the list for no reason.

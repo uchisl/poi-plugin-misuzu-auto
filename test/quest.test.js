@@ -263,28 +263,36 @@ test('the daily tab and the board disagree about where #402 is', () => {
 
 console.log('the accepted quest is checked, not just hoped for')
 
-test('acceptQuest reads which quest the client accepted', () => {
-  // The response names the quest, and that arrives before the stored state settles.  The old test only
-  // asked "did mine change?", so a press on the wrong row read as a plain failure and the quest that
-  // really was accepted went unmentioned.
+test('which quest changed is read from the board, not the response', () => {
+  // api_req_quest/start carries only api_result and api_result_msg — no quest number.  An earlier
+  // version read an api_quest_id field that does not exist, so that check never fired once.
   const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
   const at = src.indexOf('async function acceptQuest')
   const body = src.slice(at, src.indexOf('async function claimReward', at))
-  assert.match(body, /responded\.body\.api_quest_id/, 'it uses the id from the response')
-  assert.match(body, /if \(acceptedNo > 0 && acceptedNo !== Number\(quest\.no\)\)/, 'and compares it')
+  assert.match(body, /snapshotStates\(\)/, 'a snapshot is taken before the press')
+  assert.match(body, /diffStates\(beforeSnapshot\)/, 'and compared afterwards')
+  assert.ok(!body.includes('api_quest_id'), 'it no longer reads a field the client does not send')
   assert.match(body, /点错了行/, 'and says so plainly when they differ')
 })
 
-test('a wrong row is reported before the state check runs', () => {
-  // the state check would otherwise report "请求已被受理，但 #503 状态没有变成 2", which is true,
-  // useless, and points at the wrong quest
+test('the comparison waits for the client to catch up first', () => {
+  // reading the board the instant the response arrives sees nothing, because the state has not moved
   const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
   const at = src.indexOf('async function acceptQuest')
   const body = src.slice(at, src.indexOf('async function claimReward', at))
-  const mismatchAt = body.indexOf('点错了行')
-  const stateAt = body.indexOf('waitForQuestState')
-  assert.ok(mismatchAt > 0 && stateAt > 0)
-  assert.ok(mismatchAt < stateAt, 'the mismatch check comes first')
+  const waitAt = body.indexOf('waitForQuestState')
+  const diffAt = body.indexOf('diffStates(beforeSnapshot)')
+  assert.ok(waitAt > 0 && diffAt > 0)
+  assert.ok(diffAt > waitAt, 'the diff comes after the wait')
+})
+
+test('a wanted quest that settled is not called a mis-press', () => {
+  // something else on the board can change for its own reasons; only a wanted quest that did not move
+  // means the press went elsewhere
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function acceptQuest')
+  const body = src.slice(at, src.indexOf('async function claimReward', at))
+  assert.match(body, /if \(settled\.ok\) \{/, 'success is checked before blaming the row')
 })
 
 console.log('a mis-press is undone, not just reported')
