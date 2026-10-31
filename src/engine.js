@@ -468,6 +468,10 @@ class Engine {
                     ? await expeditionFlow.refreshExpeditionState()
                     : flow.type === 'recall'
                       ? await expeditionFlow.recall(flow.deckId)
+                    : flow.type === 'dispatchAll'
+                      // the whole batch in one flow, so nothing else can take the port between two
+                      // dispatches and leave a fleet idle
+                      ? await expeditionFlow.dispatchAll(flow.batch)
                       : await expeditionFlow.dispatch(flow.deckId, flow.missionId)
         if (!result.ok) throw new Error(result.reason || '流程执行失败')
         this.counters.actions += 1

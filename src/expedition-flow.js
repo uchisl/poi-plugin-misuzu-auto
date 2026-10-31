@@ -829,6 +829,46 @@ async function dispatch(deckId, missionId) {
   return withFlow('dispatch', () => dispatchInner(deckId, missionId))
 }
 
+/**
+ * Send several fleets out in one run.
+ *
+ * One dispatch at a time is what the engine does, and it costs more than it looks: each one walks
+ * 母港 → 出撃 → 遠征 → row → 決定 → 艦隊 → 遠征開始 and then returns to the port, and between two
+ * of them another task can claim the next tick.  Measured: deck 2 left at 00:59:24 and the sortie took
+ * the port at 00:59:25, so deck 4 never went out at all.
+ *
+ * Doing the whole batch inside one flow keeps the client on the expedition screens until they are
+ * finished with, which is also where it has to be anyway.
+ *
+ * @param {{deckId: number, missionId: number}[]} batch
+ * @returns {Promise<{ok: boolean, sent: object[], failed: object[]}>}
+ */
+async function dispatchAll(batch) {
+  const sent = []
+  const failed = []
+  const list = Array.isArray(batch) ? batch : []
+  for (const item of list) {
+    const deckId = Number(item && item.deckId)
+    const missionId = Number(item && item.missionId)
+    if (!deckId || !missionId) continue
+    // eslint-disable-next-line no-await-in-loop
+    const result = await dispatch(deckId, missionId).catch(err => ({
+      ok: false,
+      reason: err && err.message ? err.message : String(err),
+    }))
+    if (result && result.ok) {
+      sent.push({ deckId, missionId: result.mission || missionId })
+    } else {
+      failed.push({ deckId, missionId, reason: (result && result.reason) || '未知原因' })
+      // A failure usually means the screen is not where the next dispatch expects it.  Going home here
+      // keeps one bad deck from derailing the rest of the batch.
+      // eslint-disable-next-line no-await-in-loop
+      await returnToPort().catch(() => ({}))
+    }
+  }
+  return { ok: sent.length > 0, sent, failed }
+}
+
 async function dispatchInner(deckId, missionId) {
   // last line of defence: this function physically clicks the game, so it refuses
   // to run while the master switch is off
@@ -1691,6 +1731,7 @@ async function resupplyInner(deckId) {
 
 module.exports = {
   dispatch,
+  dispatchAll,
   resupply,
   recall,
   detectScreen,

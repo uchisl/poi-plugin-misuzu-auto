@@ -411,6 +411,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         dispatchHoldSince = 0
       }
 
+      const ready = []
       for (const deck of decks) {
         if (deck.state !== 0) continue
         const assignment = (cfg.assign || {})[deck.deckId] || (cfg.assign || {})[String(deck.deckId)]
@@ -468,22 +469,46 @@ const TASKS = [  /* ---------------------------- repair ------------------------
             continue
           }
         }
+        ready.push({
+          deckId: deck.deckId,
+          missionId,
+          name: deck.name,
+          anchorsReady,
+          macro,
+        })
+      }
+
+      if (!ready.length) return null
+
+      // Everything that can go out goes out in one run.  Returning one deck at a time left the client
+      // free between dispatches, and the sortie took it — measured, deck 4 stayed idle because its
+      // proposal was still inside the previous dispatch's cooldown when the sortie started.
+      //
+      // Macros cannot be batched: they are a recorded click script for one deck.  With an anchor the
+      // whole batch is driven from the expedition screens in one pass.
+      const allAnchored = ready.every(item => item.anchorsReady.ok)
+      if (allAnchored && ready.length > 1) {
         return {
           taskId: 'expedition-dispatch',
-          label: `派遣 ${deck.name} → 远征 ${missionId}`,
-          // anchors take precedence: no macro to record or keep in sync
-          flow: anchorsReady.ok ? { type: 'dispatch', deckId: deck.deckId, missionId } : null,
-          macro: anchorsReady.ok ? null : macro,
-          // Short on purpose: the engine applies a cooldown after *success* too, so a long one lets the
-          // sortie task (60) take the next tick while another fleet is still waiting to be sent out.
-          // Measured: deck 2 was dispatched at 00:59:24 and the sortie started at 00:59:25, leaving
-          // deck 4 idle — its dispatch proposal was locked out for three seconds, and by then the
-          // sortie owned the client.  Long enough only to stop the same dispatch repeating.
+          label: `派遣 ${ready.length} 个舰队：${ready.map(item => `${item.name}→#${item.missionId}`).join('、')}`,
+          flow: { type: 'dispatchAll', batch: ready.map(item => ({ deckId: item.deckId, missionId: item.missionId })) },
           cooldownMs: 800,
-          meta: { deckId: deck.deckId, missionId },
+          meta: { batch: ready.map(item => ({ deckId: item.deckId, missionId: item.missionId })) },
         }
       }
-      return null
+
+      const one = ready[0]
+      return {
+        taskId: 'expedition-dispatch',
+        label: `派遣 ${one.name} → 远征 ${one.missionId}`,
+        // anchors take precedence: no macro to record or keep in sync
+        flow: one.anchorsReady.ok ? { type: 'dispatch', deckId: one.deckId, missionId: one.missionId } : null,
+        macro: one.anchorsReady.ok ? null : one.macro,
+        // Short on purpose: the engine applies a cooldown after *success* too, so a long one lets the
+        // sortie task (60) take the next tick while another fleet is still waiting to be sent out.
+        cooldownMs: 800,
+        meta: { deckId: one.deckId, missionId: one.missionId },
+      }
     },
   },
 

@@ -526,4 +526,50 @@ test('only expedition-category quests make the dispatch wait', () => {
   assert.match(src, /const EXPEDITION_CATEGORY = 4/)
 })
 
+console.log('a whole pass, not one thing at a time')
+
+test('the dispatch sends every ready fleet in one run', () => {
+  // Returning one deck at a time freed the client between dispatches and the sortie took it —
+  // measured, deck 4 stayed idle because its proposal was still inside the previous cooldown.
+  const src = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = src.indexOf("id: 'expedition-dispatch'")
+  const body = src.slice(at, src.indexOf("id: 'quest'", at))
+  assert.match(body, /const ready = \[\]/, 'it collects the ready decks')
+  assert.match(body, /flow: \{ type: 'dispatchAll'/, 'and proposes them together')
+})
+
+test('the engine knows dispatchAll', () => {
+  const src = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+  assert.match(src, /flow\.type === 'dispatchAll'/)
+  assert.match(src, /expeditionFlow\.dispatchAll\(flow\.batch\)/)
+})
+
+test('dispatchAll stops one bad deck from derailing the rest', () => {
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function dispatchAll')
+  const body = src.slice(at, at + 1400)
+  assert.match(body, /failed\.push/, 'it records failures')
+  assert.match(body, /await returnToPort\(\)/, 'and goes home after one, so the next starts clean')
+})
+
+test('accepting a quest does not shift the rows below it', () => {
+  // The quest stays on its row and only changes state; removing it from the local board would move
+  // every later index up by one and press the wrong row.  Collecting is the case that removes it.
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function runOne')
+  const body = src.slice(at, src.indexOf('module.exports', at))
+  assert.match(body, /if \(decision\.action === 'claim'\) \{/, 'only a claim removes the row')
+  assert.match(body, /state: questData\.STATE\.IN_PROGRESS/, 'an accept just marks it in progress')
+})
+
+test('one opening handles several quests', () => {
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function runOne')
+  const body = src.slice(at, src.indexOf('module.exports', at))
+  assert.match(body, /for \(let step = 0; step < \d+/, 'it loops')
+  assert.match(body, /本次处理了/, 'and reports the count')
+  // the screen is opened once, before the loop
+  assert.ok(body.indexOf('refreshQuestList()') < body.indexOf('for (let step'), 'the board is read before the loop')
+})
+
 console.log(`\n${passed} tests passed`)

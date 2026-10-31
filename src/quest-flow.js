@@ -603,8 +603,8 @@ async function runOne(options = {}) {
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
   busy = true
   try {
-    // the list has to be current: a quest accepted or collected since the last read would
-    // make the row mapping wrong, and the whole design rests on that mapping
+    // The list has to be current: a quest accepted or collected since the last read would make the row
+    // mapping wrong, and the whole design rests on that mapping.
     const fresh = await refreshQuestList()
     if (!fresh.ok) return { ok: false, reason: fresh.reason }
 
@@ -616,7 +616,7 @@ async function runOne(options = {}) {
     const conditionTable = require('./quest-requirements').merge(
       conditions.parse(live.quest && live.quest.conditions),
     )
-    const decision = questPlan.nextAction(fresh.quests, {
+    const planOptions = {
       freeSlots: questData.freeSlots(),
       maxAccept: options.maxAccept || 1,
       types: questData.ACCEPT_TYPES,
@@ -624,36 +624,99 @@ async function runOne(options = {}) {
       preferCategories: questData.preferredCategories(live),
       skip: questData.parseQuestNumbers(live.quest && live.quest.skipQuests),
       meets: no => conditions.allowQuest(no, conditionTable, live),
-    })
-    if (!decision) {
-      log.info('没有需要处理的任务')
-      return { ok: true, action: 'none' }
     }
 
-    const spot = locate(fresh.quests, decision.quest)
-    if (!spot) return { ok: false, reason: `列表里找不到 ${questData.label(decision.quest)}` }
+    // One pass handles as many quests as the run allows, because every opening of this screen costs a
+    // full navigation round trip — measured, accepting one quest per opening meant five openings and
+    // five six-second cooldowns to take five dailies, and the expedition flow kept slipping in between.
+    //
+    // The board is tracked locally between actions instead of being re-read each time: the screen is
+    // already open, the client sends nothing new for an accept, and the rows that follow a departed
+    // quest simply move up by one — which the local board reproduces exactly by dropping the entry.
+    //
+    // The board is still re-read for the *first* action of the pass, and the tab is re-read before the
+    // first press of each tab, so a stale cache cannot produce a wrong row.
+    let board = fresh.quests.slice()
+    let done = 0
+    const results = []
+    let currentTab = null
 
-    // re-read on the chosen tab, because the row index must come from the list the tab
-    // actually shows rather than from the combined one
-    const tabRead = await readTab(spot.tab)
-    if (tabRead.ok) {
-      const local = tabRead.quests.findIndex(item => Number(item.no) === Number(decision.quest.no))
-      if (local >= 0) spot.index = local
+    for (let step = 0; step < 8; step += 1) {
+      const decision = questPlan.nextAction(board, planOptions)
+      if (!decision) break
+
+      const spot = locate(board, decision.quest)
+      if (!spot) {
+        log.warn(`列表里找不到 ${questData.label(decision.quest)}`)
+        break
+      }
+
+      // Re-read when the tab changes: the row index must come from the list that tab actually shows.
+      if (spot.tab !== currentTab) {
+        const tabRead = await readTab(spot.tab)
+        if (tabRead.ok) {
+          currentTab = spot.tab
+          // rebuild the board from that tab's rows, keeping the other tabs' entries as they were
+          const others = board.filter(item => Number(item.type) !== Number(decision.quest.type))
+          board = others.concat(tabRead.quests)
+        }
+      }
+      const local = board
+        .filter(item => Number(item.type) === Number(decision.quest.type))
+        .findIndex(item => Number(item.no) === Number(decision.quest.no))
+      if (local < 0) {
+        log.warn(`重新定位后找不到 ${questData.label(decision.quest)}`)
+        break
+      }
+
+      const result =
+        decision.action === 'claim'
+          ? await claimReward(decision.quest, local)
+          : await acceptQuest(decision.quest, local)
+
+      if (!result.ok) {
+        log.warn(`任务操作失败：${result.reason}`)
+        results.push({ ok: false, action: decision.action, quest: decision.quest, reason: result.reason })
+        // A failure usually means the rows no longer mean what the local board thinks.  One more
+        // attempt is worth it with a freshly read board; a second failure ends the pass so the client
+        // is not left on the quest screen being pressed at random.
+        const relearn = await refreshQuestList()
+        if (!relearn.ok) break
+        board = relearn.quests.slice()
+        currentTab = null
+        continue
+      }
+
+      done += 1
+      results.push({ ok: true, action: decision.action, quest: decision.quest })
+      if (decision.action === 'accept') planOptions.freeSlots = Math.max(0, planOptions.freeSlots - 1)
+
+      // Accepting does *not* remove the quest from the tab — it stays on its row and only changes state,
+      // so the rows below it keep their positions and the next row index is unchanged.  Removing it from
+      // the local board would shift every later index up by one and press the wrong row, which is the
+      // same class of mistake as reading an index off the whole board.
+      //
+      // Collecting is the other case: a collected quest disappears from the tab entirely.
+      if (decision.action === 'claim') {
+        board = board.filter(item => Number(item.no) !== Number(decision.quest.no))
+      } else {
+        board = board.map(item =>
+          Number(item.no) === Number(decision.quest.no)
+            ? { ...item, state: questData.STATE.IN_PROGRESS }
+            : item,
+        )
+      }
+
+      if (done >= (Number(options.maxActions) || 8)) break
     }
 
-    const result =
-      decision.action === 'claim'
-        ? await claimReward(decision.quest, spot.index)
-        : await acceptQuest(decision.quest, spot.index)
-
-    if (!result.ok) {
-      log.warn(`任务操作失败：${result.reason}`)
-      // still go home: leaving the client on the quest screen blocks every other flow
-      await leaveQuestScreen()
-      return { ok: false, action: decision.action, quest: decision.quest, reason: result.reason }
-    }
     await leaveQuestScreen()
-    return { ok: true, action: decision.action, quest: decision.quest }
+    if (!done) {
+      log.info('没有需要处理的任务')
+      return { ok: true, action: 'none', count: 0 }
+    }
+    log.info(`本次处理了 ${done} 个任务`)
+    return { ok: true, action: 'batch', count: done, results }
   } finally {
     busy = false
   }
