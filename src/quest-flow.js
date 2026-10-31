@@ -422,12 +422,33 @@ async function acceptQuest(quest, index) {
   const pressed = await pressRow(index, `接取 ${questData.label(quest)}`)
   if (!pressed.ok) return { ok: false, reason: pressed.reason }
 
-  let responded = false
+  let responded = null
   try {
-    await response
-    responded = true
+    responded = await response
   } catch (_) {
     /* fall through: the state check below is what actually decides */
+  }
+
+  // The response names the quest the client actually accepted.  That is the strongest evidence
+  // available and it arrives before the stored state settles, so it is checked first: a mismatch means
+  // the press landed on a different row, which the old "did my quest change?" test could not see — it
+  // only knew the answer was "no", never "you accepted something else".
+  //
+  // Measured: the daily tab shows six quests, #402 sits on row 3, and the press went to row 4 which is
+  // #503.  The state check then reported "请求已被受理，但 #503 状态没有变成 2（当前 1）" — true, useless
+  // and confusing, because #503 had in fact just been accepted and was on its way to state 2.
+  const acceptedNo = Number(
+    (responded && responded.body && (responded.body.api_quest_id || responded.body.api_quest_no)) || 0,
+  )
+  if (acceptedNo > 0 && acceptedNo !== Number(quest.no)) {
+    const other = questData.known().find(item => Number(item.no) === acceptedNo)
+    const label = other ? questData.label(other) : `#${acceptedNo}`
+    log.warn(`点错了行：想接 ${questData.label(quest)}，实际接取了 ${label}`)
+    return {
+      ok: false,
+      reason: `点错了行：想接 ${questData.label(quest)}，实际接取了 ${label}`,
+      acceptedNo,
+    }
   }
 
   // the click may land a moment before the client catches up, hence the wait

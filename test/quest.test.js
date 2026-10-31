@@ -261,4 +261,30 @@ test('the daily tab and the board disagree about where #402 is', () => {
   assert.strictEqual(daily[3].no, 503, 'row 4 is a different quest — the one that got accepted')
 })
 
+console.log('the accepted quest is checked, not just hoped for')
+
+test('acceptQuest reads which quest the client accepted', () => {
+  // The response names the quest, and that arrives before the stored state settles.  The old test only
+  // asked "did mine change?", so a press on the wrong row read as a plain failure and the quest that
+  // really was accepted went unmentioned.
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function acceptQuest')
+  const body = src.slice(at, src.indexOf('async function claimReward', at))
+  assert.match(body, /responded\.body\.api_quest_id/, 'it uses the id from the response')
+  assert.match(body, /if \(acceptedNo > 0 && acceptedNo !== Number\(quest\.no\)\)/, 'and compares it')
+  assert.match(body, /点错了行/, 'and says so plainly when they differ')
+})
+
+test('a wrong row is reported before the state check runs', () => {
+  // the state check would otherwise report "请求已被受理，但 #503 状态没有变成 2", which is true,
+  // useless, and points at the wrong quest
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function acceptQuest')
+  const body = src.slice(at, src.indexOf('async function claimReward', at))
+  const mismatchAt = body.indexOf('点错了行')
+  const stateAt = body.indexOf('waitForQuestState')
+  assert.ok(mismatchAt > 0 && stateAt > 0)
+  assert.ok(mismatchAt < stateAt, 'the mismatch check comes first')
+})
+
 console.log(`\n${passed} tests passed`)
