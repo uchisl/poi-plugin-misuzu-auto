@@ -345,6 +345,21 @@ async function goToPage(page) {
  * @param {object} quest normalised quest
  * @param {number} index its 0-based position in the tab it is shown under
  */
+/**
+ * Dismiss the confirmation dialog that an accept or a collect leaves over the list.
+ *
+ * Both actions put a dialog up.  In a batch the next row is pressed straight afterwards, and without
+ * this the press lands on the dialog instead of the list — the second quest silently does not get
+ * taken while the log reports a successful first one.
+ *
+ * Tapped once and given time to clear.  Nothing is verified afterwards, because the quest's own state
+ * is what decides success, and a dialog is not something the client reports.
+ */
+async function dismissConfirm() {
+  await tap(questUi.QUEST_CONFIRM_TAP, '关闭任务确认框')
+  await sleep(questUi.QUEST_CONFIRM_MS)
+}
+
 async function claimReward(quest, index) {
   const response = poi.onceResponse(
     detail => detail && detail.path && detail.path.endsWith('api_req_quest/clearitemget'),
@@ -365,6 +380,7 @@ async function claimReward(quest, index) {
   // a collected quest is removed from the list rather than flagged, hence `null`
   const settled = await waitForQuestState(quest.no, null, 8000)
   if (settled.ok) {
+    await dismissConfirm()
     log.info(`任务奖励已领取：${questData.label(quest)}`)
     return { ok: true, questNo: quest.no }
   }
@@ -537,6 +553,7 @@ async function acceptQuest(quest, index, options = {}) {
   // the click may land a moment before the client catches up, hence the wait
   const settled = await waitForQuestState(quest.no, questData.STATE.IN_PROGRESS, 8000)
   if (settled.ok) {
+    await dismissConfirm()
     log.info(`已接取任务：${questData.label(quest)}`)
     return { ok: true, questNo: quest.no }
   }

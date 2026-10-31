@@ -324,4 +324,37 @@ test('the tab that has no type is not filtered into emptiness', () => {
   assert.match(body, /if \(entry\.type === null \|\| entry\.type === undefined\) return all/)
 })
 
+console.log('the confirmation dialog is dismissed')
+
+test('the confirm tap is where the player said', () => {
+  const ui = fs.readFileSync(path.join(SRC, 'quest-ui.js'), 'utf8')
+  const m = ui.match(/const QUEST_CONFIRM_TAP = \{ gx: (\d+), gy: (\d+) \}/)
+  assert.ok(m, 'it is defined')
+  assert.strictEqual(Number(m[1]), 600)
+  assert.strictEqual(Number(m[2]), 600)
+})
+
+test('both an accept and a collect dismiss it', () => {
+  // In a batch the next row is pressed straight after; without this the press lands on the dialog and
+  // the second quest silently does not get taken.
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const claimAt = src.indexOf('async function claimReward')
+  const acceptAt = src.indexOf('async function acceptQuest')
+  const claimBody = src.slice(claimAt, acceptAt)
+  const acceptBody = src.slice(acceptAt, src.indexOf('async function', acceptAt + 20))
+  assert.match(claimBody, /await dismissConfirm\(\)/, 'after collecting')
+  assert.match(acceptBody, /await dismissConfirm\(\)/, 'after accepting')
+})
+
+test('the dismissal happens only once the quest has actually changed', () => {
+  // dismissing a dialog that is not up would put a click into the list
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function acceptQuest')
+  const body = src.slice(at, src.indexOf('async function', at + 20))
+  const waitAt = body.indexOf('waitForQuestState')
+  const dismissAt = body.indexOf('dismissConfirm')
+  assert.ok(waitAt > 0 && dismissAt > 0)
+  assert.ok(dismissAt > waitAt, 'only after the state check passed')
+})
+
 console.log(`\n${passed} tests passed`)

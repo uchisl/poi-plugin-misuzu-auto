@@ -49,6 +49,20 @@ const QUEST_DISMISS_MS = 2500
 const QUEST_SETTLE_MS = 1500
 
 /**
+ * Where to tap to dismiss the confirmation dialog that follows an accept or a collect.
+ *
+ * Accepting a quest and collecting a reward both put a dialog over the list.  It has to be dismissed
+ * before the next row can be pressed, or that press lands on the dialog instead of the list — which,
+ * in a batch, means the second quest silently does not get taken.
+ *
+ * (600, 600) was given by the player.  It sits inside the dialog's own area.
+ */
+const QUEST_CONFIRM_TAP = { gx: 600, gy: 600 }
+
+/** How long the confirmation dialog takes to clear once tapped. */
+const QUEST_CONFIRM_MS = 1200
+
+/**
  * The quest screen's own 母港 button.
  *
  * It is in the bottom-left corner of *this* screen, not the port's 母港 button — which
@@ -137,6 +151,8 @@ module.exports = {
   QUEST_DISMISS_TAP,
   QUEST_DISMISS_MS,
   QUEST_SETTLE_MS,
+  QUEST_CONFIRM_TAP,
+  QUEST_CONFIRM_MS,
   QUEST_HOME,
   QUEST_TABS,
   QUEST_ROWS,
