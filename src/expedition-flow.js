@@ -1645,16 +1645,16 @@ async function recallInner(deckId) {
         accepted = true
         break
       }
-      // and finished when we are back on the port, whatever the state says — the report has been
-      // dismissed and pressing again would hit the port itself
+      // Press.  The only reason to stop is the fleet state above: while it is still 2 the report has not
+      // been collected, and a press anywhere on the port is what collects it.
+      //
+      // This used to also stop on "on the port and not on the result page" — which is exactly the state
+      // while a report is *waiting*: the port shows a bubble, the report page is not up yet, and the flow
+      // concluded it was finished without pressing once.  All it did was wait for an API that could never
+      // arrive, because nothing had been clicked.  Measured: "没有等到 api_req_mission/result" after
+      // seventeen seconds of doing nothing.
       // eslint-disable-next-line no-await-in-loop
       const onResult = await resultScreenShowing().catch(() => ({ ok: false }))
-      // eslint-disable-next-line no-await-in-loop
-      const home = await portIsShowing().catch(() => false)
-      if (home && !onResult.ok) {
-        accepted = true
-        break
-      }
       // eslint-disable-next-line no-await-in-loop
       await bridge
         .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, {
@@ -1662,8 +1662,10 @@ async function recallInner(deckId) {
           force: true,
         })
         .catch(() => {})
+      // long enough for the report page to arrive and for the state to move after the press; a short
+      // pause made the loop press again before the first press had been acted on
       // eslint-disable-next-line no-await-in-loop
-      await pacing.pause(1600)
+      await pacing.pause(2000)
     }
 
     let response = null

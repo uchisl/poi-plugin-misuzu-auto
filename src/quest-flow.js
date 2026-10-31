@@ -29,10 +29,28 @@ const questData = require('./quest-data')
 const questPlan = require('./quest-plan')
 const questUi = require('./quest-ui')
 
-/** Guard so quest flows never overlap. */
-let busy = false
+/**
+ * Guard so quest flows never overlap.
+ *
+ * Paired with a timestamp, because a bare flag wedges the whole engine when a run stops without
+ * reaching its `finally` — a hover that never returns, a promise that never settles.  Measured: the flag
+ * stayed set, the engine was refused on every tick with "任务流程已在执行", and nothing happened at all
+ * until the plugin was reloaded.  Expedition flows already had this guard (`FLOW_STALE_MS`); this one had
+ * only the flag.
+ */
+let busyUntil = 0
+const BUSY_STALE_MS = 180000
+
 function isBusy() {
-  return busy
+  return Date.now() < busyUntil
+}
+
+function takeLock() {
+  busyUntil = Date.now() + BUSY_STALE_MS
+}
+
+function releaseLock() {
+  busyUntil = 0
 }
 
 /** Click a fixed game-space point. */
@@ -668,7 +686,7 @@ async function runOne(options = {}) {
   if (busy) return { ok: false, reason: '任务流程已在执行' }
   const live = require('./settings').settings.get()
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
-  busy = true
+  takeLock()
   try {
     // The list has to be current: a quest accepted or collected since the last read would make the row
     // mapping wrong, and the whole design rests on that mapping.
@@ -785,7 +803,7 @@ async function runOne(options = {}) {
     log.info(`本次处理了 ${done} 个任务`)
     return { ok: true, action: 'batch', count: done, results }
   } finally {
-    busy = false
+    releaseLock()
   }
 }
 

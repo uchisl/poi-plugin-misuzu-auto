@@ -610,4 +610,39 @@ test('the list is given a moment before the next row is pressed', () => {
   assert.match(body, /options\.settleMs \|\| 5000/, 'five seconds after the fleet leaves')
 })
 
+console.log('a waiting report is pressed, not waited for')
+
+test('being on the port does not count as having collected the report', () => {
+  // While a report is *waiting* the port is exactly what is on screen and the result page is not up
+  // yet.  Treating that as "finished" meant the flow pressed nothing and then waited seventeen seconds
+  // for an api_req_mission/result that could never arrive.
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function recallInner')
+  const body = src.slice(at, src.indexOf('async function clearPendingReports', at))
+  const loopAt = body.indexOf('for (let i = 0; i < 4')
+  const loop = body.slice(loopAt, loopAt + 2400)
+  assert.ok(!/if \(home && !onResult\.ok\)/.test(loop), 'no port-based stop')
+  assert.match(loop, /if \(now && poi\.fleetMission\(now\)\.state !== 2\)/, 'the fleet state is the only stop')
+})
+
+test('every pass through the loop presses', () => {
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function recallInner')
+  const body = src.slice(at, src.indexOf('async function clearPendingReports', at))
+  const loopAt = body.indexOf('for (let i = 0; i < 4')
+  const loop = body.slice(loopAt, loopAt + 2400)
+  assert.match(loop, /clickGameDirect\(REPORT_TAP\.gx/, 'it presses the report')
+  assert.match(loop, /pacing\.pause\(2000\)/, 'and gives the press time to land')
+})
+
+test('the quest lock ages out, so a stuck run cannot wedge the engine', () => {
+  // Measured: the flag stayed set, every tick was refused with "任务流程已在执行", and nothing happened
+  // at all until the plugin was reloaded.
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  assert.match(src, /let busyUntil = 0/)
+  assert.match(src, /const BUSY_STALE_MS = \d+/)
+  assert.match(src, /return Date\.now\(\) < busyUntil/, 'the answer is an age, not a bare flag')
+  assert.ok(!/busy = true/.test(src), 'no bare flag is set anywhere')
+})
+
 console.log(`\n${passed} tests passed`)
