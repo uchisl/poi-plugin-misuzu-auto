@@ -683,7 +683,7 @@ function locate(quests, target) {
  * @returns {Promise<{ok: boolean, action?: string, quest?: object, reason?: string}>}
  */
 async function runOne(options = {}) {
-  if (busy) return { ok: false, reason: '任务流程已在执行' }
+  if (isBusy()) return { ok: false, reason: '任务流程已在执行' }
   const live = require('./settings').settings.get()
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
   takeLock()
