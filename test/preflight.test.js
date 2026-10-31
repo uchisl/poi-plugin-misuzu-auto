@@ -493,4 +493,37 @@ test('the constant exists and is long enough to matter', () => {
   assert.ok(Number(m[1]) >= 1000, 'at least a second')
 })
 
+console.log('an expedition waits for its own quest')
+
+test('dispatching holds while an expedition quest is unaccepted', () => {
+  // Priority alone is not enough: the quest task takes one quest and then sits out a six-second
+  // cooldown, and that gap is long enough for a dispatch to leave.  Measured — the fleets went out
+  // with the 遠征 daily still unaccepted, so that trip counted for nothing.
+  const src = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = src.indexOf("id: 'expedition-dispatch'")
+  const body = src.slice(at, src.indexOf("id: 'quest'", at))
+  assert.match(body, /if \(questWaitingToAccept\(ctx\)\)/, 'the dispatch asks')
+  assert.match(body, /return null/, 'and stands down')
+})
+
+test('the hold is bounded, so a stuck quest flow cannot stall expeditions', () => {
+  const src = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  assert.match(src, /const DISPATCH_HOLD_MS = \d+/)
+  const m = src.match(/const DISPATCH_HOLD_MS = (\d+)/)
+  assert.ok(Number(m[1]) >= 10000, 'long enough for a quest to be accepted')
+  assert.ok(Number(m[1]) <= 60000, 'short enough not to starve expeditions')
+  assert.match(src, /等待接取远征任务超时，先派远征/)
+})
+
+test('only expedition-category quests make the dispatch wait', () => {
+  // a 出撃 daily must not hold expeditions back — it is finished by sorties, not by dispatches
+  const src = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const at = src.indexOf('function questWaitingToAccept')
+  const body = src.slice(at, at + 900)
+  assert.match(body, /Number\(quest\.category\) !== EXPEDITION_CATEGORY/)
+  assert.match(body, /quest\.state !== questData\.STATE\.UNSELECTED/, 'only unaccepted ones count')
+  // the constant lives beside the helper, not inside it
+  assert.match(src, /const EXPEDITION_CATEGORY = 4/)
+})
+
 console.log(`\n${passed} tests passed`)

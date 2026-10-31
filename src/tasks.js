@@ -57,6 +57,50 @@ function mapPlanShips(plan) {
     .filter(Boolean)
 }
 
+/**
+ * How long the dispatch waits for an expedition quest to be accepted.
+ *
+ * Long enough for the quest flow to open the screen, take one quest and finish its six-second cooldown;
+ * short enough that a quest flow that cannot make progress does not hold expeditions hostage.
+ */
+const DISPATCH_HOLD_MS = 25000
+
+/** When the dispatch started waiting, or 0. */
+let dispatchHoldSince = 0
+
+/**
+ * Is there an expedition quest on the board that this run could accept?
+ *
+ * Deliberately a plain reading of the board rather than a call into the planner: this only needs to
+ * know whether waiting is worth it, and the planner would have to be re-run with the whole settings
+ * context to answer.  An unaccepted 遠征-category daily or weekly is the signal.
+ *
+ * @param {object} ctx
+ * @returns {boolean}
+ */
+function questWaitingToAccept(ctx) {
+  const cfg = ctx.settings.quest
+  if (!cfg || !cfg.enabled) return false
+  const questData = require('./quest-data')
+  const quests = questData.known()
+  if (!quests.length) return false
+
+  const conditions = require('./quest-conditions')
+  const table = require('./quest-requirements').merge(conditions.parse(cfg.conditions))
+  const skip = new Set(questData.parseQuestNumbers(cfg.skipQuests))
+
+  return quests.some(quest => {
+    if (!questData.ACCEPT_TYPES.includes(Number(quest.type))) return false
+    if (Number(quest.category) !== EXPEDITION_CATEGORY) return false
+    if (quest.state !== questData.STATE.UNSELECTED) return false
+    if (skip.has(Number(quest.no))) return false
+    return conditions.allowQuest(Number(quest.no), table, ctx.settings).ok
+  })
+}
+
+/** `api_category` for 遠征, measured from the live board: #402 and #410 both carry 4. */
+const EXPEDITION_CATEGORY = 4
+
 const TASKS = [  /* ---------------------------- repair ---------------------------- */
   {
     id: 'repair-refresh',
@@ -343,6 +387,29 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // Only when collection is actually enabled: with autoRecall off nothing will ever drain those
       // decks, and yielding to a queue nobody serves would stall dispatching forever.
       if (cfg.autoRecall && decks.some(deck => deck.state === 2 || deck.due)) return null
+
+      // Hold the dispatch while an expedition quest is still waiting to be accepted.
+      //
+      // Priority alone does not do this.  The quest task accepts one quest per tick and then sits out
+      // its cooldown, and that gap is long enough for this task to step in — measured: the quest screen
+      // was opened, #503 was taken by mistake, and six seconds later the fleets went out with the
+      // expedition daily still unaccepted.  An 遠征 daily only counts dispatches made while it is
+      // active, so the trip that just left is wasted for the quest that was about to ask for it.
+      //
+      // Only while the board actually holds something this run could accept: if there is nothing to
+      // take, waiting would stall dispatching for no gain.  A short bound keeps a stuck quest flow from
+      // blocking expeditions indefinitely — the quest task refreshes on its own schedule, and once
+      // the hold runs out the dispatch goes ahead.
+      if (questWaitingToAccept(ctx)) {
+        dispatchHoldSince = dispatchHoldSince || Date.now()
+        if (Date.now() - dispatchHoldSince < DISPATCH_HOLD_MS) {
+          log.debug('还有远征任务没接，先不派远征')
+          return null
+        }
+        log.warn('等待接取远征任务超时，先派远征')
+      } else {
+        dispatchHoldSince = 0
+      }
 
       for (const deck of decks) {
         if (deck.state !== 0) continue
