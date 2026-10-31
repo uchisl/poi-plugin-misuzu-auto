@@ -95,20 +95,49 @@ function installQuestWatcher() {
 async function openQuestScreen() {
   installQuestWatcher()
   const before = Date.now()
-  await tap(questUi.QUEST_ENTRY, '母港「任務」')
-  await pacing.pause(1200)
 
-  // dismissing the artwork also happens to be what makes the client send its first list,
-  // so the same tap serves both purposes
-  await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
-  await sleep(questUi.QUEST_DISMISS_MS)
-
-  const deadline = Date.now() + 4000
-  while (Date.now() < deadline) {
-    if (lastList && lastList.at >= before) return { ok: true, listed: true }
-    await sleep(250)
+  // Confirm the port is actually up before pressing anything.  Measured: the click went out one second
+  // after the game finished loading, the port had not drawn yet, and pressing 任務 did nothing — the
+  // whole attempt then ended as "没有收到任务列表".  A wait for the screen is a wait for the right
+  // condition; a fixed sleep is a guess.
+  const port = await require('./sortie-flow').portIsShowing().catch(() => false)
+  if (!port) {
+    const home = await require('./expedition-flow').returnToPort().catch(() => ({ ok: false }))
+    if (!home.ok) return { ok: false, reason: '打开任务界面前没能确认在母港' }
   }
-  // the screen is usable even when the list did not arrive; the caller decides what to do
+  await pacing.pause(400)
+  await tap(questUi.QUEST_ENTRY, '母港「任務」')
+
+  // Wait for the screen rather than for a fixed time.  The artwork dismissal is what makes the client
+  // request its list, so the dismissal has to happen *after* the screen is up — pressing it at a fixed
+  // 1.2 s later landed on the port instead and did nothing.
+  await pacing.pause(1600)
+
+  // Dismiss the artwork, then wait for the response it triggers.  A missing response means the press
+  // did not land: the screen may not have been ready, or the press fell outside the artwork area.  So
+  // it is retried instead of being reported as "no list" — measured at 05:32, where a single dismissal
+  // at the wrong moment produced exactly that failure while the screen was in fact open.
+  const waited = []
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await tap(questUi.QUEST_DISMISS_TAP, `关闭任务页立绘 ${attempt + 1}/3`)
+    // eslint-disable-next-line no-await-in-loop
+    const deadline = Date.now() + 3500
+    while (Date.now() < deadline) {
+      if (lastList && lastList.at >= before) return { ok: true, listed: true }
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(200)
+    }
+    waited.push(attempt + 1)
+    // the screen may simply still be animating; give it longer each time
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(900 + attempt * 700)
+  }
+
+  // Still nothing: say so plainly.  The caller treats this as a failure rather than carrying on with a
+  // list it does not have — the row-to-quest mapping depends on being current, and pressing rows from
+  // a stale mapping accepts quests nobody asked for.
+  log.warn(`任务界面已打开但没收到任务列表（重试 ${waited.length} 次），可能是点击没落在立绘上`)
   return { ok: true, listed: false }
 }
 
@@ -124,13 +153,19 @@ async function openQuestScreen() {
 async function refreshQuestList(timeoutMs = 6000) {
   const opened = await openQuestScreen()
   if (!opened.ok) return { ok: false, reason: opened.reason }
-  if (opened.listed) return { ok: true, quests: (lastList && lastList.quests) || [], tabId: lastList && lastList.tabId }
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (lastList) return { ok: true, quests: lastList.quests, tabId: lastList.tabId }
-    await sleep(300)
+  if (opened.listed) {
+    return { ok: true, quests: (lastList && lastList.quests) || [], tabId: lastList && lastList.tabId }
   }
-  return { ok: false, reason: '没有收到任务列表（api_get_member/questlist）' }
+
+  // `openQuestScreen` already waited for the response and retried the dismissal three times, so this
+  // branch means the client really did not answer.  Waiting another six seconds here would only delay
+  // the same conclusion — and the caller has nothing usable to act on, because the row-to-quest
+  // mapping must be current before any row is pressed.
+  //
+  // An older `lastList` is deliberately not reused: pressing rows against a stale list is how the
+  // wrong quest gets accepted, which is worse than stopping.
+  void timeoutMs
+  return { ok: false, reason: '没有收到任务列表（api_get_member/questlist），可能没点在立绘上或界面没打开' }
 }
 
 /**

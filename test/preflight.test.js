@@ -411,4 +411,36 @@ test('a list is only waited for after it has arrived at least once', () => {
   const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
   assert.match(tasksSrc4, /const unknown = !relevant\.length \|\| !Number\.isFinite\(age\)/)
 })
+console.log('the quest screen waits for the client')
+
+test('the port is confirmed before the quest button is pressed', () => {
+  // Measured: the click went out one second after the game finished loading, the port had not drawn,
+  // and pressing 任務 did nothing.
+  const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = qf.indexOf('async function openQuestScreen')
+  const body = qf.slice(at, qf.indexOf('async function refreshQuestList', at))
+  assert.match(body, /portIsShowing\(\)/, 'it checks for the port')
+  assert.ok(
+    body.indexOf('portIsShowing()') < body.indexOf('QUEST_ENTRY'),
+    'before pressing 任務',
+  )
+})
+
+test('the artwork dismissal is retried, and each attempt waits for the response', () => {
+  // "a missing response means the press did not land" — so it is retried rather than reported once
+  const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = qf.indexOf('async function openQuestScreen')
+  const body = qf.slice(at, qf.indexOf('async function refreshQuestList', at))
+  assert.match(body, /for \(let attempt = 0; attempt < 3/, 'three attempts')
+  assert.match(body, /if \(lastList && lastList\.at >= before\) return \{ ok: true, listed: true \}/, 'each waits for the list')
+})
+
+test('a screen that never answers is reported instead of silently reusing old data', () => {
+  // pressing rows against a stale mapping is how the wrong quest gets accepted
+  const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = qf.indexOf('async function refreshQuestList')
+  const body = qf.slice(at, at + 1200)
+  assert.match(body, /no longer|waiting another six seconds/i, 'it explains why it does not wait again')
+  assert.match(body, /ok: false, reason: '没有收到任务列表/)
+})
 console.log(`\n${passed} tests passed`)
