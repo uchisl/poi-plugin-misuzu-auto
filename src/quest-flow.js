@@ -115,11 +115,21 @@ async function openQuestScreen() {
 
   // Confirm the port is up before pressing anything.  Measured: a click went out one second after the
   // game finished loading, the port had not drawn, and pressing 任務 did nothing.
-  const port = await require('./sortie-flow').portIsShowing().catch(() => false)
-  if (!port) {
-    const home = await require('./expedition-flow').returnToPort().catch(() => ({ ok: false }))
-    if (!home.ok) return { ok: false, reason: '打开任务界面前没能确认在母港' }
+  //
+  // Retried rather than treated as fatal.  Another flow may hold the client for a moment — measured, the
+  // expedition dispatcher was mid-dispatch when the quest task tried to start, and a single
+  // `returnToPort` that did not land ended the whole attempt with "没能确认在母港".  A few seconds of
+  // waiting gets the port back; failing immediately just burns the task's cooldown.
+  let atPort = await require('./sortie-flow').portIsShowing().catch(() => false)
+  for (let attempt = 0; attempt < 3 && !atPort; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await require('./expedition-flow').returnToPort().catch(() => ({ ok: false }))
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(1200 + attempt * 800)
+    // eslint-disable-next-line no-await-in-loop
+    atPort = await require('./sortie-flow').portIsShowing().catch(() => false)
   }
+  if (!atPort) return { ok: false, reason: '打开任务界面前没能确认在母港' }
 
   // Clear any expedition report *before* pressing 任務.
   //
