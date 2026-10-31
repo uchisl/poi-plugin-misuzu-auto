@@ -211,9 +211,23 @@ function ageMs() {
   return fetchedAt ? Date.now() - fetchedAt : Infinity
 }
 
-/** Drop everything remembered.  Tests use it; nothing in the plugin needs to. */
+/** Drop everything remembered.  Tests use it. */
 function forget() {
   seen.clear()
+}
+
+/**
+ * Throw the whole quest cache away, timestamp included.
+ *
+ * Called when the game page loads.  A new session means the board may have reset — dailies cleared,
+ * weeklies rolled over — so a cache carried over from the previous session describes a game that no
+ * longer exists.  Measured: right after a client restart the plugin announced "日常与周常已全部完成"
+ * while the dailies were in fact untouched, because it was still reading rows from before the restart
+ * and their age looked fresh.
+ */
+function resetCache() {
+  seen.clear()
+  fetchedAt = 0
 }
 
 /**
@@ -276,6 +290,7 @@ module.exports = {
   normalise,
   remember,
   forget,
+  resetCache,
   known,
   ageMs,
   completed,

@@ -479,29 +479,33 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         }
       }
 
-      // Nothing to claim and nothing to accept among the dailies and weeklies.  Two different
-      // situations, and they must not be confused:
+      // Nothing to claim and nothing to accept among the dailies and weeklies.  Three different
+      // situations live here and they must not be confused:
       //
-      //   - everything of that period is finished or already taken — there is nothing to look for, so
-      //     re-opening the screen would only ever find the same nothing.  Stay out of it.
-      //   - the list is simply out of date — the client only sends it when the screen is opened, so a
-      //     stale cache cannot be told apart from a finished set without looking.  Look again.
-      //
-      // `open` counts the daily and weekly quests the client says exist.  When that set has nothing
-      // left to act on, the period is done; when the cache itself has gone stale, ask again.
+      //   - nothing is known at all (a freshly started client, or a cache from a previous session) —
+      //     "no daily quests" is not the same as "no daily quests left".  Look before concluding.
+      //   - the list is out of date — the client only sends it when the screen is opened, so a stale
+      //     cache looks exactly like a finished set.  Look again.
+      //   - everything of that period really is finished or already collected — nothing to find, so
+      //     re-opening the screen would only find the same nothing.  Stay out of it.
       const relevant = quests.filter(quest => acceptTypes.includes(Number(quest.type)))
-      const openWork = relevant.filter(quest => quest.state === questData.STATE.UNSELECTED || quest.state === questData.STATE.COMPLETED)
+      const openWork = relevant.filter(
+        quest => quest.state === questData.STATE.UNSELECTED || quest.state === questData.STATE.COMPLETED,
+      )
 
       // no free slot and nothing to claim means accepting is impossible this round; the accepted
       // quests finish in the background, so looking again achieves nothing
       const blocked = freeSlots <= 0
       const staleMs = Number(cfg.refreshMs) > 0 ? Number(cfg.refreshMs) : 10 * 60 * 1000
-      const stale = questData.ageMs() > staleMs
+      const age = questData.ageMs()
+      const stale = age > staleMs
 
-      if (openWork.length || blocked) {
-        // there is still daily/weekly work on the board, or the slots are full — either way a refresh
-        // tells us nothing new for a while
-        if (!stale) return null
+      // An empty cache proves nothing.  Before the quest screen has been opened this session,
+      // `known()` may hold a handful of rows left over from the previous one — or none — and judging
+      // "全部完成" from that showed the message on a client that had only just started, when the
+      // dailies were in fact untouched.  So: no data, or data of unknown age, means look.
+      const unknown = !relevant.length || !Number.isFinite(age)
+      if (unknown || stale) {
         return {
           taskId: 'quest',
           label: '刷新任务列表',
@@ -510,6 +514,11 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           meta: { action: 'refresh' },
         }
       }
+
+      // there is still daily/weekly work on the board, or the slots are full, and the list is fresh —
+      // a refresh would tell us nothing new for a while, and the accepted quests finish in the
+      // background, so there is nothing to do this tick
+      if (openWork.length || blocked) return null
 
       // every daily and weekly the client knows about is finished and collected: nothing to do until
       // the reset, so the quest screen is left alone entirely

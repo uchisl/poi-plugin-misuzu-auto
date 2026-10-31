@@ -383,7 +383,8 @@ test('the list is re-read only when it has gone stale', () => {
   assert.match(questDataSrc, /let fetchedAt = 0/)
   assert.match(questDataSrc, /function ageMs\(\)/)
   const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
-  assert.match(tasksSrc4, /questData\.ageMs\(\) > staleMs/)
+  assert.match(tasksSrc4, /const age = questData\.ageMs\(\)/)
+  assert.match(tasksSrc4, /const stale = age > staleMs/)
 })
 
 console.log(`\n${passed} tests passed`)

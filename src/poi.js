@@ -75,6 +75,13 @@ function installBus() {
   })
   window.addEventListener('game.start', () => {
     log.info('检测到游戏页面加载')
+    // A new session invalidates the quest board: dailies may have reset, weeklies rolled over.  Keeping
+    // the old rows made the plugin report "全部完成" on a client whose dailies were untouched.
+    try {
+      require('./quest-data').resetCache()
+    } catch (err) {
+      console.error('[kan-auto] quest cache reset failed', err)
+    }
   })
 }
 
