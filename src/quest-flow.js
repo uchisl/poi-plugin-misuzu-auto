@@ -377,6 +377,7 @@ async function runOne(options = {}) {
       freeSlots: questData.freeSlots(),
       maxAccept: options.maxAccept || 1,
       types: questData.ACCEPT_TYPES,
+      categories: questData.USABLE_CATEGORIES,
       preferCategories: questData.preferredCategories(live),
       skip: questData.parseQuestNumbers(live.quest && live.quest.skipQuests),
       meets: no => conditions.allowQuest(no, conditionTable, live),

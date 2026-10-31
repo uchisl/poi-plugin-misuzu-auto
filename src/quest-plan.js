@@ -72,6 +72,8 @@ function plan(quests, options = {}) {
   // is on length rather than truthiness
   const types = Array.isArray(options.types) && options.types.length ? options.types : null
   const prefer = Array.isArray(options.preferCategories) ? options.preferCategories : []
+  const categories =
+    Array.isArray(options.categories) && options.categories.length ? options.categories : null
   // Quest numbers the player has declared un-finishable with the current setup.  Only acceptance is
   // filtered: a quest that is already completed should still be collected, because the reward is free
   // and holding it blocks a slot.
@@ -99,6 +101,10 @@ function plan(quests, options = {}) {
     // quests, never the one-shot ones.  One-shot quests are a fixed list the player works through by
     // hand; accepting them automatically just fills the six slots with quests nothing here finishes.
     .filter(quest => !types || types.includes(Number(quest.type)))
+    // Categories the plugin can actually finish.  演習 quests are excluded here rather than in the
+    // caller so a manual run and an automatic one cannot disagree: the exercise screen is never opened,
+    // so accepting one only parks it in a slot until it expires.
+    .filter(quest => !categories || categories.includes(Number(quest.category)))
     // `preferCategories` moves the categories a switched-on feature will actually be working on to
     // the front.  An expedition quest is worth a slot while expeditions run, because that is what
     // completes it; the same quest with only 出击 on would just occupy a slot.

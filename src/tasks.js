@@ -457,6 +457,8 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         // daily and weekly only: the one-shot quests are a list the player works through by hand,
         // and accepting them here just fills the six slots with quests nothing in this plugin finishes
         types: acceptTypes,
+        // and only the categories the plugin can finish at all — 演習 quests would never progress
+        categories: questData.USABLE_CATEGORIES,
         // categories that a switched-on feature will actually be working on, first
         preferCategories: questData.preferredCategories(ctx.settings),
         // a hard "never take this one"

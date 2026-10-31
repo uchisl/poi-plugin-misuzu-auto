@@ -55,10 +55,10 @@ const TYPE = {
 const CATEGORY = {
   1: '編成',
   2: '出撃',
-  3: '遠征',
-  4: '補給',
-  5: '工廠',
-  6: '改修',
+  3: '演習',
+  4: '遠征',
+  5: '補給',
+  6: '工廠',
   7: '改装',
   8: '出撃',
   9: '出撃',
@@ -67,16 +67,32 @@ const CATEGORY = {
 }
 
 /**
+ * Categories this plugin can actually finish.
+ *
+ * 演習 (3) is excluded outright: exercises are a separate screen with their own opponent list, and
+ * nothing here touches them.  Accepting an exercise quest just parks it in one of the six slots until
+ * it expires — measured, that is exactly what happened: #303「演習」で練度向上！ was accepted while
+ * only expeditions were running.
+ *
+ * 編成 (1) is excluded for the same reason: the composition flow serves expedition requirements, not
+ * the composition quests.
+ *
+ * @param {number} category
+ * @returns {boolean}
+ */
+const USABLE_CATEGORIES = [2, 4, 5, 8, 9, 10]
+
+/**
  * The quest categories worth accepting, given what the plugin has switched on.
  *
  * A quest is finished by doing the thing it is about, so it only deserves one of the six slots while
- * that thing is actually running. An 遠征 quest is completed by expeditions; the same quest with only
+ * that thing is actually running.  An 遠征 quest is completed by expeditions; the same quest with only
  * 出击 enabled would sit in a slot until it expired.
  *
- * 補給 comes first: the pre-sortie resupply and the dock work both happen before a sortie, so a quest
- * they complete is the cheapest one to carry.
- *
- * `api_category`: 1 編成, 2 出撃, 3 遠征, 4 補給, 5 工廠, 6 改修, 7 改装, 8-10 出撃, 11 改修.
+ * The numbers are the client's, read off the live data rather than assumed — `api_category` is
+ * 1 編成, 2 出撃, 3 演習, 4 遠征, 5 補給, 6 工廠, 7 改装, 8-10 出撃, 11 改修.  An earlier version of
+ * this function had them shifted by one, which made it prefer 演習 quests while believing it was
+ * preferring expeditions.
  *
  * @param {object} settings
  * @returns {number[]}
@@ -84,8 +100,10 @@ const CATEGORY = {
 function preferredCategories(settings) {
   const out = []
   const on = name => Boolean(settings && settings[name] && settings[name].enabled)
-  if (on('sortie') || on('repair')) out.push(4)
-  if (on('expedition')) out.push(3)
+  // 補給 (5) first: the pre-sortie resupply and the dock work both happen before a sortie, so a quest
+  // they complete is the cheapest one to carry
+  if (on('sortie') || on('repair')) out.push(5)
+  if (on('expedition')) out.push(4)
   if (on('sortie')) out.push(2, 8, 9, 10)
   return out
 }
@@ -249,6 +267,7 @@ module.exports = {
   TYPE,
   CATEGORY,
   ACCEPT_TYPES,
+  USABLE_CATEGORIES,
   preferredCategories,
   parseQuestNumbers,
   label,

@@ -62,7 +62,7 @@ test('names are readable and never empty', () => {
   assert.strictEqual(typeName({ type: 1 }), 'daily')
   assert.strictEqual(typeName({ type: 2 }), 'weekly')
   assert.strictEqual(typeName({ type: 3 }), 'monthly')
-  assert.strictEqual(categoryName({ category: 3 }), '遠征')
+  assert.strictEqual(categoryName({ category: 3 }), '演習', 'measured: #303 is a 演習 quest')
 })
 
 console.log('ordering')
@@ -180,7 +180,7 @@ test('quests matching a switched-on feature come first', () => {
   // until it expired
   const quests = [
     { no: 101, state: 1, type: 1, category: 2, title: 'sortie' },
-    { no: 102, state: 1, type: 1, category: 3, title: 'expedition' },
+    { no: 102, state: 1, type: 1, category: 4, title: 'expedition' },
   ]
   const expeditionFirst = plan(quests, {
     freeSlots: 6,
@@ -201,9 +201,10 @@ test('quests matching a switched-on feature come first', () => {
 
 test('the resupply category leads, because it is finished before a sortie', () => {
   const prefs = preferredCategories({ sortie: { enabled: true }, expedition: { enabled: true } })
-  assert.strictEqual(prefs[0], 4, '補給 comes first')
-  assert.ok(prefs.includes(3), '遠征 is there while expeditions run')
+  assert.strictEqual(prefs[0], 5, '補給 comes first')
+  assert.ok(prefs.includes(4), '遠征 is there while expeditions run')
   assert.ok(prefs.includes(2), 'and 出撃 while sorties run')
+  assert.ok(!prefs.includes(3), '演習 is never preferred — the plugin does not do exercises')
 })
 
 test('nothing is preferred when nothing is switched on', () => {
