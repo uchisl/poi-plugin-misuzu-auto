@@ -334,22 +334,22 @@ test('the confirm tap is where the player said', () => {
   assert.strictEqual(Number(m[2]), 600)
 })
 
-test('both an accept and a collect dismiss it', () => {
-  // In a batch the next row is pressed straight after; without this the press lands on the dialog and
-  // the second quest silently does not get taken.
+test('only a collect has a dialog to dismiss', () => {
+  // Measured: accepting is a single press with nothing to confirm.  Tapping the confirm spot after an
+  // accept would put a click into the list for no reason, which in a batch can land on a row.
   const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
   const claimAt = src.indexOf('async function claimReward')
   const acceptAt = src.indexOf('async function acceptQuest')
   const claimBody = src.slice(claimAt, acceptAt)
   const acceptBody = src.slice(acceptAt, src.indexOf('async function', acceptAt + 20))
   assert.match(claimBody, /await dismissConfirm\(\)/, 'after collecting')
-  assert.match(acceptBody, /await dismissConfirm\(\)/, 'after accepting')
+  assert.ok(!acceptBody.includes('dismissConfirm'), 'never after accepting')
 })
 
-test('the dismissal happens only once the quest has actually changed', () => {
+test('the dismissal happens only once the reward has actually arrived', () => {
   // dismissing a dialog that is not up would put a click into the list
   const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
-  const at = src.indexOf('async function acceptQuest')
+  const at = src.indexOf('async function claimReward')
   const body = src.slice(at, src.indexOf('async function', at + 20))
   const waitAt = body.indexOf('waitForQuestState')
   const dismissAt = body.indexOf('dismissConfirm')
