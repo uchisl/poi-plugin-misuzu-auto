@@ -94,62 +94,97 @@ function installQuestWatcher() {
  */
 async function openQuestScreen() {
   installQuestWatcher()
-  const before = Date.now()
 
-  // Confirm the port is actually up before pressing anything.  Measured: the click went out one second
-  // after the game finished loading, the port had not drawn yet, and pressing 任務 did nothing — the
-  // whole attempt then ended as "没有收到任务列表".  A wait for the screen is a wait for the right
-  // condition; a fixed sleep is a guess.
+  // Confirm the port is up before pressing anything.  Measured: a click went out one second after the
+  // game finished loading, the port had not drawn, and pressing 任務 did nothing.
   const port = await require('./sortie-flow').portIsShowing().catch(() => false)
   if (!port) {
     const home = await require('./expedition-flow').returnToPort().catch(() => ({ ok: false }))
     if (!home.ok) return { ok: false, reason: '打开任务界面前没能确认在母港' }
   }
-  await pacing.pause(400)
-  await tap(questUi.QUEST_ENTRY, '母港「任務」')
 
-  // Wait for the screen rather than for a fixed time.  The artwork dismissal is what makes the client
-  // request its list, so the dismissal has to happen *after* the screen is up — pressing it at a fixed
-  // 1.2 s later landed on the port instead and did nothing.
-  await pacing.pause(1600)
+  // Clear any expedition report *before* pressing 任務.
+  //
+  // This is the whole reason the press used to fail.  While a report is pending the port treats a tap
+  // anywhere as "collect it", so pressing 任務 is consumed by the report and the quest screen never
+  // opens — no list arrives, and the log said "没有收到任务列表" while the press had in fact been
+  // swallowed.  The pending state is knowable from data (a fleet whose mission state is 2), so it is
+  // cleared first rather than discovered afterwards.
+  const expedition = require('./expedition-flow')
+  const pending = (poi.getFleets() || []).filter(deck => poi.fleetMission(deck).state === 2)
+  if (pending.length) {
+    log.debug(`有 ${pending.length} 个远征报告待领取，先收掉再打开任务界面`)
+    for (const deck of pending) {
+      // eslint-disable-next-line no-await-in-loop
+      await expedition.recall(Number(deck.api_id)).catch(() => ({}))
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(600)
+  }
 
-  // Dismiss the artwork, then wait for the response it triggers.  A missing response means the press
-  // did not land: the screen may not have been ready, or the press fell outside the artwork area.  So
-  // it is retried instead of being reported as "no list" — measured at 05:32, where a single dismissal
-  // at the wrong moment produced exactly that failure while the screen was in fact open.
-  const waited = []
+  let pressedAt = 0
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    // Before pressing again, check whether the previous press in fact worked.  A retry is aimed at the
+    // port's 任務 button; with the quest screen already up, that coordinate is the middle of the list.
+    if (attempt > 0 && lastList && lastList.at >= pressedAt) {
+      // eslint-disable-next-line no-await-in-loop
+      await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(questUi.QUEST_DISMISS_MS)
+      return { ok: true, listed: true }
+    }
+
+    const before = Date.now()
+    pressedAt = before
     // eslint-disable-next-line no-await-in-loop
-    await tap(questUi.QUEST_DISMISS_TAP, `关闭任务页立绘 ${attempt + 1}/3`)
+    await pacing.pause(attempt === 0 ? 400 : 1200)
     // eslint-disable-next-line no-await-in-loop
-    const deadline = Date.now() + 3500
+    await tap(questUi.QUEST_ENTRY, `母港「任務」 ${attempt + 1}/3`)
+
+    // Wait for the screen to announce itself.  The packet is the proof: a press that was swallowed
+    // produces no list, and the difference between "swallowed" and "slow" is what the wait detects.
+    // eslint-disable-next-line no-await-in-loop
+    const deadline = Date.now() + 5000
+    let listed = false
     while (Date.now() < deadline) {
-      if (lastList && lastList.at >= before) return { ok: true, listed: true }
+      if (lastList && lastList.at >= before) { listed = true; break }
       // eslint-disable-next-line no-await-in-loop
       await sleep(200)
     }
-    waited.push(attempt + 1)
-    // the screen may simply still be animating; give it longer each time
+
+    if (listed) {
+      // The artwork covers the rows, so it has to go before any row is pressed — but only now, when
+      // there is provably something underneath it.
+      // eslint-disable-next-line no-await-in-loop
+      await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(questUi.QUEST_DISMISS_MS)
+      return { ok: true, listed: true }
+    }
+
+    // No list.  Two possibilities, and they need different answers:
+    //   - still at the port, because another report came back during the wait → collect and retry
+    //   - on the quest screen but the client stayed quiet → retry the press
     // eslint-disable-next-line no-await-in-loop
-    await pacing.pause(900 + attempt * 700)
+    const stillPort = await require('./sortie-flow').portIsShowing().catch(() => false)
+    const late = (poi.getFleets() || []).filter(deck => poi.fleetMission(deck).state === 2)
+    if (stillPort && late.length) {
+      log.debug(`点「任務」被远征报告截走（第 ${attempt + 1} 次），先收报告`)
+      for (const deck of late) {
+        // eslint-disable-next-line no-await-in-loop
+        await expedition.recall(Number(deck.api_id)).catch(() => ({}))
+      }
+    } else {
+      log.debug(`任务界面没有响应（第 ${attempt + 1} 次），重试点「任務」`)
+    }
   }
 
-  // Still nothing: say so plainly.  The caller treats this as a failure rather than carrying on with a
-  // list it does not have — the row-to-quest mapping depends on being current, and pressing rows from
-  // a stale mapping accepts quests nobody asked for.
-  log.warn(`任务界面已打开但没收到任务列表（重试 ${waited.length} 次），可能是点击没落在立绘上`)
-  return { ok: true, listed: false }
+  return {
+    ok: true,
+    listed: false,
+  }
 }
 
-/**
- * Ask for a fresh quest list by opening the quest screen.
- *
- * There is no way to request the list directly; the client asks for it when the screen is
- * opened.  A short wait follows for the response, because the screen is drawn before the
- * data arrives.
- *
- * @returns {Promise<{ok: boolean, quests?: object[], reason?: string}>}
- */
 async function refreshQuestList(timeoutMs = 6000) {
   const opened = await openQuestScreen()
   if (!opened.ok) return { ok: false, reason: opened.reason }

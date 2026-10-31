@@ -597,7 +597,12 @@ async function waitForSlot(deckId, slotIndex, previousId, timeoutMs = 8000) {
  *
  * @param {number} slotIndex 0-based slot
  */
-async function openPicker(slotIndex) {
+async function openPicker(
+slotIndex) {
+  // A pending expedition report swallows the next tap anywhere on the port, so collect it
+  // first — otherwise the press below lands on the report and the screen never opens.
+  await require('./expedition-flow').clearPendingReports().catch(() => {})
+
   const slot = FORMATION_UI.slots[slotIndex]
   if (!slot) return { ok: false, reason: `没有第 ${slotIndex + 1} 号位的坐标` }
   await tap(slot, `第 ${slotIndex + 1} 号位`)

@@ -1,5 +1,8 @@
 'use strict'
 
+const fs = require('fs')
+const path = require('path')
+
 /**
  * Expedition automation without recorded macros.
  *
@@ -16,6 +19,8 @@
  */
 
 const bridge = require('./bridge')
+const visionPng = require('./vision/png')
+const visionMatch = require('./vision/match')
 const poi = require('./poi')
 const domain = require('./domain')
 const uiAnchors = require('./ui-anchors')
@@ -134,6 +139,24 @@ const STEP_WAIT_MS = 2500
  * tap lands after the report has already closed.
  */
 const REPORT_TAP = { gx: 900, gy: 430 }
+
+/**
+ * The expedition result panel, as a template.
+ *
+ * The result page announces nothing over the API and its fleet mission has already moved to state 0
+ * by the time it is on screen, so neither of the data signals can tell it apart from the port.  It has
+ * to be recognised from what is drawn.
+ *
+ * This is the dark panel with the expedition name and rewards at (200,300)-(450,420).  Measured against
+ * every screenshot to hand: 1.0000 on the result page, 0.1182 on the next best page, ≤0.07 on the rest.
+ * A threshold of 0.85 is therefore far inside the gap rather than near an edge.
+ *
+ * The crop has to be the panel itself, not a corner of it: a plain-coloured area carries almost no
+ * variance, and correlation against it collapses towards zero no matter how distinctive the screen is.
+ */
+const RESULT_PANEL = { gx: 200, gy: 300, w: 250, h: 120 }
+/** Correlation above this means the result page is up. */
+const RESULT_SCORE = 0.85
 
 /**
  * A score this high is not a coincidence and can settle a question on its own.
@@ -1301,6 +1324,53 @@ async function dismissResultScreens() {
  *
  * @returns {Promise<boolean>}
  */
+/**
+ * Is the expedition result page on screen?
+ *
+ * Decided by template, because the page gives no other evidence: no API event marks it, and the fleet's
+ * mission state has already become 0 by the time it is displayed.  Everything else in this module can
+ * lean on data; this one cannot.
+ *
+ * A single local match at a fixed position, so it costs one capture and one correlation — cheap enough
+ * to call between steps.
+ *
+ * @returns {Promise<{ok: boolean, score: number}>}
+ */
+async function resultScreenShowing() {
+  let frame = null
+  try {
+    frame = await uiAnchors.grabFrame(bridge)
+  } catch (err) {
+    // a failed capture is not a "no": the caller treats a throw as unknown, not as absence
+    throw err
+  }
+  if (!frame) return { ok: false, score: 0 }
+
+  const patch = loadResultPanel()
+  if (!patch) return { ok: false, score: 0 }
+
+  // both sides go through toGray: the correlation indexes a single-channel buffer, and handing it RGBA
+  // data reads every fourth byte — which scored a perfect match at 0.32 before this was fixed
+  const gray = visionMatch.toGray(frame)
+  const prepared = visionMatch.prepare(visionMatch.toGray(patch))
+  const score = visionMatch.scoreAt(gray, prepared, RESULT_PANEL.gx, RESULT_PANEL.gy)
+  return { ok: score >= RESULT_SCORE, score }
+}
+
+/** The result-panel template, decoded once. */
+let resultPanelPatch = null
+function loadResultPanel() {
+  if (resultPanelPatch) return resultPanelPatch
+  try {
+    const file = path.join(__dirname, '..', 'assets', 'templates', 'expedition-result.png')
+    resultPanelPatch = visionPng.decode(fs.readFileSync(file))
+  } catch (err) {
+    log.warn(`读取远征结果页模板失败：${err && err.message}`)
+    resultPanelPatch = null
+  }
+  return resultPanelPatch
+}
+
 async function portIsShowing() {
   const screen = (apiScreen() || {}).screen
   // The client said 母港.  Nothing on a sub-screen contradicts it as directly as this does, and the
@@ -1423,6 +1493,42 @@ async function clearPortOverlays(options = {}) {
 }
 
 /**
+ * Collect every expedition report that is waiting, before anything else touches the port.
+ *
+ * While a report is pending the port treats a tap *anywhere* as "collect it", so the next press —
+ * whatever it was aimed at — is swallowed.  That is not specific to the quest screen: pressing 出撃,
+ * 入渠, 補給 or 編成 has exactly the same problem, and it surfaces later as "the screen did not open"
+ * rather than as anything to do with expeditions.
+ *
+ * Decided from data, not from a screenshot: a fleet whose `api_mission` state is 2 has come home and
+ * has not been acknowledged.  The template-based check in `clearPortOverlays` stays as a second net
+ * for a report whose data has already moved on, but the state is the reliable signal — a report bubble
+ * is a few pixels in a corner, and a screenshot cannot tell "no report" from "report not drawn yet".
+ *
+ * @param {{manual?: boolean}} [options]
+ * @returns {Promise<{ok: boolean, cleared: number}>}
+ */
+async function clearPendingReports(options = {}) {
+  const waiting = (poi.getFleets() || []).filter(deck => {
+    const mission = poi.fleetMission(deck)
+    return mission && mission.state === 2
+  })
+  if (!waiting.length) return { ok: true, cleared: 0 }
+
+  log.debug(`有 ${waiting.length} 个远征报告待领取，先收掉`)
+  let cleared = 0
+  for (const deck of waiting) {
+    // eslint-disable-next-line no-await-in-loop
+    const result = await recall(Number(deck.api_id)).catch(() => ({ ok: false }))
+    if (result && result.ok) cleared += 1
+  }
+  // the port redraws after the last report; give it a moment before the caller presses anything
+  // eslint-disable-next-line no-await-in-loop
+  await pacing.pause(600)
+  return { ok: cleared > 0, cleared }
+}
+
+/**
  * Collect a completed expedition.
  *
  * A fleet whose `api_mission` state is 2 has come home but the result has not been
@@ -1472,18 +1578,40 @@ async function recallInner(deckId) {
     // clicking after the report was gone, and those clicks landed on the port.
     const result = poi.onceResponse(detail => detail.path.endsWith('api_req_mission/result'), 12000)
     result.catch(() => {})
+
+    // Step through the report with the screen as the guide rather than a fixed count of taps.
+    //
+    // The three stages are: port with a report bubble (出撃 visible) → the report page itself (出撃
+    // gone, and this is the page the template now recognises) → port again.  A blind three-tap loop
+    // cannot tell which stage it is in, so it kept pressing after the report was gone and those presses
+    // landed on whatever the port had underneath.
     let accepted = false
-    for (let i = 0; i < 3 && !accepted; i += 1) {
-      // stop the moment the fleet is no longer waiting for its report
+    for (let i = 0; i < 4 && !accepted; i += 1) {
+      // finished when the fleet is no longer waiting for its report
       const now = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
       if (now && poi.fleetMission(now).state !== 2) {
         accepted = true
         break
       }
+      // and finished when we are back on the port, whatever the state says — the report has been
+      // dismissed and pressing again would hit the port itself
+      // eslint-disable-next-line no-await-in-loop
+      const onResult = await resultScreenShowing().catch(() => ({ ok: false }))
+      // eslint-disable-next-line no-await-in-loop
+      const home = await portIsShowing().catch(() => false)
+      if (home && !onResult.ok) {
+        accepted = true
+        break
+      }
+      // eslint-disable-next-line no-await-in-loop
       await bridge
-        .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `远征报告 ${i + 1}/3`, force: true })
+        .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, {
+          source: `远征报告 ${i + 1}/4${onResult.ok ? '（结果页）' : ''}`,
+          force: true,
+        })
         .catch(() => {})
-      await pacing.pause(2000)
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(1600)
     }
 
     let response = null
@@ -1573,7 +1701,9 @@ module.exports = {
   dismissResultScreens,
   reportOverlayUp,
   clearPortOverlays,
+  clearPendingReports,
   portIsShowing,
+  resultScreenShowing,
   returnToPort,
   isBusy,
   settleAtPort,

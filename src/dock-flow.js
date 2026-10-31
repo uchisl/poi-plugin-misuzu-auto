@@ -294,6 +294,10 @@ async function tap(point, label) {
 
 /** Get from the port into the docking screen. */
 async function goToDock(maxSteps = 6) {
+  // A pending expedition report swallows the next tap anywhere on the port, so collect it first —
+  // otherwise pressing 入渠 lands on the report and the dock screen never opens.
+  await require('./expedition-flow').clearPendingReports().catch(() => {})
+
   let clicks = 0
   for (let i = 0; i < maxSteps; i += 1) {
     // Only `api_get_member/ndock` proves we arrived — the dock screen has no element

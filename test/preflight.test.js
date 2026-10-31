@@ -426,13 +426,30 @@ test('the port is confirmed before the quest button is pressed', () => {
   )
 })
 
-test('the artwork dismissal is retried, and each attempt waits for the response', () => {
-  // "a missing response means the press did not land" — so it is retried rather than reported once
+test('the list is awaited first and the artwork dismissed only afterwards', () => {
+  // The artwork covers the list but does not stop the client sending it, so the packet is the proof
+  // that the press worked.  Dismissing first solved the wrong problem: with no screen up there was
+  // nothing to dismiss, and the tap went into the port while the log blamed a missing list.
   const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
   const at = qf.indexOf('async function openQuestScreen')
   const body = qf.slice(at, qf.indexOf('async function refreshQuestList', at))
   assert.match(body, /for \(let attempt = 0; attempt < 3/, 'three attempts')
-  assert.match(body, /if \(lastList && lastList\.at >= before\) return \{ ok: true, listed: true \}/, 'each waits for the list')
+  // the retry guard has its own dismissal (it fires when the *previous* press turned out to have
+  // worked), so look for the one on the main path, after the wait
+  const waitAt = body.indexOf('if (lastList && lastList.at >= before) { listed = true; break }')
+  assert.ok(waitAt > 0, 'it waits for the list')
+  const dismissAt = body.indexOf('关闭任务页立绘', waitAt)
+  assert.ok(dismissAt > waitAt, 'and dismisses the artwork only after the list has arrived')
+})
+
+test('a retry presses 任務 again rather than the artwork', () => {
+  // a retry aimed at the port's 任務 button lands mid-list when the screen is already up, which would
+  // accept whatever quest sits there
+  const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = qf.indexOf('async function openQuestScreen')
+  const body = qf.slice(at, qf.indexOf('async function refreshQuestList', at))
+  assert.match(body, /if \(attempt > 0 && lastList && lastList\.at >= pressedAt\)/, 'it re-checks first')
+  assert.match(body, /await tap\(questUi\.QUEST_ENTRY, `母港「任務」 \$\{attempt \+ 1\}\/3`\)/)
 })
 
 test('a screen that never answers is reported instead of silently reusing old data', () => {

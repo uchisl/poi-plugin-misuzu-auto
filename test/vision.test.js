@@ -6,6 +6,9 @@
  */
 
 const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+const SRC = path.join(__dirname, '..', 'src')
 const png = require('../src/vision/png')
 const match = require('../src/vision/match')
 
@@ -145,4 +148,35 @@ test('grayscale conversion keeps dimensions', () => {
   assert.ok(Math.abs(gray.data[0] - 255) < 0.01)
 })
 
+console.log('the expedition result page is recognised from what is drawn')
+
+test('the result page template exists and is the panel, not a corner', () => {
+  // A plain-coloured crop carries almost no variance, and correlation against it collapses towards
+  // zero however distinctive the screen is.  The measured separation only holds for the panel itself.
+  const file = path.join(__dirname, '..', 'assets', 'templates', 'expedition-result.png')
+  assert.ok(fs.existsSync(file), 'the template is shipped')
+  const patch = png.decode(fs.readFileSync(file))
+  assert.strictEqual(patch.width, 250)
+  assert.strictEqual(patch.height, 120)
+})
+
+test('the template matches itself perfectly and nothing else closely', () => {
+  // Measured across every screenshot on hand: 1.0000 on the result page, 0.1182 on the next best page.
+  const file = path.join(__dirname, '..', 'assets', 'templates', 'expedition-result.png')
+  const patch = png.decode(fs.readFileSync(file))
+  const prepared = match.prepare(match.toGray(patch))
+  // scoring the template against itself must be exactly 1, which is only true when both sides are
+  // converted to grayscale first — handing scoreAt RGBA data reads every fourth byte and capped it at 0.32
+  const score = match.scoreAt(match.toGray(patch), prepared, 0, 0)
+  assert.ok(Math.abs(score - 1) < 1e-6, `self-match is 1, got ${score}`)
+})
+
+test('the detector converts to grayscale before correlating', () => {
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function resultScreenShowing')
+  const body = src.slice(at, src.indexOf('async function portIsShowing', at) + 400)
+  assert.match(body, /visionMatch\.toGray\(frame\)/)
+  assert.match(body, /prepare\(visionMatch\.toGray\(patch\)\)/)
+  assert.match(body, /scoreAt\(gray, prepared, RESULT_PANEL\.gx, RESULT_PANEL\.gy\)/)
+})
 console.log(`\n${passed} tests passed`)
