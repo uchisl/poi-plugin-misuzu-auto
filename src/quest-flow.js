@@ -216,13 +216,35 @@ async function readTab(key) {
   const before = Date.now()
   await tap({ gx: entry.gx, gy: entry.gy }, `任务分类「${entry.label}」`)
   await pacing.pause(1200)
+
+  /**
+   * The tab's own quests, in the order the screen lays them out.
+   *
+   * The client sends the *whole* board — measured at 124 quests across all five categories — not just
+   * the tab that was clicked.  Returning that list whole was the bug behind accepting the wrong quest:
+   * a row index taken from 124 entries was pressed against a tab showing six, so the press landed on
+   * whatever happened to sit at that offset.  Three of the six daily quests are in the first column of
+   * the board and three are at completely different offsets, so the wrong row was less an edge case
+   * than the usual outcome.
+   *
+   * The order within a type is the order the client lists them, which is what the tab shows.
+   */
+  const local = () => {
+    const all = (lastList && lastList.quests) || []
+    return all.filter(quest => Number(quest.type) === Number(entry.type))
+  }
+
   const deadline = Date.now() + 5000
   while (Date.now() < deadline) {
-    if (lastList && lastList.at >= before) return { ok: true, quests: lastList.quests }
+    if (lastList && lastList.at >= before) return { ok: true, quests: local() }
     await sleep(250)
   }
-  // switching to the category that is already showing sends nothing; the caller's list is
-  // still valid in that case, so this is reported rather than treated as a failure
+  // Switching to the category that is already showing sends nothing, so no new packet arrives even
+  // though the screen did switch.  The list already in hand is still that tab's list, so it is
+  // returned rather than reported as a failure.
+  if (lastList && lastList.quests && lastList.quests.length) {
+    return { ok: true, quests: local(), stale: true }
+  }
   return { ok: false, quests: [], reason: `「${entry.label}」没有返回任务列表` }
 }
 
@@ -417,11 +439,16 @@ async function leaveQuestScreen() {
  * @returns {{tab: string, index: number}|null} the tab key and 0-based index within it
  */
 function locate(quests, target) {
-  const index = quests.findIndex(item => Number(item.no) === Number(target.no))
-  if (index < 0) return null
-  // the tab is chosen by type; 単発 covers the one-off quests, everything else falls to 全部
+  const found = quests.find(item => Number(item.no) === Number(target.no))
+  if (!found) return null
+  // The tab is chosen by type; 単発 covers the one-off quests.
   const entry = questUi.tabForType(target.type)
-  return { tab: entry ? entry.key : 'all', index }
+  const tab = entry ? entry.key : 'all'
+  // The index must be the position *within that tab*: the stored list holds the whole board, so a
+  // position taken from it would be pressed against a tab showing a fraction of those rows.
+  const sameTab = quests.filter(item => Number(item.type) === Number(found.type))
+  const index = sameTab.findIndex(item => Number(item.no) === Number(target.no))
+  return { tab, index: index < 0 ? 0 : index }
 }
 
 /**

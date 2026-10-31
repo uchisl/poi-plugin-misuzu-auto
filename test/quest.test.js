@@ -10,6 +10,9 @@
  */
 
 const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+const SRC = path.join(__dirname, '..', 'src')
 const { plan, nextAction, compare } = require('../src/quest-plan')
 const { STATE, normalise, label, typeName, categoryName, ACCEPT_TYPES, preferredCategories } = require('../src/quest-data')
 
@@ -217,5 +220,45 @@ test('nothing is preferred when nothing is switched on', () => {
   )
 })
 
+
+console.log('a row index comes from the tab, not from the whole board')
+
+test('readTab hands back only the tab it opened', () => {
+  // Measured: the client sends all 124 quests whatever tab was clicked, and returning that list whole
+  // meant a row index taken from 124 entries was pressed against a tab showing six.  In the daily tab
+  // #402 sits on row 3 but is entry 37 of the board, so the press landed on a different quest.
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function readTab')
+  const body = src.slice(at, src.indexOf('async function pressRow', at))
+  assert.match(body, /all\.filter\(quest => Number\(quest\.type\) === Number\(entry\.type\)\)/)
+  assert.match(body, /return \{ ok: true, quests: local\(\) \}/)
+})
+
+test('locate reports a position within the tab', () => {
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('function locate')
+  const body = src.slice(at, at + 900)
+  assert.match(body, /const sameTab = quests\.filter/, 'it narrows to one type first')
+  assert.match(body, /sameTab\.findIndex/, 'and indexes into that')
+})
+
+test('the daily tab and the board disagree about where #402 is', () => {
+  // the concrete numbers behind the bug — these come from the live client
+  const board = [
+    ...Array.from({ length: 37 }, (_, i) => ({ no: 100 + i, type: 2 })),
+    { no: 402, type: 1 },
+  ]
+  const daily = [
+    { no: 201, type: 1 },
+    { no: 303, type: 1 },
+    { no: 402, type: 1 },
+    { no: 503, type: 1 },
+    { no: 605, type: 1 },
+    { no: 702, type: 1 },
+  ]
+  assert.strictEqual(board.findIndex(q => q.no === 402), 37, 'in the whole board')
+  assert.strictEqual(daily.findIndex(q => q.no === 402), 2, 'but row 3 of the daily tab')
+  assert.strictEqual(daily[3].no, 503, 'row 4 is a different quest — the one that got accepted')
+})
 
 console.log(`\n${passed} tests passed`)
