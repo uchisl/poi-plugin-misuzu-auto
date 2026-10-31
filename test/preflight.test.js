@@ -387,4 +387,28 @@ test('the list is re-read only when it has gone stale', () => {
   assert.match(tasksSrc4, /const stale = age > staleMs/)
 })
 
+console.log('the quest list is heard from the start')
+
+test('the quest watcher is installed when the plugin loads', () => {
+  // Measured: the player opened the quest screen and the client sent all 124 quests in one packet
+  // while nothing was listening, because the watcher was only installed by the first automation run.
+  // The plugin then held two quests and announced that the dailies were all finished.
+  const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8')
+  const at = indexSrc.indexOf('function pluginDidLoad')
+  assert.ok(at > 0, 'the load hook exists')
+  const body = indexSrc.slice(at, indexSrc.indexOf('\n}', at))
+  assert.match(body, /installQuestWatcher\(\)/, 'the watcher is installed there')
+  assert.ok(
+    body.indexOf('installQuestWatcher()') < body.indexOf('engine.start()'),
+    'and before the engine can run anything',
+  )
+})
+
+test('a list is only waited for after it has arrived at least once', () => {
+  // Infinity means "never fetched", which is different from "fetched and empty"
+  const questDataSrc = fs.readFileSync(path.join(SRC, 'quest-data.js'), 'utf8')
+  assert.match(questDataSrc, /return fetchedAt \? Date\.now\(\) - fetchedAt : Infinity/)
+  const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  assert.match(tasksSrc4, /const unknown = !relevant\.length \|\| !Number\.isFinite\(age\)/)
+})
 console.log(`\n${passed} tests passed`)

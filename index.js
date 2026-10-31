@@ -23,6 +23,14 @@ function pluginDidLoad() {
   try {
     poi.installBus()
     settings.get()
+
+    // Listen for the quest list from the moment the plugin loads, not from the first time the quest
+    // flow happens to run.  The client sends the whole board when the quest screen is opened, and the
+    // screen is usually opened by the player long before the automation gets there — measured, one
+    // packet of 124 quests arrived while nothing was listening, and the plugin went on believing it
+    // had 2 quests and that the dailies were all finished.
+    require('./src/quest-flow').installQuestWatcher()
+
     engine.start()
     offResponse = poi.onResponse(detail => {
       const path = String((detail && detail.path) || '')

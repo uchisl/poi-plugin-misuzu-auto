@@ -500,10 +500,15 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const age = questData.ageMs()
       const stale = age > staleMs
 
-      // An empty cache proves nothing.  Before the quest screen has been opened this session,
-      // `known()` may hold a handful of rows left over from the previous one — or none — and judging
-      // "全部完成" from that showed the message on a client that had only just started, when the
-      // dailies were in fact untouched.  So: no data, or data of unknown age, means look.
+      // An empty cache proves nothing on its own.  Measured: the client sends the *whole* board in one
+      // `api_get_member/questlist` — 124 quests across all five categories, not one tab — but only when
+      // the quest screen is opened.  Nothing listens for that until it happens, so before the first
+      // opening `known()` holds two rows from the accepted-quest store and no daily or weekly at all.
+      // Judging "全部完成" from that announced the message on a freshly started client whose dailies
+      // were untouched.
+      //
+      // So the test is not "are there rows" but "have we ever looked".  `ageMs()` is Infinity until a
+      // list has arrived; once one has, an empty daily/weekly set means there really is none.
       const unknown = !relevant.length || !Number.isFinite(age)
       if (unknown || stale) {
         return {

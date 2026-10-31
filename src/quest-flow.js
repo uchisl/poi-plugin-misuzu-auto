@@ -51,8 +51,17 @@ let lastList = null
 /**
  * Remember every quest list the client reports.
  *
- * Installed once.  The game sends one of these per tab, and each carries the whole tab in
- * `api_list`, so this is where the row-to-quest mapping comes from.
+ * Installed once, at plugin load.
+ *
+ * Measured: the client sends the *whole* board in a single packet — 124 quests across all five
+ * categories, not one tab at a time — and it only does so when the quest screen is opened.  Installing
+ * this at load rather than on the first automation run matters for exactly that reason: the player
+ * usually opens the screen long before the engine gets there, and a listener added afterwards misses
+ * the packet entirely.  That is what left the plugin holding two quests and announcing that the
+ * dailies were all finished.
+ *
+ * `api_list` is where the row-to-quest mapping comes from: pressing row *n* acts on whatever the
+ * client put there, so the list has to be current.
  */
 function installQuestWatcher() {
   if (installQuestWatcher.done) return
