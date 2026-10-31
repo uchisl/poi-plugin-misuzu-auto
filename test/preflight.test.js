@@ -460,4 +460,37 @@ test('a screen that never answers is reported instead of silently reusing old da
   assert.match(body, /no longer|waiting another six seconds/i, 'it explains why it does not wait again')
   assert.match(body, /ok: false, reason: '没有收到任务列表/)
 })
+console.log('the quest screen is given time to draw')
+
+test('the screen settles after the list arrives, before anything is pressed', () => {
+  // The packet proves the screen opened, not that it finished drawing.  A press sent the instant the
+  // list arrived was swallowed by the artwork still animating in.
+  const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = qf.indexOf('async function openQuestScreen')
+  const body = qf.slice(at, qf.indexOf('async function refreshQuestList', at))
+  const listedAt = body.indexOf('if (listed) {')
+  const settleAt = body.indexOf('QUEST_SETTLE_MS', listedAt)
+  assert.ok(settleAt > listedAt, 'it waits')
+  assert.ok(body.indexOf('QUEST_DISMISS_TAP', listedAt) > settleAt, 'and only then dismisses')
+})
+
+test('a tab is never pressed through the artwork', () => {
+  // Clicking a category sends no request and no response, so a swallowed press cannot be noticed
+  // afterwards — it has to be avoided beforehand.
+  const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = qf.indexOf('async function readTab')
+  const body = qf.slice(at, at + 1400)
+  const dismissAt = body.indexOf('dismissArtworkIfCovering()')
+  const pressAt = body.indexOf('await tap({ gx: entry.gx, gy: entry.gy }')
+  assert.ok(dismissAt > 0, 'the helper is used')
+  assert.ok(pressAt > dismissAt, 'and runs before the tab press')
+})
+
+test('the constant exists and is long enough to matter', () => {
+  const ui = fs.readFileSync(path.join(SRC, 'quest-ui.js'), 'utf8')
+  const m = ui.match(/const QUEST_SETTLE_MS = (\d+)/)
+  assert.ok(m, 'it is defined')
+  assert.ok(Number(m[1]) >= 1000, 'at least a second')
+})
+
 console.log(`\n${passed} tests passed`)

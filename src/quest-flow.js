@@ -153,12 +153,21 @@ async function openQuestScreen() {
     }
 
     if (listed) {
-      // The artwork covers the rows, so it has to go before any row is pressed — but only now, when
-      // there is provably something underneath it.
+      // The packet proves the screen opened, but not that it has finished drawing.  Measured: a press
+      // sent the moment the list arrived was swallowed, because the artwork was still animating in and
+      // the tab strip was not yet hit-testable — the category never changed and no further list came.
+      //
+      // So the order is: list arrives → wait for the screen to settle → dismiss the artwork → wait for
+      // that animation → hand back.  Each pause is a fixed one, because this screen reports nothing
+      // further that could be waited on: switching tabs sends no packet at all.
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(questUi.QUEST_SETTLE_MS)
       // eslint-disable-next-line no-await-in-loop
       await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
       // eslint-disable-next-line no-await-in-loop
       await sleep(questUi.QUEST_DISMISS_MS)
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(questUi.QUEST_SETTLE_MS)
       return { ok: true, listed: true }
     }
 
@@ -209,13 +218,37 @@ async function refreshQuestList(timeoutMs = 6000) {
  * @param {string} key tab key from `quest-ui`
  * @returns {Promise<{ok: boolean, quests: object[], reason?: string}>}
  */
+/**
+ * Make sure the entry artwork is out of the way before pressing anything on the quest screen.
+ *
+ * The illustration that covers the list on entry swallows clicks aimed at the tab strip as well as at
+ * the rows, and this screen reports nothing that would reveal a swallowed press: switching category
+ * sends no request and draws no corner of a packet.  So it is cleared unconditionally before a press
+ * rather than being inferred afterwards.
+ *
+ * Tapping the dismissal spot when no artwork is showing is harmless — it lands on empty background.
+ */
+async function dismissArtworkIfCovering() {
+  await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
+  await sleep(questUi.QUEST_DISMISS_MS)
+  await pacing.pause(questUi.QUEST_SETTLE_MS)
+}
+
 async function readTab(key) {
   const entry = questUi.tab(key)
   if (!entry) return { ok: false, quests: [], reason: `没有「${key}」这个分类` }
   installQuestWatcher()
+
+  // Nothing on this screen announces a tab switch — measured, clicking a category sends no request and
+  // no response.  So the press cannot be confirmed afterwards and has to be right the first time: the
+  // artwork is dismissed, the strip is given a moment to be hit-testable, and only then is the tab
+  // pressed.  Pressing into the artwork left the category unchanged and the flow went on to read the
+  // previous tab's rows.
+  await dismissArtworkIfCovering()
+
   const before = Date.now()
   await tap({ gx: entry.gx, gy: entry.gy }, `任务分类「${entry.label}」`)
-  await pacing.pause(1200)
+  await pacing.pause(questUi.QUEST_SETTLE_MS)
 
   /**
    * The tab's own quests, in the order the screen lays them out.

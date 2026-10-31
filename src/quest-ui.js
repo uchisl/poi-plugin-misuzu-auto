@@ -39,6 +39,16 @@ const QUEST_DISMISS_TAP = { gx: 100, gy: 550 }
 const QUEST_DISMISS_MS = 2500
 
 /**
+ * How long to let the screen settle before pressing anything on it.
+ *
+ * The list packet proves the screen opened but not that it finished drawing, and this screen reports
+ * nothing else — a category switch sends no request and no response.  Measured: a press sent as soon
+ * as the list arrived was swallowed by the artwork still animating in, the category never changed, and
+ * the flow then read the previous tab's rows.
+ */
+const QUEST_SETTLE_MS = 1500
+
+/**
  * The quest screen's own 母港 button.
  *
  * It is in the bottom-left corner of *this* screen, not the port's 母港 button — which
@@ -126,6 +136,7 @@ module.exports = {
   QUEST_ENTRY,
   QUEST_DISMISS_TAP,
   QUEST_DISMISS_MS,
+  QUEST_SETTLE_MS,
   QUEST_HOME,
   QUEST_TABS,
   QUEST_ROWS,
