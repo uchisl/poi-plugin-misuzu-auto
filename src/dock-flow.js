@@ -64,6 +64,16 @@ const DOCK_UI = {
 }
 
 /**
+ * Rows the ship picker shows at once.
+ *
+ * Measured from the click that went wrong: the list starts at y = 205 and steps 45 pixels, so row 11
+ * would already sit at 655 and row 13 at 745 — past the 720-pixel canvas.  The picker does not scroll,
+ * it pages, exactly like the composition screen's picker, which is why the same pager module is used
+ * here.
+ */
+const SHIP_ROWS_PER_PAGE = 10
+
+/**
  * How long the instant-repair animation runs.
  *
  * The dock row ignores input while it plays, so the next ship must not be pressed into this window.
@@ -212,6 +222,54 @@ function repairListRow(shipId, thresholdPercent) {
   return rows.findIndex(ship => Number(ship.id) === Number(shipId))
 }
 
+/**
+ * Turn the ship picker to a given page.
+ *
+ * Same pager, same logic as the composition flow: read the five visible page numbers, work out which
+ * slot holds the wanted page, press it, re-read to confirm.  The dock list and the composition list
+ * are the same widget, so this is reuse rather than a second implementation.
+ *
+ * @param {number} page 1-based
+ * @returns {Promise<{ok: boolean, reason?: string}>}
+ */
+async function goToShipPage(page) {
+  const pager = require('./formation-pager')
+  for (let guard = 0; guard < 5; guard += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
+    if (!frame) return { ok: false, reason: '抓不到画面' }
+    const bar = pager.readPager(frame)
+    if (!bar || !bar.leftPage) {
+      // a freshly opened picker is always on page 1, so that answer is safe; anything else is not
+      if (page === 1) return { ok: true }
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(700)
+      continue
+    }
+    if (bar.currentPage === page) return { ok: true }
+
+    const slot = pager.slotForPage(bar, page)
+    if (slot < 0) {
+      // outside the five shown: step the bar towards it and re-read
+      const forward = page > bar.currentPage
+      const step = forward ? pager.PAGER.xs.length - 1 : 0
+      // eslint-disable-next-line no-await-in-loop
+      await tap(
+        { gx: pager.PAGER.xs[step], gy: pager.PAGER.y },
+        `翻页到第 ${bar.leftPage + step} 页`,
+      )
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(1200)
+      continue
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await tap({ gx: pager.PAGER.xs[slot], gy: pager.PAGER.y }, `点页码 → 第 ${page} 页`)
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(1200)
+  }
+  return { ok: false, reason: `翻页没有到达第 ${page} 页` }
+}
+
 /** Is the game showing the dock screen? */
 async function detectDockScreen() {
   // No anchors are needed: the dock screen is recognised by whether the fleet
@@ -340,11 +398,26 @@ async function dockShip(slot, thresholdPercent, options = {}) {
   await tap(slotPoint, `入渠栏位 ${slot}`)
   await pacing.pause(1400)
 
+  // The picker pages; it does not scroll.  Pressing the raw index put row 13 at y = 745, past the
+  // bottom of the 720-pixel canvas, so the click landed nowhere and the repair reported "入渠后游戏
+  // 数据没有出现该舰娘".  Turn to the right page first, then use the row's position within it.
+  const page = Math.floor(row / SHIP_ROWS_PER_PAGE) + 1
+  const rowOnPage = row % SHIP_ROWS_PER_PAGE
+  if (page > 1) {
+    const turned = await goToShipPage(page)
+    if (!turned.ok) {
+      return { ok: false, reason: `翻到第 ${page} 页失败：${turned.reason || '未知原因'}` }
+    }
+  }
+
   const rowPoint = {
     gx: DOCK_UI.shipList1.gx,
-    gy: DOCK_UI.shipList1.gy + row * DOCK_UI.shipRowPitch,
+    gy: DOCK_UI.shipList1.gy + rowOnPage * DOCK_UI.shipRowPitch,
   }
-  await tap(rowPoint, `选择列表第 ${row + 1} 行：${target.name}`)
+  await tap(
+    rowPoint,
+    `选择列表第 ${rowOnPage + 1} 行（第 ${page} 页）：${target.name}`,
+  )
   await pacing.pause(1200)
 
   await tap(DOCK_UI.confirm, '入渠開始')
