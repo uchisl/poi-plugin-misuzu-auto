@@ -287,4 +287,41 @@ test('a wrong row is reported before the state check runs', () => {
   assert.ok(mismatchAt < stateAt, 'the mismatch check comes first')
 })
 
+console.log('a mis-press is undone, not just reported')
+
+test('the wrong quest is cancelled from the 進行中 tab', () => {
+  // It has moved to in-progress, so it is no longer in the tab it came from — cancelling has to happen
+  // where it now is.
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function undoAndRelocate')
+  const body = src.slice(at, src.indexOf('async function acceptQuest', at))
+  assert.match(body, /await readTab\('inProgress'\)/, 'it switches to 進行中')
+  assert.match(body, /await pressRow\(row, `取消 #/, 'and presses that row')
+})
+
+test('only one corrected attempt is made', () => {
+  // a second wrong press would take another quest off the board for no reason
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function acceptQuest')
+  const body = src.slice(at, src.indexOf('async function claimReward', at))
+  assert.match(body, /acceptQuest\(quest, fixed\.index, \{ retry: false \}\)/, 'the retry is marked')
+  assert.match(body, /if \(options\.retry === false\)/, 'and cannot recurse further')
+})
+
+test('the measured offset is reported, so a systematic error is visible', () => {
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function undoAndRelocate')
+  const body = src.slice(at, src.indexOf('async function acceptQuest', at))
+  assert.match(body, /const offset = inTab - pressedIndex/)
+  assert.match(body, /偏移/)
+})
+
+test('the tab that has no type is not filtered into emptiness', () => {
+  // '全部' and '進行中' carry type null; filtering by null returned nothing and the tab looked empty
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('const local = () => {')
+  const body = src.slice(at, at + 400)
+  assert.match(body, /if \(entry\.type === null \|\| entry\.type === undefined\) return all/)
+})
+
 console.log(`\n${passed} tests passed`)

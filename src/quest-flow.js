@@ -262,8 +262,11 @@ async function readTab(key) {
    *
    * The order within a type is the order the client lists them, which is what the tab shows.
    */
+  // `all` and `inProgress` are not type filters: their entry carries no type, and they show whatever the
+  // client lists.  Filtering those by `null` returned an empty list and made the tab look empty.
   const local = () => {
     const all = (lastList && lastList.quests) || []
+    if (entry.type === null || entry.type === undefined) return all
     return all.filter(quest => Number(quest.type) === Number(entry.type))
   }
 
@@ -416,7 +419,75 @@ async function waitForQuestState(no, expected, timeoutMs = 8000) {
  * @param {object} quest normalised quest
  * @param {number} index its 0-based position in the tab it is shown under
  */
-async function acceptQuest(quest, index) {
+/**
+ * Undo a mis-press and work out where the wanted row really is.
+ *
+ * A quest is accepted and cancelled by the same press in the same place — there is no confirmation
+ * either way — so cancelling is safe: pressing the wrong row twice leaves the board as it was.
+ *
+ * The offset is the useful part.  Because the quest that was actually accepted is known by number, and
+ * its row in the current tab can be found from the list the client sent, the difference between that
+ * row and the one that was pressed says how far off the press was.  One correction is then enough
+ * rather than a search.
+ *
+ * @param {object} wanted the quest that should have been accepted
+ * @param {number} pressedIndex the row that was actually pressed
+ * @param {number} acceptedNo the quest the client says it accepted
+ * @returns {Promise<{ok: boolean, index?: number, reason?: string}>}
+ */
+async function undoAndRelocate(wanted, pressedIndex, acceptedNo) {
+  const accepted = questData.known().find(item => Number(item.no) === Number(acceptedNo))
+  if (!accepted) {
+    return { ok: false, reason: `接取了 #${acceptedNo}，但列表里找不到它，无法取消` }
+  }
+
+  // Where did that quest sit in the tab that was being read?  That is the row the press landed on.
+  const tab = questUi.tabForType(accepted.type)
+  const inTab = questData
+    .known()
+    .filter(item => Number(item.type) === Number(accepted.type))
+    .findIndex(item => Number(item.no) === Number(acceptedNo))
+  if (inTab < 0) {
+    return { ok: false, reason: `接取了 #${acceptedNo}，但在「${tab ? tab.label : accepted.type}」里算不出它的行号` }
+  }
+
+  // It is now in progress, so it has to be cancelled from the 進行中 tab, not from the one it came from.
+  const inProgress = await readTab('inProgress')
+  if (!inProgress.ok) return { ok: false, reason: `取消时读不到進行中列表：${inProgress.reason}` }
+
+  const row = inProgress.quests.findIndex(item => Number(item.no) === Number(acceptedNo))
+  if (row < 0) {
+    // not listed as in progress: it may have been cancelled already, or it completed instantly
+    log.warn(`#${acceptedNo} 不在進行中列表里，跳过取消`)
+  } else {
+    // press twice in the same place: the first accepts nothing, the second cancels
+    const cancelled = await pressRow(row, `取消 #${acceptedNo}（进行中第 ${row + 1} 行）`)
+    if (!cancelled.ok) return { ok: false, reason: `取消 #${acceptedNo} 失败：${cancelled.reason}` }
+    const settled = await waitForQuestState(acceptedNo, questData.STATE.UNSELECTED, 8000)
+    if (!settled.ok) {
+      log.warn(`#${acceptedNo} 取消后状态没有回到未接取：${settled.reason}`)
+    }
+  }
+
+  // Back to the tab that holds the wanted quest, and find its row afresh — the board has changed.
+  const wantedTab = questUi.tabForType(wanted.type)
+  const again = await readTab(wantedTab ? wantedTab.key : 'all')
+  if (!again.ok) return { ok: false, reason: `重新定位时读不到列表：${again.reason}` }
+  const target = again.quests.findIndex(item => Number(item.no) === Number(wanted.no))
+  if (target < 0) {
+    return { ok: false, reason: `取消后列表里找不到 ${questData.label(wanted)}` }
+  }
+
+  // the measured offset is worth recording: a systematic error should show up as the same number
+  const offset = inTab - pressedIndex
+  log.info(
+    `已取消误接的 #${acceptedNo}（它在这个页签是第 ${inTab + 1} 行，按的是第 ${pressedIndex + 1} 行，偏移 ${offset}）；` +
+      `${questData.label(wanted)} 现在在第 ${target + 1} 行`,
+  )
+  return { ok: true, index: target, offset }
+}
+
+async function acceptQuest(quest, index, options = {}) {
   const response = poi.onceResponse(detail => detail && detail.path && detail.path.endsWith('api_req_quest/start'), 12000)
   response.catch(() => {})
   const pressed = await pressRow(index, `接取 ${questData.label(quest)}`)
@@ -444,11 +515,23 @@ async function acceptQuest(quest, index) {
     const other = questData.known().find(item => Number(item.no) === acceptedNo)
     const label = other ? questData.label(other) : `#${acceptedNo}`
     log.warn(`点错了行：想接 ${questData.label(quest)}，实际接取了 ${label}`)
-    return {
-      ok: false,
-      reason: `点错了行：想接 ${questData.label(quest)}，实际接取了 ${label}`,
-      acceptedNo,
+
+    // Every mis-press leaves the board one quest worse off, so it is undone rather than reported and
+    // abandoned — otherwise a row still in progress occupies a slot for a whole period.  Cancelling is
+    // the same press in the same place, with no confirmation on either side, so this is safe.
+    if (options.retry === false) {
+      return { ok: false, reason: `点错了行：想接 ${label === questData.label(quest) ? '' : label}，实际接取了 ${label}`, acceptedNo }
     }
+
+    const fixed = await undoAndRelocate(quest, index, acceptedNo)
+    if (!fixed.ok) {
+      return { ok: false, reason: `点错了行，且没能纠正：${fixed.reason}`, acceptedNo }
+    }
+    // one corrected attempt only: if the row is still wrong the layout is not something this code
+    // understands, and pressing again would keep taking quests off the board
+    const second = await acceptQuest(quest, fixed.index, { retry: false })
+    if (!second.ok) return { ok: false, reason: `纠正后仍然失败：${second.reason}`, acceptedNo }
+    return { ok: true, questNo: quest.no, corrected: true }
   }
 
   // the click may land a moment before the client catches up, hence the wait
