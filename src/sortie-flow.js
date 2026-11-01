@@ -31,6 +31,7 @@ const battleDamage = require('./battle-damage')
 const { resultNextShowing, RESULT_NEXT_AT } = require('./result-next')
 const choiceScreen = require('./choice-screen')
 const { compassShowing, compassTap } = require('./compass-screen')
+const { nodePopupShowing, nodePopupTap } = require('./node-popup')
 const nightScreen = require('./night-screen')
 const sortieScreen = require('./sortie-screen')
 const sortieAreas = require('./data/sortie-areas')
@@ -823,9 +824,33 @@ async function waitForFormationOrBattle(options = {}) {
   })
 
   let compassTaps = 0
+  let popupTaps = 0
+  const maxPopupTaps = options.popupTaps === undefined ? 8 : options.popupTaps
   try {
     while (Date.now() < deadline) {
       if (battleStarted) return { state: 'battle', at: Date.now(), compassTaps }
+
+      // A node that ends without a battle — a resource node, or a dead end — leaves this popup waiting
+      // for a tap.  Nothing used to press it: the loop kept looking for a formation or a compass that
+      // would never come, the deadline ran out, and the run went home.  That is what "進撃 goes straight
+      // back to the port" looked like from outside.
+      //
+      // Checked before the compass on purpose: the popup covers the dial, so a compass reading taken
+      // through it would be a reading of the wrong screen.
+      // eslint-disable-next-line no-await-in-loop
+      const popup = await nodePopupShowing().catch(() => ({ ok: false, score: 0 }))
+      if (popup.ok) {
+        popupTaps += 1
+        if (popupTaps > maxPopupTaps) {
+          return { state: 'timeout', at: Date.now(), reason: '节点弹窗反复出现，仍未推进', compassTaps }
+        }
+        log.info(`节点已通过，点击继续（${popupTaps}）`)
+        // eslint-disable-next-line no-await-in-loop
+        await tap(nodePopupTap(), `节点弹窗 ${popupTaps}`)
+        // eslint-disable-next-line no-await-in-loop
+        await pacing.pause(1200)
+        continue
+      }
 
       // eslint-disable-next-line no-await-in-loop
       const form = await formationScreenShowing()
