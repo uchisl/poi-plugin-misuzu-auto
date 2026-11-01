@@ -295,6 +295,13 @@ function goalsMet(no) {
  * @returns {boolean}
  */
 function readyToCollect(no) {
+  // The deciding fact is whether the player still *holds* the quest.  poi's `activeQuests` is live and
+  // a collected quest leaves it immediately, while the board cache (`seen`) keeps whatever `api_state`
+  // it had when the screen was last read — measured, `#210` stayed at state 3 in the cache after being
+  // collected, and `activeQuests` no longer had it.  Trusting the cached state alone would keep
+  // proposing a reward that was already taken.
+  const active = (poi.getQuests() || {}).activeQuests || {}
+  if (!active[String(no)]) return false
   const quest = known().find(entry => Number(entry.no) === Number(no))
   if (!quest) return false
   if (quest.state !== STATE.IN_PROGRESS && quest.state !== STATE.COMPLETED) return false
