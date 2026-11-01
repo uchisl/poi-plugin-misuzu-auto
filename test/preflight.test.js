@@ -405,11 +405,17 @@ test('the quest watcher is installed when the plugin loads', () => {
 })
 
 test('a list is only waited for after it has arrived at least once', () => {
-  // Infinity means "never fetched", which is different from "fetched and empty"
+  // Infinity means "never fetched", which is different from "fetched and empty".  Only the former is a
+  // reason to open the screen: treating an empty daily/weekly set the same way made a finished period
+  // refresh every sixty seconds, forever, on a board with nothing on it.
   const questDataSrc = fs.readFileSync(path.join(SRC, 'quest-data.js'), 'utf8')
   assert.match(questDataSrc, /return fetchedAt \? Date\.now\(\) - fetchedAt : Infinity/)
   const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
-  assert.match(tasksSrc4, /const unknown = !relevant\.length \|\| !Number\.isFinite\(age\)/)
+  assert.match(tasksSrc4, /const unknown = !Number\.isFinite\(age\)/)
+  assert.ok(
+    !/const unknown = !relevant\.length/.test(tasksSrc4),
+    'an empty set is not treated as "not looked yet"',
+  )
 })
 console.log('the quest screen waits for the client')
 
