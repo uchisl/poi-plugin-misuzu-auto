@@ -545,7 +545,12 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // quests finish in the background and the store reports them as they do.
       // A quest whose goals are all met is ready to collect, whatever `api_state` says — that field only
       // moves when the quest screen is opened, which is the thing this path is trying to avoid needing.
-      const claimable = quests.filter(quest => questData.goalsMet(quest.no))
+      //
+      // `completed()` also insists the quest is one the player actually holds.  Checking the counters
+      // alone is not enough: poi keeps goal records for quests that were never accepted, and one of them
+      // sat at 30/30 — measured, `#404` has `state: undefined` but `mission_success: 30/30`, so the
+      // counters said "claim me" and the flow opened the screen every ten seconds to find nothing.
+      const claimable = questData.completed()
       if (claimable.length) {
         const quest = claimable[0]
         return {

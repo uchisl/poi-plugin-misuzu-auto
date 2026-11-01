@@ -282,10 +282,18 @@ function goalsMet(no) {
 /**
  * Quests that are finished and whose reward has not been taken.
  *
- * Judged by the goal counters rather than `api_state`, for the reason on `goalsMet`.
+ * Judged by the goal counters rather than `api_state`, for the reason on `goalsMet`.  Both live states
+ * count: the client may already report 3 for a quest it knows is finished, or still report 2 for one that
+ * completed in the background — measured, 「艦隊酒保祭り！」 was at 15/15 and reporting 3, while
+ * 「遠征」を１０回 was at 10/10 and still reporting 2.
+ *
+ * A quest that has not been accepted is never collected, whatever its counters say.
  */
 function completed() {
-  return known().filter(quest => quest.state === STATE.IN_PROGRESS && goalsMet(quest.no))
+  return known().filter(
+    quest =>
+      (quest.state === STATE.IN_PROGRESS || quest.state === STATE.COMPLETED) && goalsMet(quest.no),
+  )
 }
 
 /** Quests that are accepted and still running. */

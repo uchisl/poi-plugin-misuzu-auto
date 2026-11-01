@@ -362,7 +362,7 @@ test('the screen is opened only to collect or to accept', () => {
   const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
   const at = tasksSrc4.indexOf("id: 'quest'")
   const body = tasksSrc4.slice(at, tasksSrc4.indexOf("id: 'sparkle'", at))
-  assert.match(body, /questData\.goalsMet\(quest\.no\)/, 'it looks for finished quests by their goal counts')
+  assert.match(body, /questData\.completed\(\)/, 'it asks which quests are ready to collect')
   assert.match(body, /if \(!decision && !firstLook\)/, 'and does nothing when there is neither')
   assert.match(body, /不打开任务界面/, 'saying so rather than idling silently')
 })
