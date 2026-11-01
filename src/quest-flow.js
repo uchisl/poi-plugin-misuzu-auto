@@ -745,7 +745,7 @@ async function runOne(options = {}) {
       skip: questData.parseQuestNumbers(live.quest && live.quest.skipQuests),
       meets: no => conditions.allowQuest(no, conditionTable, live),
       // the same judgement the task makes, so a manual run and an automatic one pick the same quest
-      meetsCollect: quest => questData.goalsMet(quest.no),
+      meetsCollect: quest => questData.readyToCollect(quest.no),
     }
 
     // One pass handles as many quests as the run allows, because every opening of this screen costs a

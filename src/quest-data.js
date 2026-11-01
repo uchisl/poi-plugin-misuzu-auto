@@ -280,20 +280,30 @@ function goalsMet(no) {
 }
 
 /**
- * Quests that are finished and whose reward has not been taken.
+ * Is this quest ready to collect?
  *
- * Judged by the goal counters rather than `api_state`, for the reason on `goalsMet`.  Both live states
- * count: the client may already report 3 for a quest it knows is finished, or still report 2 for one that
- * completed in the background — measured, 「艦隊酒保祭り！」 was at 15/15 and reporting 3, while
- * 「遠征」を１０回 was at 10/10 and still reporting 2.
+ * Both live states count: the client may already report 3 for a quest it knows is finished, or still
+ * report 2 for one that completed in the background — measured, 「艦隊酒保祭り！」 was at 15/15 and
+ * reporting 3, while 「遠征」を１０回 was at 10/10 and still reporting 2.
  *
- * A quest that has not been accepted is never collected, whatever its counters say.
+ * A quest that was never accepted is never collected, whatever its counters say.  poi keeps goal
+ * records for quests the player has only looked at, and those counters can be full: measured, `#218`
+ * sat at 3/3 with `state: 1`, and proposing it for collection opened the quest screen every thirty
+ * seconds to find a quest that was not on the player's list.
+ *
+ * @param {number} no quest number
+ * @returns {boolean}
  */
+function readyToCollect(no) {
+  const quest = known().find(entry => Number(entry.no) === Number(no))
+  if (!quest) return false
+  if (quest.state !== STATE.IN_PROGRESS && quest.state !== STATE.COMPLETED) return false
+  return goalsMet(no)
+}
+
+/** Quests that are finished and whose reward has not been taken. */
 function completed() {
-  return known().filter(
-    quest =>
-      (quest.state === STATE.IN_PROGRESS || quest.state === STATE.COMPLETED) && goalsMet(quest.no),
-  )
+  return known().filter(quest => readyToCollect(quest.no))
 }
 
 /** Quests that are accepted and still running. */
@@ -333,6 +343,7 @@ module.exports = {
   known,
   ageMs,
   completed,
+  readyToCollect,
   goalsMet,
   inProgress,
   freeSlots,

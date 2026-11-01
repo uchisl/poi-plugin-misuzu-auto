@@ -580,9 +580,11 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         preferCategories: questData.preferredCategories(ctx.settings),
         skip: questData.parseQuestNumbers(cfg.skipQuests),
         meets: no => conditions.allowQuest(no, conditionTable, ctx.settings),
-        // A quest whose goal counters are all full is ready to collect even while `api_state` still says
-        // 2.  Handing the judgement in keeps `plan` pure and keeps this path and the flow agreeing.
-        meetsCollect: quest => questData.goalsMet(quest.no),
+        // A quest is ready to collect when its counters are full *and* the player actually holds it.
+        // The counters alone are not enough: poi keeps goal records for quests that were never
+        // accepted, and one of them sat at 3/3 while `state` was 1 — measured, `#218`, which made this
+        // path open the screen every thirty seconds to find nothing.
+        meetsCollect: quest => questData.readyToCollect(quest.no),
       })
 
       if (!decision && !firstLook) {
