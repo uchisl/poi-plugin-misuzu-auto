@@ -69,6 +69,14 @@ const DISPATCH_HOLD_MS = 25000
 let dispatchHoldSince = 0
 
 /**
+ * Whether the "nothing to do" quest line has been logged since there was last something to do.
+ *
+ * A line per tick buries everything else — measured: seventeen identical lines in a row while four
+ * quests were quietly running in the background.
+ */
+let questIdleSaid = false
+
+/**
  * Is there an expedition quest on the board that this run could accept?
  *
  * Deliberately a plain reading of the board rather than a call into the planner: this only needs to
@@ -568,9 +576,13 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       })
 
       if (!decision && !firstLook) {
-        log.debug('没有要接取或领取的任务，不打开任务界面')
+        if (!questIdleSaid) {
+          questIdleSaid = true
+          log.debug('没有要接取或领取的任务，不打开任务界面')
+        }
         return null
       }
+      questIdleSaid = false
 
       const quest = decision && decision.quest
       return {
