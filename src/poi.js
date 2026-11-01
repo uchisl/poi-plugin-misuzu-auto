@@ -2,6 +2,9 @@
 
 const { log } = require('./log')
 
+/** Set once this session's pi_port/port has been seen; see getFleets. */
+let gotPortThisSession = false
+
 /**
  * Thin adapter over poi's renderer runtime:
  *  - redux store access (getStore)
@@ -65,6 +68,7 @@ function installBus() {
   window.addEventListener('game.response', event => {
     const detail = event && event.detail
     if (!detail) return
+    noteResponse(detail)
     for (const listener of Array.from(responseListeners)) {
       try {
         listener(detail)
@@ -75,6 +79,9 @@ function installBus() {
   })
   window.addEventListener('game.start', () => {
     log.info('检测到游戏页面加载')
+    // The store still holds the previous session's fleets; cleared so `getFleets()` reports nothing
+    // until this session's `api_port/port` arrives.
+    forgetSession()
     // A new session invalidates the quest board: dailies may have reset, weeklies rolled over.  Keeping
     // the old rows made the plugin report "全部完成" on a client whose dailies were untouched.
     try {
@@ -129,7 +136,37 @@ function getResourceMap() {
   return out
 }
 
+/**
+ * Has a port response arrived since the game page last started?
+ *
+ * poi's store survives a game reload: `info.fleets` still holds the previous session's fleets, so
+ * "are there fleets?" answers yes while the client sits on the login screen.  Measured: after a restart
+ * this reported four fleets, `gameNotStarted()` said the game was running, the login button was never
+ * pressed, and the quest flow went looking for a port that was not there — pressing 母港 eleven times
+ * into the login screen.
+ *
+ * The flag is cleared when the game page loads and set by `api_port/port`, the packet that carries a
+ * fresh set of fleets.
+ */
+
+/** Note that this session's fleet data has arrived. Call for every response. */
+function noteResponse(detail) {
+  const path = String((detail && detail.path) || '')
+  if (path.endsWith('api_port/port')) gotPortThisSession = true
+}
+
+/** Forget the previous session's data claim, e.g. when the game page reloads. */
+function forgetSession() {
+  gotPortThisSession = false
+}
+
+/**
+ * Fleets, but only when they belong to the current session.
+ *
+ * @returns {object[]} empty until this session's `api_port/port` has been seen
+ */
 function getFleets() {
+  if (!gotPortThisSession) return []
   const fleets = getStore('info.fleets')
   return Array.isArray(fleets) ? fleets.filter(Boolean) : []
 }
@@ -215,6 +252,7 @@ module.exports = {
   getResources,
   getResourceMap,
   getFleets,
+  forgetSession,
   getShips,
   getRepairs,
   getQuests,
