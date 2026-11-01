@@ -525,7 +525,7 @@ test('only expedition-category quests make the dispatch wait', () => {
   // a 出撃 daily must not hold expeditions back — it is finished by sorties, not by dispatches
   const src = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
   const at = src.indexOf('function questWaitingToAccept')
-  const body = src.slice(at, at + 900)
+  const body = src.slice(at, at + 1600)
   assert.match(body, /Number\(quest\.category\) !== EXPEDITION_CATEGORY/)
   assert.match(body, /quest\.state !== questData\.STATE\.UNSELECTED/, 'only unaccepted ones count')
   // the constant lives beside the helper, not inside it
@@ -660,12 +660,12 @@ test('portIsShowing rejects the login screen first', () => {
   // can still hold "port" from before a client reload.
   const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
   const at = src.indexOf('async function portIsShowing')
-  const body = src.slice(at, at + 900)
+  const body = src.slice(at, at + 1600)
   const loginAt = body.indexOf('await gameNotStarted()')
-  const portAt = body.indexOf("screen === 'port'")
+  const buttonAt = body.indexOf('REQUIRED.portSortie')
   assert.ok(loginAt > 0, 'it asks about the login screen')
-  assert.ok(portAt > 0, 'and about the port')
-  assert.ok(loginAt < portAt, 'the login check comes first')
+  assert.ok(buttonAt > 0, 'and looks for the sortie button')
+  assert.ok(loginAt < buttonAt, 'the login check comes first')
 })
 
 console.log(`\n${passed} tests passed`)

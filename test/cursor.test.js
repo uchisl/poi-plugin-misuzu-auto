@@ -97,19 +97,22 @@ test('no flow presses the game without going through its own helper', () => {
 
 console.log('the reason it matters')
 
-test('the port test asks the API before it looks at pixels', () => {
-  // The API cannot be thrown off by an animation, and it is the client's own statement about where
-  // it is.  Measured failure that made this ordering load-bearing: `api_port/port` had arrived while
-  // the template still returned false, so `returnToPort` pressed 母港 a second time and walked off
-  // the port it was already standing on.
+test('the port test needs both the API and the sortie button', () => {
+  // Neither signal is enough alone, and both failures are measured:
+  //
+  //   - the API alone: `apiScreen()` still says "port" while the expedition result page covers the
+  //     screen, so presses aimed at the port land in the artwork
+  //   - the template alone: `api_port/port` arrives before the bottom bar is painted, the template
+  //     returns false, and `returnToPort` walks off the port it was already standing on
+  //
+  // So both are required, and the template is retried once to cover a port that is still painting.
   const expedition = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
   const fn = expedition.slice(expedition.indexOf('async function portIsShowing'))
   const body = fn.slice(0, fn.indexOf('\n}'))
   assert.match(body, /apiScreen\(\)/, 'the API is asked')
-  assert.ok(
-    body.indexOf("screen === 'port'") < body.indexOf('REQUIRED.portSortie'),
-    'and its answer is used before the template fallback',
-  )
+  assert.match(body, /REQUIRED\.portSortie/, 'and the button is looked for')
+  assert.match(body, /if \(hit\.ok\) return true/, 'the button decides')
+  assert.match(body, /pacing\.pause\(500\)/, 'with one retry for a port still painting')
 })
 
 test('the template is still consulted, for screens that announce nothing', () => {

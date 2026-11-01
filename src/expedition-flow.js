@@ -1326,21 +1326,27 @@ async function waitForDeckRefresh(before, timeoutMs = 6000) {
  * is how the flow used to wander into other screens after a fleet came home.
  */
 async function dismissResultScreens() {
-  // The report needs at most a few taps; the cap only guards against a template that
-  // never stops matching.
-  const MAX_TAPS = 5
+  // Taps are issued without asking a template first.
+  //
+  // The old version gated every tap on `reportOverlayUp()`, which matches the result page's artwork.
+  // That artwork differs from expedition to expedition — different name, different rewards — so the
+  // template recognised only the layout it was cut from.  A page it did not match meant zero taps and
+  // the overlay stayed up, swallowing every press aimed behind it: measured, three presses of 任務 went
+  // into the result page and the quest screen never opened.
+  //
+  // Tapping the port's blank spot is harmless: with no overlay it lands on nothing, and it is well clear
+  // of the port's 出撃 button.
+  const MAX_TAPS = 4
   for (let tap = 0; tap < MAX_TAPS; tap += 1) {
-    if (!(await reportOverlayUp())) {
-      if (await portIsShowing()) {
-        log.info(tap === 0 ? '没有报告需要清除，已在母港' : `清除报告 ${tap} 次后回到母港`)
-        return { ok: true, via: 'report taps', taps: tap }
-      }
-      break
+    if (await portIsShowing()) {
+      if (tap === 0) log.info('没有报告需要清除，已在母港')
+      else log.info(`清除报告 ${tap} 次后回到母港`)
+      return { ok: true, via: 'report taps', taps: tap }
     }
     await bridge
       .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `清除报告 ${tap + 1}/${MAX_TAPS}`, force: true })
       .catch(() => {})
-    await pacing.pause(1200)
+    await pacing.pause(1400)
   }
   if (await portIsShowing()) return { ok: true, via: 'report taps' }
   // the API may know the port even when the template is obscured (a report toast can
@@ -1431,16 +1437,32 @@ async function portIsShowing() {
   if (await gameNotStarted()) return false
 
   const screen = (apiScreen() || {}).screen
-  // The client said 母港.  Nothing on a sub-screen contradicts it as directly as this does, and the
-  // cost of believing it wrongly is one press of 出撃 from a screen that has no 出撃 on it.
-  if (screen === 'port') return true
 
-  if (!uiAnchors.ready(REQUIRED.portSortie)) return false
+  // The client's word is not enough on its own.  `apiScreen()` still reports "port" while the expedition
+  // result page covers the screen — the report has already been collected as far as the data is
+  // concerned, but the artwork is still drawn over everything.  Measured: `portIsShowing()` returned true
+  // there, and three presses of 任務 went into the result page without opening anything.
+  //
+  // So the 出撃 button has to be visible for the answer to be yes.  It is drawn only on the port, and a
+  // covering overlay is exactly what hides it.
+  if (!uiAnchors.ready(REQUIRED.portSortie)) {
+    // no template captured: fall back to the client's word, the only other evidence there is
+    return screen === 'port'
+  }
+
   await bridge.hoverAway().catch(() => {})
   const hit = await uiAnchors
     .verify(bridge, REQUIRED.portSortie, { local: true })
     .catch(() => ({ ok: false }))
-  return Boolean(hit.ok)
+  if (hit.ok) return true
+
+  // A just-drawn port may not have painted its bottom bar yet.  One retry covers that; beyond it the
+  // button really is missing.
+  await pacing.pause(500)
+  const again = await uiAnchors
+    .verify(bridge, REQUIRED.portSortie, { local: true })
+    .catch(() => ({ ok: false }))
+  return Boolean(again.ok)
 }
 
 /**
@@ -1684,9 +1706,19 @@ async function recallInner(deckId) {
 
     // confirm from data first, then make sure the port is really showing
     const settled = await waitForStateChange(deckId, 2, 6000)
-    if (settled.ok && (await portIsShowing())) {
-      log.info(`第 ${deckId} 舰队远征报告已领（${body.api_quest_name || '结果已返回'}）`)
-      return { ok: true, via: 'report', result: body }
+    if (settled.ok) {
+      // The data says collected, but the result page may still be on screen — and it swallows every press
+      // aimed at anything behind it.  `portIsShowing()` cannot tell the two apart: its 出撃 template
+      // matches, and `apiScreen()` still says "port".  Measured: three presses of 任務 went into the
+      // result page and the quest screen never opened.
+      //
+      // So the overlay is dismissed explicitly before reporting success.  Tapping the blank spot closes
+      // the page and does nothing when it is already gone.
+      await dismissResultScreens().catch(() => ({ ok: false }))
+      if (await portIsShowing()) {
+        log.info(`第 ${deckId} 舰队远征报告已领（${body.api_quest_name || '结果已返回'}）`)
+        return { ok: true, via: 'report', result: body }
+      }
     }
     const home = await returnToPort()
     if (!home.ok) {

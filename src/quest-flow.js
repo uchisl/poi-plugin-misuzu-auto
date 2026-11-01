@@ -212,7 +212,19 @@ async function openQuestScreen() {
         await expedition.recall(Number(deck.api_id)).catch(() => ({}))
       }
     } else {
-      log.debug(`任务界面没有响应（第 ${attempt + 1} 次），重试点「任務」`)
+      // A result page that is still up swallows the press.  Its *data* says the report was collected, so
+      // the `late` check above cannot see it — and the screenshot template only recognises the layout it
+      // was cut from, which a different expedition's rewards do not match.  Measured: deck 4's report was
+      // collected at 08:33:09, the port reported itself as showing, and three presses of 任務 went into
+      // the result page without opening anything.
+      //
+      // Tapping the port's blank spot closes whatever overlay is up and does nothing when there is none,
+      // so it is cheap to do unconditionally before retrying.
+      log.debug(`任务界面没有响应（第 ${attempt + 1} 次），先清掉可能挡住的结果页`)
+      // eslint-disable-next-line no-await-in-loop
+      await tap({ gx: 900, gy: 430 }, `清除结果页 ${attempt + 1}/3`)
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(1500)
     }
   }
 
