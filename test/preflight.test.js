@@ -356,36 +356,41 @@ test('it only steps aside for a dispatch that can actually happen', () => {
 
 console.log('the quest task stays out of the way')
 
-test('a finished daily/weekly set does not open the quest screen', () => {
-  // The point of the whole exercise: once every daily and weekly is finished and collected there is
-  // nothing to find, so re-opening the screen only finds the same nothing.
+test('the screen is opened only to collect or to accept', () => {
+  // The player's rule: a visit has to do something.  A finished quest is visible from poi's store, so
+  // the common case — nothing to collect, nothing worth accepting — never opens the screen at all.
   const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
   const at = tasksSrc4.indexOf("id: 'quest'")
   const body = tasksSrc4.slice(at, tasksSrc4.indexOf("id: 'sparkle'", at))
-  assert.match(body, /openWork/, 'it counts the outstanding daily\\/weekly work')
-  assert.match(body, /暂不打开任务界面/, 'and says so rather than silently idling')
+  assert.match(body, /quest\.state === questData\.STATE\.COMPLETED/, 'it looks for finished quests')
+  assert.match(body, /if \(!decision && !firstLook\)/, 'and does nothing when there is neither')
+  assert.match(body, /不打开任务界面/, 'saying so rather than idling silently')
 })
 
-test('a full quest board is not refreshed in a tight loop', () => {
-  // with no free slot and nothing to claim, accepting is impossible; the accepted quests finish in
-  // the background, so looking again immediately achieves nothing
+test('a claimable quest is collected from the store alone', () => {
+  // activeQuests reports state 3 the moment a quest is ready, so the decision needs no screen read
   const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
   const at = tasksSrc4.indexOf("id: 'quest'")
   const body = tasksSrc4.slice(at, tasksSrc4.indexOf("id: 'sparkle'", at))
-  assert.match(body, /const blocked = freeSlots <= 0/)
-  assert.match(body, /if \(openWork\.length \|\| blocked\)/)
+  const claimAt = body.indexOf('claimable.length')
+  const planAt = body.indexOf('questPlan.nextAction')
+  assert.ok(claimAt > 0, 'the claim path comes first')
+  assert.ok(claimAt < planAt, 'before the accepting path')
 })
 
-test('the list is re-read only when it has gone stale', () => {
-  // the client sends the whole board when the screen opens, so a look is worth something only after
-  // enough time for quests to have changed
+test('the board is read once, not on a timer', () => {
+  // ageMs() is Infinity until a list has arrived, which is what makes the first look different from
+  // every later one.  Nothing re-reads the board because time has passed.
   const questDataSrc = fs.readFileSync(path.join(SRC, 'quest-data.js'), 'utf8')
   assert.match(questDataSrc, /let fetchedAt = 0/)
   assert.match(questDataSrc, /function ageMs\(\)/)
   const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
-  assert.match(tasksSrc4, /const age = questData\.ageMs\(\)/)
-  assert.match(tasksSrc4, /const stale = age > staleMs/)
+  const at = tasksSrc4.indexOf("id: 'quest'")
+  const body = tasksSrc4.slice(at, tasksSrc4.indexOf("id: 'sparkle'", at))
+  assert.match(body, /const firstLook = !Number\.isFinite\(questData\.ageMs\(\)\)/)
+  assert.ok(!/const stale = /.test(body), 'no staleness timer re-opens the screen')
 })
+
 
 console.log('the quest list is heard from the start')
 
@@ -405,15 +410,15 @@ test('the quest watcher is installed when the plugin loads', () => {
 })
 
 test('a list is only waited for after it has arrived at least once', () => {
-  // Infinity means "never fetched", which is different from "fetched and empty".  Only the former is a
-  // reason to open the screen: treating an empty daily/weekly set the same way made a finished period
-  // refresh every sixty seconds, forever, on a board with nothing on it.
+  // Infinity means "never fetched".  That is the one thing that makes a first look different from every
+  // later one; an *empty* daily/weekly set does not, and treating it as "not looked yet" is what once made
+  // a finished period refresh every sixty seconds forever.
   const questDataSrc = fs.readFileSync(path.join(SRC, 'quest-data.js'), 'utf8')
   assert.match(questDataSrc, /return fetchedAt \? Date\.now\(\) - fetchedAt : Infinity/)
   const tasksSrc4 = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
-  assert.match(tasksSrc4, /const unknown = !Number\.isFinite\(age\)/)
+  assert.match(tasksSrc4, /const firstLook = !Number\.isFinite\(questData\.ageMs\(\)\)/)
   assert.ok(
-    !/const unknown = !relevant\.length/.test(tasksSrc4),
+    !/!relevant\.length/.test(tasksSrc4),
     'an empty set is not treated as "not looked yet"',
   )
 })
