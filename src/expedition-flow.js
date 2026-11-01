@@ -1190,9 +1190,19 @@ const LOGIN_START = { gx: 915, gy: 600 }
  * One local template match per call, so it is cheap enough for every tick.
  */
 async function gameNotStarted() {
+  // No fleet data at all is decisive on its own: the client sends `api_port/port` — and with it the
+  // fleets — only after the game has been entered.  Checking this before any template means a client
+  // that is still loading, or a login screen whose artwork has not finished painting, is never mistaken
+  // for a played game.
+  //
+  // Measured: right after a restart the template did not match a login screen that was still drawing,
+  // this returned false, and the engine let the quest task run — it pressed 母港 twice into the login
+  // screen and then failed with "打开任务界面前没能确认在母港".
+  if (!(poi.getFleets() || []).length) return true
+
   if (!uiAnchors.ready('login.start')) {
-    // no anchor captured: fall back to "no data at all", the only other hint we have
-    return !(poi.getFleets() || []).length && apiScreen(180000).screen === 'unknown'
+    // data present means the game is entered; without the anchor there is nothing more to ask
+    return false
   }
   const hit = await uiAnchors.verify(bridge, 'login.start', { local: true }).catch(() => ({ ok: false }))
   return Boolean(hit.ok)
