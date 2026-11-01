@@ -651,4 +651,21 @@ test('the quest lock ages out, so a stuck run cannot wedge the engine', () => {
   assert.ok(!/busy = true/.test(src), 'no bare flag is set anywhere')
 })
 
+console.log('the login screen is not the port')
+
+test('portIsShowing rejects the login screen first', () => {
+  // Measured: the flow pressed 母港 six times into the login screen, reported "没能确认回到母港" twice, and
+  // then failed the task with "打开任务界面前没能确认在母港" while the game had not been entered at all.
+  // The login artwork resembles the port closely enough for the 出撃 template to match, and apiScreen()
+  // can still hold "port" from before a client reload.
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function portIsShowing')
+  const body = src.slice(at, at + 900)
+  const loginAt = body.indexOf('await gameNotStarted()')
+  const portAt = body.indexOf("screen === 'port'")
+  assert.ok(loginAt > 0, 'it asks about the login screen')
+  assert.ok(portAt > 0, 'and about the port')
+  assert.ok(loginAt < portAt, 'the login check comes first')
+})
+
 console.log(`\n${passed} tests passed`)

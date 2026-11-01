@@ -1424,6 +1424,12 @@ function loadResultPanel() {
 }
 
 async function portIsShowing() {
+  // The login screen first.  Its artwork resembles the port closely enough that the 出撃 template can
+  // match on it, and `apiScreen()` may still hold "port" from before a client reload — measured, the flow
+  // pressed 母港 six times into the login screen, reported "没能确认回到母港" twice, and then failed the
+  // task with "打开任务界面前没能确认在母港" while the game had not even been entered.
+  if (await gameNotStarted()) return false
+
   const screen = (apiScreen() || {}).screen
   // The client said 母港.  Nothing on a sub-screen contradicts it as directly as this does, and the
   // cost of believing it wrongly is one press of 出撃 from a screen that has no 出撃 on it.
