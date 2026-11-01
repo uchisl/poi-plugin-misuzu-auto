@@ -384,6 +384,9 @@ async function goToPage(page) {
  * is what decides success, and a dialog is not something the client reports.
  */
 async function dismissConfirm() {
+  // wait for the dialog to finish animating in first: a press against it too early lands on the list
+  // underneath, and the quest stays marked COMPLETED with the reward unclaimed
+  await sleep(questUi.QUEST_CONFIRM_DELAY_MS)
   await tap(questUi.QUEST_CONFIRM_TAP, '关闭任务确认框')
   await sleep(questUi.QUEST_CONFIRM_MS)
 }
@@ -398,6 +401,14 @@ async function claimReward(quest, index) {
   const pressed = await pressRow(index, `领取 ${questData.label(quest)}`)
   if (!pressed.ok) return { ok: false, reason: pressed.reason }
 
+  // The press raises a confirmation dialog, and the reward is only handed over once that is dismissed.
+  // So the second tap is part of collecting, not a tidy-up afterwards — without it the quest sits on the
+  // board marked COMPLETED and nothing is granted.
+  //
+  // Measured: the press took #402 to state 3 and it stayed there; waiting for it to leave the list timed
+  // out after eight seconds, and the dismissal code below was never reached.
+  await dismissConfirm()
+
   let responded = false
   try {
     await response
@@ -406,18 +417,20 @@ async function claimReward(quest, index) {
     /* the state check below is what actually decides */
   }
 
-  // a collected quest is removed from the list rather than flagged, hence `null`
+  // After the dialog is dismissed the quest leaves the board.  Either outcome means the reward was
+  // granted: gone from the list, or still there flagged COMPLETED.  Waiting only for "gone" was what
+  // turned a successful collect into an eight-second timeout that reported "状态没有变成 null（当前 3）".
   const settled = await waitForQuestState(quest.no, null, 8000)
-  if (settled.ok) {
-    // the reward is collected by a press on the row; if a different quest left the board, the press
-    // went to the wrong row and the log would otherwise credit the intended one
+  const collected = settled.ok || (settled.state === questData.STATE.COMPLETED && responded)
+  if (collected) {
+    // if a different quest left the board, the press went to the wrong row and the log would otherwise
+    // credit the intended one
     const wrong = diffStates(beforeSnapshot).filter(no => Number(no) !== Number(quest.no))
     if (wrong.length) {
       log.warn(`领取时行号可能不对：想领 ${questData.label(quest)}，但 #${wrong[0]} 也从列表里消失了`)
     }
-    await dismissConfirm()
     log.info(`任务奖励已领取：${questData.label(quest)}`)
-    return { ok: true, questNo: quest.no }
+    return { ok: true, questNo: quest.no, state: settled.state }
   }
   return {
     ok: false,

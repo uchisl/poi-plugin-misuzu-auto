@@ -354,15 +354,29 @@ test('only a collect has a dialog to dismiss', () => {
   assert.ok(!acceptBody.includes('dismissConfirm'), 'never after accepting')
 })
 
-test('the dismissal happens only once the reward has actually arrived', () => {
-  // dismissing a dialog that is not up would put a click into the list
+test('the dialog is dismissed straight after the press, not after the state check', () => {
+  // The reward is only handed over once the dialog is dismissed, so the second tap is part of collecting.
+  // Waiting for the state to settle first never got there: the quest sat at COMPLETED and the wait timed
+  // out with "状态没有变成 null（当前 3）".
   const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
   const at = src.indexOf('async function claimReward')
   const body = src.slice(at, src.indexOf('async function', at + 20))
+  const pressAt = body.indexOf('pressRow')
+  const dismissAt = body.indexOf('dismissConfirm()')
   const waitAt = body.indexOf('waitForQuestState')
-  const dismissAt = body.indexOf('dismissConfirm')
-  assert.ok(waitAt > 0 && dismissAt > 0)
-  assert.ok(dismissAt > waitAt, 'only after the state check passed')
+  assert.ok(pressAt > 0 && dismissAt > pressAt, 'the dismissal follows the press')
+  assert.ok(dismissAt < waitAt, 'and comes before the state check')
+})
+
+test('the dialog is given time to appear before it is pressed', () => {
+  const src = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = src.indexOf('async function dismissConfirm')
+  const body = src.slice(at, at + 400)
+  assert.match(body, /sleep\(questUi\.QUEST_CONFIRM_DELAY_MS\)/, 'it waits first')
+  const ui = fs.readFileSync(path.join(SRC, 'quest-ui.js'), 'utf8')
+  const m = ui.match(/const QUEST_CONFIRM_DELAY_MS = (\d+)/)
+  assert.ok(m, 'the delay is defined')
+  assert.ok(Number(m[1]) >= 1500, 'and long enough for the animation')
 })
 
 console.log(`\n${passed} tests passed`)

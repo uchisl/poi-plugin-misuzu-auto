@@ -63,6 +63,14 @@ const QUEST_CONFIRM_TAP = { gx: 600, gy: 600 }
 const QUEST_CONFIRM_MS = 1200
 
 /**
+ * How long to wait after pressing a completed quest before dismissing its dialog.
+ *
+ * The dialog animates in.  Tapped too early, the press lands on the list underneath and the quest stays
+ * marked COMPLETED with the reward unclaimed — measured as "#402 状态没有变成 null（当前 3）".
+ */
+const QUEST_CONFIRM_DELAY_MS = 2000
+
+/**
  * The quest screen's own 母港 button.
  *
  * It is in the bottom-left corner of *this* screen, not the port's 母港 button — which
@@ -153,6 +161,7 @@ module.exports = {
   QUEST_SETTLE_MS,
   QUEST_CONFIRM_TAP,
   QUEST_CONFIRM_MS,
+  QUEST_CONFIRM_DELAY_MS,
   QUEST_HOME,
   QUEST_TABS,
   QUEST_ROWS,
