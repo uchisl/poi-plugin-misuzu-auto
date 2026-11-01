@@ -580,6 +580,9 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         preferCategories: questData.preferredCategories(ctx.settings),
         skip: questData.parseQuestNumbers(cfg.skipQuests),
         meets: no => conditions.allowQuest(no, conditionTable, ctx.settings),
+        // A quest whose goal counters are all full is ready to collect even while `api_state` still says
+        // 2.  Handing the judgement in keeps `plan` pure and keeps this path and the flow agreeing.
+        meetsCollect: quest => questData.goalsMet(quest.no),
       })
 
       if (!decision && !firstLook) {

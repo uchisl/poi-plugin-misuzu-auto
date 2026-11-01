@@ -88,8 +88,28 @@ function plan(quests, options = {}) {
       ? options.meets
       : () => ({ ok: true, why: '' })
 
+  // A quest is collected when its goals are met, whatever `api_state` says.
+  //
+  // `api_state` only moves when the quest screen is opened, so a quest that finished in the background
+  // still reports 2.  `meetsCollect` is the caller's judgement of that — the flow passes one that reads
+  // the goal counters from poi's store.
+  //
+  // The category filter applies here too.  It used to guard acceptance only, on the reasoning that a
+  // completed quest's reward is free — but the reward for a 演習 quest is only free if something here
+  // does exercises, and nothing does.  Measured: #303 「演習」で練度向上！ was proposed for collection,
+  // the screen opened, and since accepting it is refused the flow found nothing to do and reopened it
+  // every ten seconds.
+  //
+  // `skip` is not applied: a skipped quest is one the player does not want *accepted*, and collecting a
+  // reward they already earned is a different thing.
+  const collectable = typeof options.meetsCollect === 'function' ? options.meetsCollect : null
   const claim = list
-    .filter(quest => quest && quest.state === STATE.COMPLETED && allow(quest))
+    .filter(quest => {
+      if (!quest || !allow(quest)) return false
+      if (categories && !categories.includes(Number(quest.category))) return false
+      if (quest.state === STATE.COMPLETED) return true
+      return collectable ? collectable(quest) : false
+    })
     .sort(compare)
 
   const candidates = list
