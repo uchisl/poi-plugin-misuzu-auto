@@ -107,8 +107,17 @@ function plan(quests, options = {}) {
     .filter(quest => {
       if (!quest || !allow(quest)) return false
       if (categories && !categories.includes(Number(quest.category))) return false
-      if (quest.state === STATE.COMPLETED) return true
-      return collectable ? collectable(quest) : false
+      // `api_state` 3 on its own is not enough to justify a visit.
+      //
+      // The board cache keeps whatever state the quest had when the screen was last read, and a
+      // collected quest is only removed from `activeQuests` — the cached copy stays at 3 forever.
+      // Measured: `#221` was collected, `activeQuests` dropped it, and the cache still said 3, so this
+      // branch short-circuited on state alone and the screen was reopened every ten seconds to find a
+      // reward that no longer existed.
+      //
+      // When a caller supplies meetsCollect, that is the authority for both states.
+      if (collectable) return collectable(quest)
+      return quest.state === STATE.COMPLETED
     })
     .sort(compare)
 
