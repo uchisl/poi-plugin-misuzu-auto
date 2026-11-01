@@ -543,7 +543,9 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // The player's rule: the screen is opened to *do* something — collect a reward or accept a quest —
       // and for nothing else.  Re-opening it whenever the cached list aged out was noise; the accepted
       // quests finish in the background and the store reports them as they do.
-      const claimable = quests.filter(quest => quest.state === questData.STATE.COMPLETED)
+      // A quest whose goals are all met is ready to collect, whatever `api_state` says — that field only
+      // moves when the quest screen is opened, which is the thing this path is trying to avoid needing.
+      const claimable = quests.filter(quest => questData.goalsMet(quest.no))
       if (claimable.length) {
         const quest = claimable[0]
         return {

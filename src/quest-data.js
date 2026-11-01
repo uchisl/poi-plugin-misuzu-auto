@@ -252,9 +252,40 @@ function known() {
   return Array.from(merged.values()).sort((a, b) => a.no - b.no)
 }
 
-/** Quests that are finished and whose reward has not been taken. */
+/**
+ * Has every goal of this quest been met?
+ *
+ * poi keeps a per-goal counter under `records`: 「遠征」を１０回 reports `mission_success: {count: 10,
+ * required: 10}`, 「艦隊酒保祭り！」 reports `supply: {count: 15, required: 15}`.  All of them have to be
+ * satisfied, and every one of them carries its own numbers — a quest with several goals has several
+ * counters, so checking only the first would be wrong.
+ *
+ * This is the number poi's own quest panel shows as "10/10", and it is the only signal that means
+ * "finished" without opening the quest screen.  `api_state` stays 2 for an accepted quest until the
+ * client is told otherwise, and the client is only told when the screen is opened — so a quest that
+ * completed in the background still reads as in-progress there.  Measured: 「遠征」を１０回 was at 10/10
+ * and 「艦隊酒保祭り！」 at 15/15, both still reporting `api_state: 2`.
+ *
+ * @param {number} no quest number
+ * @returns {boolean}
+ */
+function goalsMet(no) {
+  const records = (poi.getQuests() || {}).records || {}
+  const record = records[String(no)]
+  if (!record) return false
+  const goals = Object.values(record).filter(value => value && typeof value === 'object' && 'required' in value)
+  // with no counters at all there is nothing to judge, so nothing to claim on this evidence
+  if (!goals.length) return false
+  return goals.every(goal => Number(goal.count) >= Number(goal.required))
+}
+
+/**
+ * Quests that are finished and whose reward has not been taken.
+ *
+ * Judged by the goal counters rather than `api_state`, for the reason on `goalsMet`.
+ */
 function completed() {
-  return known().filter(quest => quest.state === STATE.COMPLETED)
+  return known().filter(quest => quest.state === STATE.IN_PROGRESS && goalsMet(quest.no))
 }
 
 /** Quests that are accepted and still running. */
@@ -294,6 +325,7 @@ module.exports = {
   known,
   ageMs,
   completed,
+  goalsMet,
   inProgress,
   freeSlots,
 }
