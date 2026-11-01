@@ -824,32 +824,26 @@ async function waitForFormationOrBattle(options = {}) {
   })
 
   let compassTaps = 0
-  let popupTaps = 0
-  const maxPopupTaps = options.popupTaps === undefined ? 8 : options.popupTaps
   try {
     while (Date.now() < deadline) {
       if (battleStarted) return { state: 'battle', at: Date.now(), compassTaps }
 
-      // A node that ends without a battle — a resource node, or a dead end — leaves this popup waiting
-      // for a tap.  Nothing used to press it: the loop kept looking for a formation or a compass that
-      // would never come, the deadline ran out, and the run went home.  That is what "進撃 goes straight
-      // back to the port" looked like from outside.
+      // The sortie is over.
+      //
+      // This badge appears when the run has finished — after 進撃, or after a resource node — and one tap
+      // sends the fleet home.  There is no next battle behind it, so waiting for a formation or a compass
+      // that will never arrive only burns the deadline and then sends the fleet home anyway.  Measured
+      // from the player: "点击之后会回到母港，不会有下一次战斗".
       //
       // Checked before the compass on purpose: the popup covers the dial, so a compass reading taken
       // through it would be a reading of the wrong screen.
       // eslint-disable-next-line no-await-in-loop
       const popup = await nodePopupShowing().catch(() => ({ ok: false, score: 0 }))
       if (popup.ok) {
-        popupTaps += 1
-        if (popupTaps > maxPopupTaps) {
-          return { state: 'timeout', at: Date.now(), reason: '节点弹窗反复出现，仍未推进', compassTaps }
-        }
-        log.info(`节点已通过，点击继续（${popupTaps}）`)
+        log.info('出击已结束，点击弹窗返回母港')
         // eslint-disable-next-line no-await-in-loop
-        await tap(nodePopupTap(), `节点弹窗 ${popupTaps}`)
-        // eslint-disable-next-line no-await-in-loop
-        await pacing.pause(1200)
-        continue
+        await tap(nodePopupTap(), '出击结束弹窗')
+        return { state: 'finished', at: Date.now(), compassTaps, popupScore: popup.score }
       }
 
       // eslint-disable-next-line no-await-in-loop
@@ -914,6 +908,23 @@ async function waitForFormationOrBattle(options = {}) {
  */
 async function playNode(deckId, options = {}) {
   const next = await waitForFormationOrBattle(options)
+
+  // The run ended on a finished-node popup.  There is no battle to settle and no choice to make — the
+  // tap has already been sent and the client is on its way home — so this returns right away instead of
+  // waiting for a battle result that will never arrive.
+  //
+  // Shaped like `settleBattle`'s answer, because that is what the caller reads: `outcome`, `packets` and
+  // `ships`.  Anything less would throw a few lines later at `battle.packets.battle`.
+  if (next.state === 'finished') {
+    return {
+      outcome: 'port',
+      entry: 'finished',
+      packets: { battle: 0, result: 0 },
+      ships: [],
+      at: next.at,
+      via: 'finished-node',
+    }
+  }
 
   if (next.state === 'formation') {
     // Let the fade finish, then confirm it is still there before pressing — a single reading

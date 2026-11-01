@@ -9,6 +9,9 @@
  */
 
 const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+const SRC = path.join(__dirname, '..', 'src')
 const { decideAfterBattle, decideNightFight, decideBeforeSortie, formationForNode, BATTLE } = require('../src/sortie-plan')
 const sortieUi = require('../src/sortie-ui')
 
@@ -817,6 +820,51 @@ test('the guard reads HP from the battle response, not from poi\'s port snapshot
   assert.strictEqual(guard.findTaiha(wounded).ok, false)
 
   flow.forgetBattle()
+})
+
+console.log('the finished-run popup ends the sortie')
+
+test('the popup is recognised from the badge, not the background', () => {
+  // The sea behind it changes from node to node; the badge is drawn by the interface and does not move.
+  const np = fs.readFileSync(path.join(SRC, 'node-popup.js'), 'utf8')
+  assert.match(np, /const POPUP_RECT = \{ x: 1100, y: 622, w: 50, h: 51 \}/)
+  assert.match(np, /sortie-node-popup\.png/)
+  const m = np.match(/const POPUP_SCORE = ([\d.]+)/)
+  assert.ok(m, 'a threshold is set')
+  // measured: 1.0000 on the popup, 0.4401 on the next best frame
+  assert.ok(Number(m[1]) > 0.4401, 'above the best non-match')
+  assert.ok(Number(m[1]) < 1, 'below an exact match')
+})
+
+test('the popup is checked before the compass', () => {
+  // the popup covers the dial, so a compass reading through it reads the wrong screen
+  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  const at = sf.indexOf('async function waitForFormationOrBattle')
+  const body = sf.slice(at, sf.indexOf('async function playNode', at))
+  const popupAt = body.indexOf('nodePopupShowing()')
+  const compassAt = body.indexOf('compassShowing()')
+  assert.ok(popupAt > 0, 'the popup is checked')
+  assert.ok(compassAt > 0, 'and the compass')
+  assert.ok(popupAt < compassAt, 'the popup comes first')
+})
+
+test('a finished run goes home instead of waiting for a battle', () => {
+  // the tap sends the fleet home; there is no next battle, so waiting only burns the deadline
+  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  const at = sf.indexOf('async function waitForFormationOrBattle')
+  const body = sf.slice(at, sf.indexOf('async function playNode', at))
+  assert.match(body, /state: 'finished'/, 'it reports the run as finished')
+  assert.ok(!/节点已通过，点击继续/.test(body), 'it does not treat the popup as another node')
+})
+
+test('playNode answers in the shape the caller reads', () => {
+  // the loop reads battle.outcome, battle.packets.battle and battle.ships; a short answer throws there
+  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  const at = sf.indexOf('async function playNode')
+  const body = sf.slice(at, at + 1200)
+  assert.match(body, /outcome: 'port'/, 'the outcome is port')
+  assert.match(body, /packets: \{ battle: 0, result: 0 \}/, 'packets are present')
+  assert.match(body, /ships: \[\]/, 'and ships')
 })
 
 console.log(`\n${passed} tests passed`)
