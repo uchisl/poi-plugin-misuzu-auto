@@ -1190,22 +1190,23 @@ const LOGIN_START = { gx: 915, gy: 600 }
  * One local template match per call, so it is cheap enough for every tick.
  */
 async function gameNotStarted() {
-  // No fleet data at all is decisive on its own: the client sends `api_port/port` — and with it the
-  // fleets — only after the game has been entered.  Checking this before any template means a client
-  // that is still loading, or a login screen whose artwork has not finished painting, is never mistaken
-  // for a played game.
+  // Fleet data decides this on its own, in both directions.
   //
-  // Measured: right after a restart the template did not match a login screen that was still drawing,
-  // this returned false, and the engine let the quest task run — it pressed 母港 twice into the login
-  // screen and then failed with "打开任务界面前没能确认在母港".
-  if (!(poi.getFleets() || []).length) return true
-
-  if (!uiAnchors.ready('login.start')) {
-    // data present means the game is entered; without the anchor there is nothing more to ask
-    return false
-  }
-  const hit = await uiAnchors.verify(bridge, 'login.start', { local: true }).catch(() => ({ ok: false }))
-  return Boolean(hit.ok)
+  // `api_port/port` — the packet that carries the fleets — is sent only after the game has been entered,
+  // so four fleets in hand prove the game is up, and none prove it is not.  No template is involved.
+  //
+  // Both failures that made this necessary are measured:
+  //
+  //   - Before the game is entered, `login.start` may not match a login screen that is still painting.
+  //     The answer came back "started", the engine let the quest task run, and it pressed 母港 into the
+  //     login screen twice before giving up with "打开任务界面前没能确认在母港".
+  //   - After it is entered, `login.start` matched the *port* screen's bottom-right area.  The answer came
+  //     back "not started" with four fleets in hand, and every flow then refused to touch the client
+  //     because it believed it was looking at the login screen.
+  //
+  // A template that answers wrongly in both directions is worse than no template at all, and the data
+  // answers correctly in both.
+  return !(poi.getFleets() || []).length
 }
 
 /**
