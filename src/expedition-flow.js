@@ -1337,21 +1337,25 @@ async function waitForDeckRefresh(before, timeoutMs = 6000) {
  * is how the flow used to wander into other screens after a fleet came home.
  */
 async function dismissResultScreens() {
-  // Taps are issued without asking a template first.
+  // A tap on the report position is issued unconditionally, and the port is only consulted afterwards.
   //
-  // The old version gated every tap on `reportOverlayUp()`, which matches the result page's artwork.
-  // That artwork differs from expedition to expedition — different name, different rewards — so the
-  // template recognised only the layout it was cut from.  A page it did not match meant zero taps and
-  // the overlay stayed up, swallowing every press aimed behind it: measured, three presses of 任務 went
-  // into the result page and the quest screen never opened.
+  // Neither of the two things that could gate the first tap is reliable:
   //
-  // Tapping the port's blank spot is harmless: with no overlay it lands on nothing, and it is well clear
-  // of the port's 出撃 button.
+  //   - `reportOverlayUp()` matches the result page's artwork, which differs from expedition to
+  //     expedition.  A page it did not recognise meant zero taps while the overlay swallowed every press
+  //     aimed behind it: measured, three presses of 任務 went into the result page and the quest screen
+  //     never opened.
+  //   - `portIsShowing()` answers "yes" for the second or two a report page takes to animate in, with the
+  //     出撃 button still visible behind the half-drawn overlay.  Measured: "没有报告需要清除，已在母港"
+  //     one second after the report press, followed by two more taps to clear the page that had appeared
+  //     in the meantime.
+  //
+  // The tap itself costs nothing — the player confirmed it lands on empty artwork when nothing is
+  // covering the screen — so pressing first and asking second is both cheaper and more reliable.
   const MAX_TAPS = 4
   for (let tap = 0; tap < MAX_TAPS; tap += 1) {
-    if (await portIsShowing()) {
-      if (tap === 0) log.info('没有报告需要清除，已在母港')
-      else log.info(`清除报告 ${tap} 次后回到母港`)
+    if (tap > 0 && (await portIsShowing())) {
+      log.info(`清除报告 ${tap} 次后回到母港`)
       return { ok: true, via: 'report taps', taps: tap }
     }
     await bridge
