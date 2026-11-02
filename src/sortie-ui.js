@@ -68,8 +68,10 @@ const SORTIE_UI = {
    * count varies — a drop adds one), and the same spot is used to clear the compass
    * animation after 進撃.  Rather than counting taps, the flow taps here until the screen
    * it is on changes, which is what actually matters.
+   *
+   * Moved from (200, 100) to (900, 600) at the player's request.
    */
-  battleTap: P(200, 100),
+  battleTap: P(900, 600),
 
   /** 進撃 / 撤退 on the battle-result screen */
   advance: P(436, 357),
