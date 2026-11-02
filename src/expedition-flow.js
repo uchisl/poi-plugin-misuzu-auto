@@ -1265,15 +1265,25 @@ async function withFlow(name, body) {
   }
 }
 
-async function refreshExpeditionState() {
-  return withFlow('refresh', refreshExpeditionStateInner)
+async function refreshExpeditionState(options) {
+  return withFlow('refresh', () => refreshExpeditionStateInner(options))
 }
 
-async function refreshExpeditionStateInner() {
+async function refreshExpeditionStateInner(options = {}) {
   const decksBefore = (poi.getFleets() || []).map(f => ({
     id: Number(f.api_id),
     state: f.api_mission ? Number(f.api_mission[0]) : 0,
   }))
+  // What counts as "the client noticed".
+  //
+  // This visit is shared with the repair flow, and the two are looking for different things: a
+  // returning expedition changes a fleet's mission state, while a finished repair changes a dock slot
+  // and leaves every fleet exactly as it was.  Judging both by the fleet made every repair refresh
+  // report "进出撃后舰队状态没有刷新" and then fail with a sixty-second cooldown — measured six times in
+  // six minutes at 13:52–13:58.
+  const before = options.before ? options.before() : decksBefore.map(entry => `${entry.id}:${entry.state}`).join(',')
+  const settled =
+    typeof options.settled === 'function' ? options.settled : () => waitForDeckRefresh(decksBefore, 8000)
 
   // Order matters: refresh the port *first*, and only then tap the middle.
   //
@@ -1291,14 +1301,13 @@ async function refreshExpeditionStateInner() {
   // the game was still loading and stall on the port it was already sitting on.
   await returnToPort()
 
-  // The proof is the data, not the response: a fleet whose timer had run out must no
-  // longer be reported as sailing.
-  const refreshed = await waitForDeckRefresh(decksBefore, 8000)
-  if (!refreshed.ok) {
-    log.warn('刷新远征状态：舰队状态没有变化')
-    return { ok: false, reason: '进出撃后舰队状态没有刷新' }
+  // The proof is the data, not the response: whatever the caller asked to be re-read must have moved.
+  const refreshed = await settled()
+  if (!refreshed.ok && !(before !== undefined && options.before && options.before() !== before)) {
+    log.warn('刷新远征状态：状态没有变化')
+    return { ok: false, reason: refreshed.reason || '进出撃后状态没有刷新' }
   }
-  log.info(`远征状态已刷新（${refreshed.changed.join('、')}）`)
+  log.info(`状态已刷新${refreshed.changed && refreshed.changed.length ? `（${refreshed.changed.join('、')}）` : ''}`)
 
   // Give the report a moment to appear before tapping: it is drawn a beat after the
   // state flips, and tapping an empty screen does nothing.

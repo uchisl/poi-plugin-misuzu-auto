@@ -138,7 +138,24 @@ async function refreshDockState() {
   const before = (poi.getDockStatus() || []).map(dock => `${dock.id}:${dock.shipId}`).join(',')
   const flow = require('./expedition-flow')
   log.info('入渠计时已到，进出撃刷新状态')
-  const result = await flow.refreshExpeditionState()
+  // The repair flow's own judgement of "the client noticed".
+  //
+  // A finished repair empties a dock slot and leaves every fleet exactly as it was, so the expedition
+  // flow's fleet-state test can never pass here — it reported "进出撃后舰队状态没有刷新" and failed with a
+  // sixty-second cooldown every time.  What this visit is for is the dock data.
+  const result = await flow.refreshExpeditionState({
+    before: () => before,
+    settled: async () => {
+      const deadline = Date.now() + 8000
+      while (Date.now() < deadline) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise(resolve => setTimeout(resolve, 400))
+        const now = (poi.getDockStatus() || []).map(dock => `${dock.id}:${dock.shipId}`).join(',')
+        if (now !== before) return { ok: true, changed: ['入渠栏位'] }
+      }
+      return { ok: false, reason: '入渠栏位没有变化' }
+    },
+  })
   const after = (poi.getDockStatus() || []).map(dock => `${dock.id}:${dock.shipId}`).join(',')
   if (before !== after) {
     log.info('入渠栏位已刷新（有舰娘出渠）')

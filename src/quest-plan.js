@@ -92,21 +92,21 @@ function plan(quests, options = {}) {
   //
   // `api_state` only moves when the quest screen is opened, so a quest that finished in the background
   // still reports 2.  `meetsCollect` is the caller's judgement of that — the flow passes one that reads
-  // the goal counters from poi's store.
+  // the goal counters and checks the player still holds the quest.
   //
-  // The category filter applies here too.  It used to guard acceptance only, on the reasoning that a
-  // completed quest's reward is free — but the reward for a 演習 quest is only free if something here
-  // does exercises, and nothing does.  Measured: #303 「演習」で練度向上！ was proposed for collection,
-  // the screen opened, and since accepting it is refused the flow found nothing to do and reopened it
-  // every ten seconds.
+  // The category filter does *not* apply here.  Acceptance is restricted by category because the plugin
+  // has to be able to finish what it takes on, but a reward for something already done is free whatever
+  // the category: a 改装 quest that completed is worth the same as any other.  Filtering collection by
+  // category left `#702` (改装, completed, held) collectable by `completed()` yet invisible to this
+  // planner — two answers to the same question — and the screen was reopened every ten seconds to find
+  // nothing.  What keeps an un-held quest out is `meetsCollect`, not the category list.
   //
-  // `skip` is not applied: a skipped quest is one the player does not want *accepted*, and collecting a
-  // reward they already earned is a different thing.
+  // `skip` is not applied either: a skipped quest is one the player does not want *accepted*, and
+  // collecting a reward they already earned is a different thing.
   const collectable = typeof options.meetsCollect === 'function' ? options.meetsCollect : null
   const claim = list
     .filter(quest => {
       if (!quest || !allow(quest)) return false
-      if (categories && !categories.includes(Number(quest.category))) return false
       // `api_state` 3 on its own is not enough to justify a visit.
       //
       // The board cache keeps whatever state the quest had when the screen was last read, and a
