@@ -114,4 +114,47 @@ test('the map is 2-1', () => {
   assert.match(ff, /const FARM_MAP = \{ world: 2, mapIndex: 0 \}/)
 })
 
+test('a retreat is a normal ending, not a failure', () => {
+  // The player's rule: a 大破 that never pressed 進撃 is handled like any other sortie — retreat, repair,
+  // go again. Treating it as an error stopped the whole farming loop.
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  const at = ff.indexOf('async function runOneCycle')
+  const body = ff.slice(at, ff.indexOf('async function runFarm', at))
+  assert.match(body, /ran\.action === 'retreat'/, 'it knows the retreat action')
+  assert.match(body, /action: 'retreat'/, 'and reports it as a normal outcome')
+  assert.ok(!/'taiha'/.test(body), 'taiha is a battle state, not an action')
+})
+
+test('an emergency stop still ends the loop', () => {
+  // `abort` means a 大破 was seen after 進撃 and the whole plugin is halted; looping would be wrong
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  const at = ff.indexOf('async function runOneCycle')
+  const body = ff.slice(at, ff.indexOf('async function runFarm', at))
+  assert.match(body, /ran\.action === 'abort'/)
+  assert.match(body, /紧急停止/)
+})
+
+test('a retreat hands over to the repair task, with a wait', () => {
+  // This flow holds the client for a whole cycle and the engine skips other tasks meanwhile, so the
+  // repair only happens if this flow stands down for a moment.
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  const at = ff.indexOf('async function runFarm')
+  const body = ff.slice(at, at + 2200)
+  assert.match(body, /outcome\.action === 'retreat'/, 'the retreat path exists')
+  assert.match(body, /RETREAT_HOLD_MS/, 'and it waits')
+  assert.match(body, /continue/, 'then carries on rather than returning')
+  const m = ff.match(/const RETREAT_HOLD_MS = (\d+)/)
+  assert.ok(m, 'the hold is declared')
+  assert.ok(Number(m[1]) >= 10000, 'long enough for a repair to start')
+})
+
+test('the repair task outranks the farm', () => {
+  const tasks = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const repairAt = tasks.indexOf("id: 'sortie-repair'")
+  const repairPri = Number((tasks.slice(repairAt, repairAt + 400).match(/priority: (\d+)/) || [])[1])
+  const farmAt = tasks.indexOf("id: 'farm'")
+  const farmPri = Number((tasks.slice(farmAt, farmAt + 400).match(/priority: (\d+)/) || [])[1])
+  assert.ok(repairPri < farmPri, 'repair runs first, so the fleet is mended before the next cycle')
+})
+
 console.log(`\n${passed} tests passed`)
