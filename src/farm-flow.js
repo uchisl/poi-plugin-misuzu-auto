@@ -124,7 +124,7 @@ async function runOneCycle() {
 
   // Past this point the reward is already banked, so nothing below may abort the reload: leaving the
   // client mid-sortie with no reload would lose the point of the cycle.
-  const reloaded = bridge.reloadGame()
+  const reloaded = await bridge.reloadGame()
   if (!reloaded.ok) return { ok: false, reason: reloaded.reason }
 
   log.info(`已重新载入游戏，等待 ${RELOAD_WAIT_MS / 1000} 秒后重新登录`)

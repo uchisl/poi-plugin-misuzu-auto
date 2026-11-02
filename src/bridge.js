@@ -334,30 +334,44 @@ function assertInputAllowed(options = {}) {
 }
 
 /**
- * Reload the game the way poi's 重新载入游戏 does.
+ * Reload the game, the way poi's 重新载入游戏 menu entry does.
  *
- * poi's refresh menu has two entries, and they are not the same operation:
+ * poi has three different operations behind those two buttons, and they are not interchangeable
+ * (read out of poi's own `views/services/utils.js`):
  *
- *   - 刷新游戏页面 — `reload()`: a plain page reload, keeping the HTTP cache
- *   - 重新载入游戏 — `reloadIgnoringCache()`: reload *and* throw the cache away
+ *   刷新游戏页面        webview.getWebContents().reload()
+ *   刷新游戏页面（清缓存）  webview.reloadIgnoringCache()
+ *   重新载入游戏        executeJavaScript: htmlWrap.contentWindow.location.reload()
  *
- * The player asked for the second one by name.  It is the heavier of the two and the right one here:
- * the point of the farming flow is to make the client forget the sortie it was in, and a cached game
- * page can come back with the same state it left.
+ * The third one is what the player asked for, and it is a different thing: it reloads the *game canvas
+ * iframe* rather than the outer page.  Reloading the outer webContents tears down the whole poi view —
+ * the game, the plugin panes, everything — and that is why it looked like "just a normal page refresh"
+ * rather than the menu entry the player meant.
  *
- * Either way the client restarts and the player has to log in again, which the farming flow does itself.
+ * The iframe lookup mirrors poi's own code (`game_frame` when the client is embedded, otherwise the
+ * document itself), so this keeps working whichever way poi is hosting the game.
  *
- * @returns {{ok: boolean, id?: number, reason?: string}}
+ * The client restarts either way and the player has to log in again, which the farming flow does itself.
+ *
+ * @returns {Promise<{ok: boolean, id?: number, reason?: string}>}
  */
-function reloadGame() {
+async function reloadGame() {
   const wc = getGameWebContents()
   if (!wc) return { ok: false, reason: '找不到游戏页面' }
-  if (typeof wc.reloadIgnoringCache !== 'function') {
-    return { ok: false, reason: '当前环境不支持重新载入游戏' }
-  }
   if (isEmergencyStopped()) return { ok: false, reason: '已紧急停止' }
   try {
-    wc.reloadIgnoringCache()
+    await wc.executeJavaScript(`
+      var doc;
+      if (document.getElementById('game_frame')) {
+        doc = document.getElementById('game_frame').contentDocument;
+      } else {
+        doc = document;
+      }
+      var game = doc.getElementById('htmlWrap');
+      if (game) {
+        game.contentWindow.location.reload();
+      }
+    `)
     return { ok: true, id: wc.id }
   } catch (err) {
     return { ok: false, reason: `重新载入游戏失败：${err.message}` }

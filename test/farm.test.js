@@ -29,13 +29,18 @@ test('the first dial is turned and the second is left alone', () => {
   assert.strictEqual(taps, 1, 'only the first dial is pressed')
 })
 
-test('it reloads instead of refreshing, as the player asked', () => {
-  // poi's menu has 刷新游戏页面 (reload) and 重新载入游戏 (reloadIgnoringCache); the second is wanted
+test('it reloads the game iframe, as poi\'s 重新载入游戏 does', () => {
+  // poi's menu has 刷新游戏页面 (outer webContents reload) and 重新载入游戏 (reload the game canvas
+  // iframe). The player wants the second — reloading the outer page just looks like a plain refresh.
   const br = fs.readFileSync(path.join(SRC, 'bridge.js'), 'utf8')
-  const at = br.indexOf('function reloadGame')
-  const body = br.slice(at, at + 900)
-  assert.match(body, /wc\.reloadIgnoringCache\(\)/, 'it drops the cache too')
-  assert.ok(!/wc\.reload\(\)/.test(body), 'and not the plain reload')
+  const at = br.indexOf('async function reloadGame')
+  assert.ok(at > 0, 'the function exists')
+  const body = br.slice(at, at + 1400)
+  assert.match(body, /getElementById\('htmlWrap'\)/, 'it finds the game canvas')
+  assert.match(body, /contentWindow\.location\.reload\(\)/, 'and reloads that iframe')
+  assert.match(body, /getElementById\('game_frame'\)/, 'handling the embedded client too')
+  assert.ok(!/wc\.reload\(/.test(body), 'it does not reload the outer page')
+  assert.ok(!/reloadIgnoringCache/.test(body), 'nor the cache-busting variant')
 })
 
 test('the flow reloads the client instead of turning the compass', () => {
