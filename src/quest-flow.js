@@ -392,15 +392,32 @@ async function goToPage(page) {
  * The dialog has to go before the next row is pressed, or that press lands on it instead of the list
  * and the next quest silently does not get collected.
  *
- * Tapped once and given time to clear.  Nothing is verified afterwards, because the quest's own state
- * is what decides success, and a dialog is not something the client reports.
+ * Most quests raise one dialog, some raise two. The second press is therefore *conditional*: it is sent
+ * only if the dialog is still on screen after the first. Pressing twice regardless was wrong for the
+ * reason the player gave — with the dialog already gone, the second press lands on the quest list below
+ * and can accept whatever row sits under the cursor ("所有的都改会误接任务").
+ *
+ * Nothing is verified afterwards: the quest's own state is what decides success, and a dialog is not
+ * something the client reports.
  */
 async function dismissConfirm() {
   // wait for the dialog to finish animating in first: a press against it too early lands on the list
   // underneath, and the quest stays marked COMPLETED with the reward unclaimed
   await sleep(questUi.QUEST_CONFIRM_DELAY_MS)
-  await tap(questUi.QUEST_CONFIRM_TAP, '关闭任务确认框')
-  await sleep(questUi.QUEST_CONFIRM_MS)
+  await tap(questUi.QUEST_CONFIRM_TAP, '关闭任务确认框 1/2')
+  await sleep(questUi.QUEST_CONFIRM_DELAY_MS)
+
+  // The button is what says "still there": the reward above it differs from quest to quest, so it is
+  // the only stable part of the dialog. A reading that fails (no template, no frame) counts as gone —
+  // not pressing is the safe direction here, since a stray press can accept a quest.
+  const still = await require('./quest-confirm').confirmShowing().catch(() => ({ ok: false, score: 0 }))
+  if (still.ok) {
+    log.debug(`第二个确认框仍在（${still.score.toFixed(2)}），再点一次`)
+    await tap(questUi.QUEST_CONFIRM_TAP, '关闭任务确认框 2/2')
+    await sleep(questUi.QUEST_CONFIRM_DELAY_MS)
+  } else {
+    log.debug(`没有再出现确认框（${still.score.toFixed(2)}）`)
+  }
 }
 
 async function claimReward(quest, index) {

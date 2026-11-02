@@ -673,4 +673,38 @@ test('portIsShowing rejects the login screen first', () => {
   assert.ok(loginAt < buttonAt, 'the login check comes first')
 })
 
+console.log('the second dismissal press is conditional')
+
+test('the confirm dialog is recognised by its button, not its contents', () => {
+  // the reward above the button differs from quest to quest, so it cannot be a template
+  const qc = fs.readFileSync(path.join(SRC, 'quest-confirm.js'), 'utf8')
+  assert.match(qc, /const CONFIRM_RECT = \{ x: 510, y: 585, w: 190, h: 38 \}/)
+  assert.match(qc, /quest-confirm-button\.png/)
+  const m = qc.match(/const CONFIRM_SCORE = ([\d.]+)/)
+  assert.ok(m, 'a threshold is set')
+  // measured: 1.0000 on the dialog, 0.0689 on the next best frame
+  assert.ok(Number(m[1]) > 0.0689, 'above the best non-match')
+  assert.ok(Number(m[1]) < 1, 'below an exact match')
+})
+
+test('the second press only happens while the dialog is up', () => {
+  // pressing twice regardless lands on the quest list and can accept a quest by accident
+  const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = qf.indexOf('async function dismissConfirm')
+  const body = qf.slice(at, qf.indexOf('async function claimReward', at))
+  const checkAt = body.indexOf('confirmShowing()')
+  const secondAt = body.indexOf('关闭任务确认框 2/2')
+  assert.ok(checkAt > 0, 'it looks for the dialog')
+  assert.ok(secondAt > 0, 'and has a second press')
+  assert.ok(checkAt < secondAt, 'the look comes before the press')
+  assert.match(body, /if \(still\.ok\)/, 'the press is behind that check')
+})
+
+test('a failed reading means "do not press"', () => {
+  const qf = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const at = qf.indexOf('async function dismissConfirm')
+  const body = qf.slice(at, qf.indexOf('async function claimReward', at))
+  assert.match(body, /catch\(\(\) => \(\{ ok: false, score: 0 \}\)\)/, 'a miss falls back to not pressing')
+})
+
 console.log(`\n${passed} tests passed`)
