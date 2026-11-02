@@ -72,6 +72,12 @@ function status() {
  * The fleet data is the proof, the same rule the rest of the plugin uses: `api_port/port` is sent only
  * after the game is entered, so fleets in hand mean the login is done.
  *
+ * The catch is that poi's store survives the reload — measured, it still reported four fleets right
+ * after the game canvas was restarted — so `getFleets()` alone would say "already logged in" and the
+ * 開始 button would never be pressed.  The session flag is what makes the difference: `forgetSession()`
+ * is called at the reload, so `getFleets()` reports nothing until this session's own `api_port/port`
+ * arrives.
+ *
  * @returns {Promise<{ok: boolean, reason?: string, taps?: number}>}
  */
 async function waitForLogin() {
@@ -124,6 +130,11 @@ async function runOneCycle() {
 
   // Past this point the reward is already banked, so nothing below may abort the reload: leaving the
   // client mid-sortie with no reload would lose the point of the cycle.
+  // Forget the old session *before* the reload, or the store's surviving fleets make `getFleets()` report
+  // "already logged in" and the 開始 button is never pressed.  Measured: four fleets were still reported
+  // straight after the canvas restarted.
+  poi.forgetSession()
+
   const reloaded = await bridge.reloadGame()
   if (!reloaded.ok) return { ok: false, reason: reloaded.reason }
 

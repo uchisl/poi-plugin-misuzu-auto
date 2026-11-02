@@ -66,9 +66,20 @@ test('a reload is followed by a login wait', () => {
 test('login is proven by fleet data, not by a template', () => {
   const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
   const at = ff.indexOf('async function waitForLogin')
-  const body = ff.slice(at, at + 900)
+  const body = ff.slice(at, at + 1200)
   assert.match(body, /poi\.getFleets\(\)/, 'it asks for fleets')
   assert.match(body, /clickGameStart/, 'and presses 開始 when there are none')
+})
+
+test('the old session is forgotten before the reload', () => {
+  // Measured: poi's store still reported four fleets right after the canvas restarted, so getFleets()
+  // said "already logged in" and 開始 was never pressed. The session flag is what makes the wait work.
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  const forgetAt = ff.indexOf('poi.forgetSession()')
+  const reloadAt = ff.indexOf('bridge.reloadGame()')
+  assert.ok(forgetAt > 0, 'it forgets the session')
+  assert.ok(reloadAt > 0, 'and reloads')
+  assert.ok(forgetAt < reloadAt, 'forgetting first')
 })
 
 test('the farm task outranks an ordinary sortie', () => {
