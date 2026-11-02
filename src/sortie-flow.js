@@ -945,6 +945,14 @@ async function waitForSecondCompass(timeoutMs = 45000) {
     if (!still.ok) break
   }
 
+  // A beat before looking for the second dial.
+  //
+  // The client animates the move to the resource node, and a reading taken in the middle of it finds
+  // nothing — the flow then waits out the whole timeout for a dial that was there a moment later.
+  // Five seconds is what the player asked for; it is also longer than the animation.
+  // eslint-disable-next-line no-await-in-loop
+  await sleep(5000)
+
   const second = await waitForCompassAppearance(timeoutMs)
   if (!second.ok) return { ok: false, reason: '第二个罗盘没有出现' }
   return { ok: true, score: second.score, dials: 2 }
