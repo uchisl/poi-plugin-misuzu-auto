@@ -1418,8 +1418,9 @@ const sparkleRun = require('../sparkle-run')
       h(
         Hint,
         null,
-        '2-1 打完第一场后点「进击」，等罗盘出现时不点它，直接刷新游戏页面——' +
-          '此时资源点已经结算，刷新可以跳过第二场战斗。代价是每次都要重新登录，插件会自己点「開始」。',
+        '2-1 打完第一场后点「进击」：第一个罗盘照常点掉，通往资源点；过资源点后第二个罗盘出现时' +
+          '不点它，直接「重新载入游戏」——此时资源已经结算，重载可以跳过下一场战斗。' +
+          '代价是每次都要重新登录，插件会自己点「開始」。',
       ),
       h(Row, { label: '启用' }, h(Switch, { checked: Boolean(farm.enabled), onChange: value => patch('farm.enabled', value) })),
       h(
@@ -1437,7 +1438,7 @@ const sparkleRun = require('../sparkle-run')
         Row,
         { label: '地图' },
         h('span', { style: { color: C.dim, fontSize: 12 } }, '2-1（固定）'),
-        h(Hint, null, '刷新与重新登录各需要约 10 秒，一轮下来 40 秒左右'),
+        h(Hint, null, '重载与重新登录各需要约 10 秒，一轮下来 40 秒左右；仍受总开关控制'),
       ),
     ),
     h(

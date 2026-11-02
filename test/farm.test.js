@@ -14,23 +14,35 @@ function test(name, fn) {
 
 console.log('偷资源（刷喷火）')
 
-test('the flow reloads the page instead of turning the compass', () => {
-  // The player's measurement: by the time the dial appears the node's reward is already credited, so
-  // reloading there keeps the loot and skips the second battle.
-  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
-  assert.match(ff, /bridge\.reloadGame\(\)/, 'it reloads the page')
-  assert.match(ff, /'reload'/, 'and only after the sortie reported the resource point')
-  // the compass must not be tapped by this path
-  assert.ok(!/compassTap/.test(ff), 'it never taps the dial')
+test('the first dial is turned and the second is left alone', () => {
+  // 進撃 leads through one compass before the resource node and another after it; the loot is banked by
+  // the time the second one appears, so that is the dial to stop at.
+  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  const at = sf.indexOf('async function waitForSecondCompass')
+  assert.ok(at > 0, 'the two-dial variant exists')
+  const body = sf.slice(at, sf.indexOf('async function playNode', at))
+  assert.match(body, /waitForCompassAppearance/, 'it watches for dials')
+  assert.match(body, /罗盘 1（资源点之前）/, 'it turns the first one')
+  assert.match(body, /dials: 2/, 'and expects two')
+  // exactly one tap in the whole function: the first dial
+  const taps = (body.match(/await tap\(/g) || []).length
+  assert.strictEqual(taps, 1, 'only the first dial is pressed')
 })
 
-test('the compass is watched but not turned', () => {
-  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
-  const at = sf.indexOf('async function waitForCompassOnly')
-  assert.ok(at > 0, 'the watch-only variant exists')
-  const body = sf.slice(at, sf.indexOf('async function playNode', at))
-  assert.match(body, /compassShowing\(\)/, 'it reads the dial')
-  assert.ok(!/await tap\(/.test(body), 'and never presses it')
+test('it reloads instead of refreshing, as the player asked', () => {
+  // poi's menu has 刷新游戏页面 (reload) and 重新载入游戏 (reloadIgnoringCache); the second is wanted
+  const br = fs.readFileSync(path.join(SRC, 'bridge.js'), 'utf8')
+  const at = br.indexOf('function reloadGame')
+  const body = br.slice(at, at + 900)
+  assert.match(body, /wc\.reloadIgnoringCache\(\)/, 'it drops the cache too')
+  assert.ok(!/wc\.reload\(\)/.test(body), 'and not the plain reload')
+})
+
+test('the flow reloads the client instead of turning the compass', () => {
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  assert.match(ff, /bridge\.reloadGame\(\)/, 'it reloads the client')
+  assert.match(ff, /'reload'/, 'and only after the sortie reported the resource point')
+  assert.ok(!/compassTap/.test(ff), 'it never taps the dial itself')
 })
 
 test('a reload is followed by a login wait', () => {

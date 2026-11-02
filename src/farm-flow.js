@@ -6,18 +6,19 @@ const pacing = require('./pacing')
 /**
  * 偷资源（刷喷火）
  *
- * The trick, as the player described it: on 2-1 the first node is fought, and 進撃 leads to a resource
- * node.  By the time the compass appears the node's reward has already been credited, so reloading the
- * game page right there keeps the loot and skips the second battle.  The reload costs a fresh login,
- * which is why the loop waits for the login button and presses it before going round again.
+ * The trick, as the player described it: on 2-1 the first node is fought, and 進撃 leads through one
+ * compass *before* the resource node and a second one *after* it.  By the time that second dial is up
+ * the node's reward has already been credited, so restarting the client right there keeps the loot and
+ * skips the battle that would follow.  The restart costs a fresh login, which the loop does itself.
  *
  * One cycle:
  *
- *   出撃 2-1 → 第一场战斗 → 進撃 → 罗盘出现 → **不点罗盘** → 刷新页面 → 等 10 秒 → 重新登录 → 下一轮
+ *   出撃 2-1 → 第一场战斗 → 進撃 → 罗盘#1（点它，通往资源点）
+ *     → 资源点（自动结算）→ 罗盘#2（**不点**）→ 重新载入游戏 → 等 10 秒 → 重新登录 → 下一轮
  *
- * Why the compass must not be tapped: tapping it advances to the next node and starts the battle this
- * whole exercise is avoiding.  `sortie-flow`'s normal wait taps the dial by design, so the farming path
- * calls a variant that only watches for it.
+ * Why the second dial must not be tapped: tapping it advances to the next node and starts the battle
+ * this whole exercise is avoiding.  `sortie-flow`'s normal wait taps every dial by design, so the
+ * farming path has its own `waitForSecondCompass` that turns the first and only watches for the second.
  */
 
 /** The map the player asked for: 2-1.  World 2, index 0 (2-1 is the first map of world 2). */
@@ -126,7 +127,7 @@ async function runOneCycle() {
   const reloaded = bridge.reloadGame()
   if (!reloaded.ok) return { ok: false, reason: reloaded.reason }
 
-  log.info(`已刷新游戏页面，等待 ${RELOAD_WAIT_MS / 1000} 秒后重新登录`)
+  log.info(`已重新载入游戏，等待 ${RELOAD_WAIT_MS / 1000} 秒后重新登录`)
   await pacing.pause(RELOAD_WAIT_MS)
 
   const login = await waitForLogin()
@@ -150,7 +151,7 @@ async function runFarm(options = {}) {
   stopRequested = false
   cycles = 0
   lastOutcome = null
-  log.info(`偷资源开始：地图 2-1，每轮打完第一场并在罗盘出现时刷新页面（最多 ${maxCycles === Infinity ? '不限' : maxCycles} 轮）`)
+  log.info(`偷资源开始：地图 2-1，每轮打完第一场、过资源点后在第二个罗盘处重新载入游戏（最多 ${maxCycles === Infinity ? '不限' : maxCycles} 轮）`)
 
   try {
     while (!stopRequested && cycles < maxCycles) {

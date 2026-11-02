@@ -334,27 +334,33 @@ function assertInputAllowed(options = {}) {
 }
 
 /**
- * Reload the game page, the way poi's own 刷新 button does.
+ * Reload the game the way poi's 重新载入游戏 does.
  *
- * Two flavours exist in poi's menu; this is the "reload" one — `reloadIgnoringCache` exists too and
- * would re-download everything, which is far more than any flow here needs.
+ * poi's refresh menu has two entries, and they are not the same operation:
  *
- * This is a *page* reload: the client restarts and the player has to log in again.  It is used by the
- * resource-farming flow, which wants exactly that — the node's reward is already credited when the
- * compass appears, so reloading there avoids the next battle entirely.
+ *   - 刷新游戏页面 — `reload()`: a plain page reload, keeping the HTTP cache
+ *   - 重新载入游戏 — `reloadIgnoringCache()`: reload *and* throw the cache away
+ *
+ * The player asked for the second one by name.  It is the heavier of the two and the right one here:
+ * the point of the farming flow is to make the client forget the sortie it was in, and a cached game
+ * page can come back with the same state it left.
+ *
+ * Either way the client restarts and the player has to log in again, which the farming flow does itself.
  *
  * @returns {{ok: boolean, id?: number, reason?: string}}
  */
 function reloadGame() {
   const wc = getGameWebContents()
   if (!wc) return { ok: false, reason: '找不到游戏页面' }
-  if (typeof wc.reload !== 'function') return { ok: false, reason: '当前环境不支持刷新页面' }
+  if (typeof wc.reloadIgnoringCache !== 'function') {
+    return { ok: false, reason: '当前环境不支持重新载入游戏' }
+  }
   if (isEmergencyStopped()) return { ok: false, reason: '已紧急停止' }
   try {
-    wc.reload()
+    wc.reloadIgnoringCache()
     return { ok: true, id: wc.id }
   } catch (err) {
-    return { ok: false, reason: `刷新页面失败：${err.message}` }
+    return { ok: false, reason: `重新载入游戏失败：${err.message}` }
   }
 }
 
