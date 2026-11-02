@@ -289,6 +289,22 @@ const DEFAULTS = {
     autoResupply: true,
   },
   /**
+   * 偷资源（刷喷火）
+   *
+   * One 2-1 sortie, one fight, then 進撃 — and when the compass appears the page is reloaded instead of
+   * the dial being turned.  The player's measurement: the resource node's reward has already been
+   * credited by then, so the loot stays and the second battle never happens.  The cost is a fresh login
+   * every cycle, which the flow does itself.
+   *
+   * Off by default and behind its own switch: it reloads the whole game page, which is a heavier action
+   * than anything else in the plugin, and it is only worth doing on purpose.
+   */
+  farm: {
+    enabled: false,
+    /** how many cycles to run; 0 means keep going until stopped */
+    maxCycles: 0,
+  },
+  /**
    * Standalone 刷闪: grind 1-1 to sparkle a fleet that is not going on an expedition — a map
    * fleet, say.  The expedition side has its own switch under `expedition.sparkle`, because the
    * two have different targets: this one sparkles a chosen deck completely, that one sparkles

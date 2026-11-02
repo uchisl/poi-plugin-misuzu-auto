@@ -896,6 +896,28 @@ async function waitForFormationOrBattle(options = {}) {
   }
 }
 /**
+ * Wait for the compass to appear and then leave it alone.
+ *
+ * The resource-farming flow needs to know the dial is up without turning it: turning it advances the
+ * sortie, and the whole point is to reload the page instead.  `waitForFormationOrBattle` cannot be
+ * reused because tapping the dial is the thing it does.
+ *
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ok: boolean, score?: number, reason?: string}>}
+ */
+async function waitForCompassOnly(timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    const dial = await compassShowing().catch(() => ({ ok: false, score: 0 }))
+    if (dial.ok) return { ok: true, score: dial.score }
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(700)
+  }
+  return { ok: false, reason: '罗盘没有出现' }
+}
+
+/**
  * Play one node to its decision point.
  *
  * The caller has already pressed 進撃 (or the fleet has just sortied).  From here the sequence
@@ -1206,6 +1228,28 @@ async function runSortie(options = {}) {
       // 進撃 turns the compass.  It is not tapped here: `waitForFormationOrBattle` at the top of
       // the next iteration recognises the dial by its ring template and taps it, which keeps the
       // "did it advance?" decision in one place instead of assuming a fixed pause was enough.
+      //
+      // The exception is the resource-farming flow, which wants the dial left alone so the page can be
+      // reloaded instead.  Measured from the player: by the time the compass appears the node's reward
+      // has already been credited, so reloading there keeps the loot and skips the fight — and the
+      // reload is what the flow is for.  It waits for the dial here and then reports `reload`, rather
+      // than letting the next iteration tap it.
+      if (options.farmStop) {
+        const dial = await waitForCompassOnly(options.farmCompassTimeoutMs)
+        if (dial.ok) {
+          log.info('到达资源点，罗盘已出现 —— 不点罗盘，改用刷新页面收掉本次出击')
+          return {
+            ok: true,
+            action: 'reload',
+            reason: '偷资源：罗盘出现后刷新页面',
+            nodes: node,
+            trail,
+            ships: battle.ships,
+            compassScore: dial.score,
+          }
+        }
+        log.warn(`资源点流程没有等到罗盘（${dial.reason || '超时'}），按普通流程继续`)
+      }
     }
 
     // Out of budget: the map did not end, so turn the fleet around rather than strand it.
@@ -1244,6 +1288,7 @@ module.exports = {
   settleBattle,
   playNode,
   waitForFormationOrBattle,
+  waitForCompassOnly,
   runSortie,
   runOnce: runSortie,
 }

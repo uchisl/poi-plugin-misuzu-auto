@@ -710,6 +710,39 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     },
   },
 
+  /* -------------------------- 偷资源（刷喷火） -------------------------- */
+  {
+    id: 'farm',
+    title: '偷资源',
+    // Above 周回出击: the farming cycle is a sortie, so anything that would start an ordinary one has to
+    // stand aside while it runs.  Below the expeditions and the quests, which are cheap and finish on
+    // their own.
+    priority: 58,
+    evaluate(ctx) {
+      const cfg = ctx.settings.farm
+      if (!cfg || !cfg.enabled) return null
+      const farmFlow = require('./farm-flow')
+      if (farmFlow.isRunning()) return null
+      if (!ctx.sortieReady) return null
+
+      const runs = Number(cfg.maxCycles) || 0
+      if (runs > 0 && ctx.counters.farmCycles >= runs) return null
+
+      return {
+        taskId: 'farm',
+        label: '偷资源（2-1 打完第一场后刷新页面）',
+        flow: {
+          type: 'farm',
+          maxCycles: runs > 0 ? Math.max(1, runs - (ctx.counters.farmCycles || 0)) : 0,
+        },
+        // A cycle reloads the page and logs back in, so it is measured in minutes, not seconds.  The
+        // cooldown only has to keep the engine from proposing it twice in a row.
+        cooldownMs: 15000,
+        meta: { map: '2-1' },
+      }
+    },
+  },
+
   /* ---------------------------- sortie ---------------------------- */
   {
     id: 'sortie',

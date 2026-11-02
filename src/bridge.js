@@ -334,6 +334,31 @@ function assertInputAllowed(options = {}) {
 }
 
 /**
+ * Reload the game page, the way poi's own 刷新 button does.
+ *
+ * Two flavours exist in poi's menu; this is the "reload" one — `reloadIgnoringCache` exists too and
+ * would re-download everything, which is far more than any flow here needs.
+ *
+ * This is a *page* reload: the client restarts and the player has to log in again.  It is used by the
+ * resource-farming flow, which wants exactly that — the node's reward is already credited when the
+ * compass appears, so reloading there avoids the next battle entirely.
+ *
+ * @returns {{ok: boolean, id?: number, reason?: string}}
+ */
+function reloadGame() {
+  const wc = getGameWebContents()
+  if (!wc) return { ok: false, reason: '找不到游戏页面' }
+  if (typeof wc.reload !== 'function') return { ok: false, reason: '当前环境不支持刷新页面' }
+  if (isEmergencyStopped()) return { ok: false, reason: '已紧急停止' }
+  try {
+    wc.reload()
+    return { ok: true, id: wc.id }
+  } catch (err) {
+    return { ok: false, reason: `刷新页面失败：${err.message}` }
+  }
+}
+
+/**
  * Click at game coordinates without asking the page for its layout.
  *
  * `measure()` needs `executeJavaScript`, which can hang on the DMM game webview
@@ -644,6 +669,7 @@ module.exports = {
   isEmergencyStopped,
   assertNotStopped,
   getGameWebContents,
+  reloadGame,
   getRemote,
   measure,
   frameScale,
