@@ -114,6 +114,17 @@ async function runOneCycle() {
     if (!home.ok) return { ok: false, reason: `回到母港失败：${home.reason || ''}` }
   }
 
+  // Clear whatever the port is wearing before aiming at its buttons.
+  //
+  // A fleet that came home during the reload leaves its report on the port, and the report swallows the
+  // next press aimed at 補給 — which is exactly how a cycle died at 22:09: "点击「補給」后仍停在母港".
+  // The task's own priority means the expedition flows will collect that report, but they are held off
+  // while this flow is busy, so the report is still there when the cycle resumes.
+  //
+  // Passing `knownCovered` skips the "is anything there?" question, which no template can answer for an
+  // expedition whose artwork it was not cut from.
+  await expeditionFlow.clearPortOverlays({ knownCovered: true }).catch(() => {})
+
   const ran = await sortieFlow.runSortie({
     world: FARM_MAP.world,
     mapIndex: FARM_MAP.mapIndex,

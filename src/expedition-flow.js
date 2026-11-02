@@ -1565,19 +1565,40 @@ async function reportOverlayUp() {
  * dismisses the report instead of the button, and the press is silently lost: measured at 03:23, 補給
  * was pressed onto a report and the charge never came, which surfaced much later as a supply failure.
  *
- * Lives here rather than in each caller so there is one judgement of "is the port covered"
- * (\`reportOverlayUp\`) and one place that taps to clear it.
+ * Lives here rather than in each caller so there is one place that taps to clear it.
  *
- * @param {{manual?: boolean, tries?: number}} [options]
+ * @param {{manual?: boolean, tries?: number, knownCovered?: boolean}} [options]
+ *   `knownCovered` skips the "is anything there?" question entirely, for the caller that already knows
+ *   a press was swallowed by something.
  * @returns {Promise<{taps: number, ok: boolean}>}
  */
 async function clearPortOverlays(options = {}) {
   const tries = Number(options.tries) || 4
+  // Two callers with different knowledge, so the question "is anything in the way?" is only asked when
+  // there is no better evidence.
+  //
+  //   - `knownCovered` — the caller just watched a press go nowhere.  Something *is* in the way, and
+  //     asking a template about it is worse than useless: `reportOverlayUp()` matches one expedition's
+  //     artwork, so for any other expedition it answers "nothing there" while the report stands.
+  //   - otherwise — press once and see.  With nothing over the port the press lands on the blank
+  //     artwork beside the buttons, which the player confirmed is harmless.
+  if (!options.knownCovered) {
+    const home = await portIsShowing().catch(() => false)
+    const covering = home ? await reportOverlayUp().catch(() => false) : true
+    if (home && !covering) return { taps: 0, ok: true }
+  }
   let taps = 0
   for (let i = 0; i < tries; i += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    const up = await reportOverlayUp().catch(() => false)
-    if (!up) break
+    // Tapped without asking a template first, and without waiting for the screen to change.
+    //
+    // `reportOverlayUp()` matches one expedition's artwork, and the report of a different expedition
+    // does not match it — so gating on it meant zero taps while the overlay sat there swallowing every
+    // press aimed behind it.  Measured at 22:09 during a farming cycle: the report covered the port,
+    // this cleared nothing, the 補給 press dismissed the report instead, the supply screen never opened
+    // and the whole cycle failed.
+    //
+    // The tap costs nothing: with no overlay it lands on the port's blank artwork, which the player
+    // confirmed is harmless, and it is well clear of every port button.
     taps += 1
     // eslint-disable-next-line no-await-in-loop
     await bridge
@@ -1591,6 +1612,11 @@ async function clearPortOverlays(options = {}) {
     await bridge.hoverAway().catch(() => {})
     // eslint-disable-next-line no-await-in-loop
     await pacing.pause(1000)
+
+    // Stop early once the port is plainly back: the buttons are the test, not a template of the report.
+    // eslint-disable-next-line no-await-in-loop
+    const home = await portIsShowing().catch(() => false)
+    if (home) break
   }
   if (taps) log.info(`清除了 ${taps} 个母港弹窗`)
   return { taps, ok: true }

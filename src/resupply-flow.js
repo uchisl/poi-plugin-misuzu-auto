@@ -173,16 +173,33 @@ async function run(deckId, options = {}) {
     await require('./expedition-flow').clearPortOverlays({ manual: Boolean(options.manual) }).catch(() => {})
 
     // 1) open the supply screen
-    await press(SUPPLY_UI.portEntry, '母港「補給」', Boolean(options.manual))
-    // Park the cursor before reading anything: a button left hovering animates, and the
-    // animation is what makes a template match fail on a screen that is plainly there.
-    await pacing.pause(1800)
+    //
+    // Retried once behind a report-clearing pass.  A returning expedition pops its report a beat after
+    // `api_port/port`, and one clearing pass at step 0 is not always enough: measured during a farming
+    // cycle at 22:09, the reload put the client on a fresh port, the report arrived after the clear,
+    // the 補給 press landed on it and dismissed it, the screen never opened, and the whole cycle failed.
+    // Pressing again after clearing is cheap and turns that into a normal run.
+    let opened = false
+    for (let attempt = 1; attempt <= 2 && !opened; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await press(SUPPLY_UI.portEntry, `母港「補給」${attempt > 1 ? `（重试 ${attempt}）` : ''}`, Boolean(options.manual))
+      // Park the cursor before reading anything: a button left hovering animates, and the
+      // animation is what makes a template match fail on a screen that is plainly there.
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(1800)
 
-    // 1b) Confirm the supply screen actually opened.  There is no API for it, so the test is that
-    //     the port's own buttons are gone — if they are still there the press did not take.
-    const opened = await supplyScreenShowing()
+      // 1b) Confirm the supply screen actually opened.  There is no API for it, so the test is that
+      //     the port's own buttons are gone — if they are still there the press did not take.
+      // eslint-disable-next-line no-await-in-loop
+      opened = await supplyScreenShowing()
+      if (!opened && attempt === 1) {
+        log.warn('点击「補給」后仍停在母港，清掉挡住的东西再试一次')
+        // eslint-disable-next-line no-await-in-loop
+        await require('./expedition-flow').clearPortOverlays({ manual: Boolean(options.manual), knownCovered: true }).catch(() => {})
+      }
+    }
     if (!opened) {
-      log.warn('点击「補給」后仍停在母港，可能被弹窗挡住')
+      log.warn('清掉弹窗后仍无法打开补给界面')
       return { ok: false, reason: '点击「補給」后没有离开母港' }
     }
 
