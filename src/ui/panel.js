@@ -1183,6 +1183,8 @@ function SparkleTab({ status }) {
 function SortieTab({ status }) {
   const { cfg, patch } = useSettings()
   const sortie = cfg.sortie
+  // 偷资源 lives on this tab because it is a sortie — the same fleet, the same map screen.
+  const farm = cfg.farm || { enabled: false, maxCycles: 0 }
   const fleets = poi.getFleets()
   const runsUsed = status.counters.sortieRuns
   const [busy, setBusy] = React.useState(false)
@@ -1408,6 +1410,34 @@ const sparkleRun = require('../sparkle-run')
             Math.round(Number(supplyState.ammoRatio) * 100) + '%' +
             (supplyState.needs ? ' · 出击前会补给' : ' · 已满'),
         ),
+      ),
+    ),
+    h(
+      Section,
+      { title: '偷资源（刷喷火）' },
+      h(
+        Hint,
+        null,
+        '2-1 打完第一场后点「进击」，等罗盘出现时不点它，直接刷新游戏页面——' +
+          '此时资源点已经结算，刷新可以跳过第二场战斗。代价是每次都要重新登录，插件会自己点「開始」。',
+      ),
+      h(Row, { label: '启用' }, h(Switch, { checked: Boolean(farm.enabled), onChange: value => patch('farm.enabled', value) })),
+      h(
+        Row,
+        { label: '循环次数' },
+        h(NumberField, {
+          value: farm.maxCycles,
+          min: 0,
+          max: 999,
+          onChange: value => patch('farm.maxCycles', value),
+        }),
+        h(Hint, null, '0 表示一直跑到手动停止'),
+      ),
+      h(
+        Row,
+        { label: '地图' },
+        h('span', { style: { color: C.dim, fontSize: 12 } }, '2-1（固定）'),
+        h(Hint, null, '刷新与重新登录各需要约 10 秒，一轮下来 40 秒左右'),
       ),
     ),
     h(
