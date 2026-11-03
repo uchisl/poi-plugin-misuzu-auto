@@ -1043,7 +1043,8 @@ async function runSortie(options = {}) {
     return { ok: false, reason: `出击坐标未测量完：缺少 ${sortieUi.missing().join('、')}` }
   }
 
-  const deckId = Number(options.fleetId) || 1
+  // `let`, because fleet rotation may move to another deck before the run begins.
+  let deckId = Number(options.fleetId) || 1
   const guardOn = (live.safety || {}).guardTaiha !== false
 
   // Read the run plan from the settings when a caller does not supply it.
@@ -1068,64 +1069,86 @@ async function runSortie(options = {}) {
   // the loop click forever.
   const nodeBudget = Number(options.nodeBudget) || sortiePlan.MAX_BATTLE_NODES
 
-  // 1) Roster room and repairs come *first*, before the "may this fleet sail" test.
+  // 1) Pick the fleet that will sail.
   //
-  //    The order matters and got it wrong once: the guard test used to run first, so a fleet with one
-  //    ship in 大破 was refused outright — "不出击" — and the repairs that would have fixed it were
-  //    never reached.  From the player's side that looked like the automation refusing to work at all,
-  //    while the whole point of the repair step was to deal with exactly this fleet.
+  //    With rotation on, this is a search: each fleet in the player's order is rebuilt from its preset,
+  //    repaired (buckets included) and then judged for morale — in that order, because repairing is what
+  //    makes a fleet legal, and the player was explicit that a bucket should be spent before a fleet is
+  //    ruled out.  The first fleet that passes is the one that goes.
   //
-  //    Repairing is what makes the fleet legal again, so it has to happen before the fleet is judged.
-  //    The judgement then runs on the numbers *after* the repair, which is the state the fleet is
-  //    actually in when it sails.
-  //
-  //    Required lazily because `preflight` reads this module for the fleet's ships and HP.
-  const preflight = require('./preflight')
-  const ready = await preflight.beforeSortie(deckId, {
-    manual: Boolean(options.manual),
-    repair: options.repair !== false,
-    // a percentage from the settings; `preflight` converts it to the fraction its threshold uses
-    thresholdPercent:
-      options.repairBelow === undefined ? Number(sortieCfg.repairBelow) : Number(options.repairBelow),
-    // instant repair or wait: the player's call, because buckets are a finite resource
-    useBucket: options.useBucket === undefined ? sortieCfg.useBucket !== false : options.useBucket !== false,
-    // 0 from the settings means "do not refuse for a full roster"
-    minFree: options.minFreeSlots === undefined ? Number(sortieCfg.minFreeSlots) : Number(options.minFreeSlots),
-  })
-  if (!ready.ok) {
-    return { ok: false, action: ready.action, reason: ready.reason, nodes: 0 }
-  }
+  //    With rotation off this is the one fleet the settings name, checked exactly as it always was.  The
+  //    old order is kept there too: roster room and repairs come *first*, before the "may this fleet
+  //    sail" test.  Getting that backwards once meant a fleet with a ship in 大破 was refused outright
+  //    and the repairs that would have fixed it were never reached.
+  const rotation = require('./fleet-rotation')
+  const rotationOn = rotation.rotationOrder(sortieCfg).length > 1
+  if (rotationOn) {
+    const picked = await rotation.pickFleet(sortieCfg, {
+      manual: Boolean(options.manual),
+      repair: options.repair !== false,
+      thresholdPercent:
+        options.repairBelow === undefined ? Number(sortieCfg.repairBelow) : Number(options.repairBelow),
+      useBucket:
+        options.useBucket === undefined ? sortieCfg.useBucket !== false : options.useBucket !== false,
+      minFreeSlots:
+        options.minFreeSlots === undefined ? Number(sortieCfg.minFreeSlots) : Number(options.minFreeSlots),
+      condFloor: options.condFloor,
+      runsDone: options.runsDone,
+      runsWanted: options.runsWanted,
+    })
+    if (!picked.ok) {
+      log.info(`不出击：${picked.reason}`)
+      return { ok: true, action: 'skip', reason: picked.reason, nodes: 0, tried: picked.tried }
+    }
+    deckId = picked.deckId
+  } else {
+    const preflight = require('./preflight')
+    const ready = await preflight.beforeSortie(deckId, {
+      manual: Boolean(options.manual),
+      repair: options.repair !== false,
+      // a percentage from the settings; `preflight` converts it to the fraction its threshold uses
+      thresholdPercent:
+        options.repairBelow === undefined ? Number(sortieCfg.repairBelow) : Number(options.repairBelow),
+      // instant repair or wait: the player's call, because buckets are a finite resource
+      useBucket: options.useBucket === undefined ? sortieCfg.useBucket !== false : options.useBucket !== false,
+      // 0 from the settings means "do not refuse for a full roster"
+      minFree: options.minFreeSlots === undefined ? Number(sortieCfg.minFreeSlots) : Number(options.minFreeSlots),
+    })
+    if (!ready.ok) {
+      return { ok: false, action: ready.action, reason: ready.reason, nodes: 0 }
+    }
 
-  // 2) never leave port with a hurt fleet — re-read after the repairs above
-  //
-  // Two different numbers, and they used to be confused: `minCond` is the fleet's *worst morale right
-  // now*, and `condFloor` is the limit the player set.  Passing the setting in as `minCond` made the
-  // check compare 40 against 49 and refuse every fleet; reading morale only from `fleetShips` was no
-  // better, because that function is built for the battle-damage check and does not carry morale at all.
-  // So the reading comes from the one fleet reader that does carry it.
-  const moraleShips = require('./sparkle-flow').fleetShips(deckId)
-  const currentMinCond = moraleShips.length
-    ? Math.min(...moraleShips.map(ship => Number(ship.cond) || 0))
-    : 0
+    // 2) never leave port with a hurt fleet — re-read after the repairs above
+    //
+    // Two different numbers, and they used to be confused: `minCond` is the fleet's *worst morale right
+    // now*, and `condFloor` is the limit the player set.  Passing the setting in as `minCond` made the
+    // check compare 40 against 49 and refuse every fleet; reading morale only from `fleetShips` was no
+    // better, because that function is built for the battle-damage check and does not carry morale at all.
+    // So the reading comes from the one fleet reader that does carry it.
+    const moraleShips = require('./sparkle-flow').fleetShips(deckId)
+    const currentMinCond = moraleShips.length
+      ? Math.min(...moraleShips.map(ship => Number(ship.cond) || 0))
+      : 0
 
-  // A ship in a dock is mid-repair: poi's snapshot still holds its pre-repair HP, which reads as 大破.
-  // Judging on that number declined a fleet that was already being mended, and did it every few seconds
-  // for the whole length of the repair.  The 大破 rule itself is untouched — a ship that is *not* in a
-  // dock and is still at 大破 HP still stops the sortie.
-  const dockedNow = new Set(
-    (require('./poi').getDockStatus() || []).map(dock => Number(dock.shipId)).filter(Boolean),
-  )
-  const before = sortiePlan.decideBeforeSortie({
-    // read again after the repair above, minus the ships the docks are already mending
-    ships: fleetShips(deckId).filter(ship => !dockedNow.has(Number(ship.id))),
-    minCond: currentMinCond,
-    condFloor: options.condFloor,
-    runsDone: options.runsDone,
-    runsWanted: options.runsWanted,
-  })
-  if (before.action !== 'sortie') {
-    log.info(`不出击：${before.reason}`)
-    return { ok: true, action: before.action, reason: before.reason, nodes: 0 }
+    // A ship in a dock is mid-repair: poi's snapshot still holds its pre-repair HP, which reads as 大破.
+    // Judging on that number declined a fleet that was already being mended, and did it every few seconds
+    // for the whole length of the repair.  The 大破 rule itself is untouched — a ship that is *not* in a
+    // dock and is still at 大破 HP still stops the sortie.
+    const dockedNow = new Set(
+      (require('./poi').getDockStatus() || []).map(dock => Number(dock.shipId)).filter(Boolean),
+    )
+    const before = sortiePlan.decideBeforeSortie({
+      // read again after the repair above, minus the ships the docks are already mending
+      ships: fleetShips(deckId).filter(ship => !dockedNow.has(Number(ship.id))),
+      minCond: currentMinCond,
+      condFloor: options.condFloor,
+      runsDone: options.runsDone,
+      runsWanted: options.runsWanted,
+    })
+    if (before.action !== 'sortie') {
+      log.info(`不出击：${before.reason}`)
+      return { ok: true, action: before.action, reason: before.reason, nodes: 0 }
+    }
   }
 
   busy = true

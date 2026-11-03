@@ -1368,6 +1368,46 @@ const sparkleRun = require('../sparkle-run')
       ),
       h(
         Row,
+        { label: '轮换舰队' },
+        h(TextField, {
+          value: (Array.isArray(sortie.fleets) ? sortie.fleets : []).join(','),
+          placeholder: '如：1,2,3（留空 = 只用上面那一队）',
+          width: 200,
+          onChange: value =>
+            patch(
+              'sortie.fleets',
+              String(value)
+                .split(/[,，\s]+/)
+                .map(Number)
+                .filter(id => Number.isInteger(id) && id >= 1 && id <= 4),
+            ),
+        }),
+        h(Hint, null, '按顺序挑第一个能出击的：先补桶修好，再看士气'),
+      ),
+      h(
+        Row,
+        { label: '轮换方案' },
+        h(TextField, {
+          value: Object.entries(sortie.fleetPresets || {})
+            .map(([deck, name]) => `${deck}:${name}`)
+            .join(','),
+          placeholder: '如：1:主力,2:备用（舰队:已保存方案名）',
+          width: 240,
+          onChange: value => {
+            const map = {}
+            String(value)
+              .split(/[,，]+/)
+              .forEach(pair => {
+                const m = pair.match(/^\s*(\d)\s*[:：]\s*(.+?)\s*$/)
+                if (m) map[m[1]] = m[2]
+              })
+            patch('sortie.fleetPresets', map)
+          },
+        }),
+        h(Hint, null, '出击前按方案重新编成这一队（留空 = 不改编成）'),
+      ),
+      h(
+        Row,
         { label: '阵型' },
         h(Select, {
           value: String(Number(sortie.formation) || 1),

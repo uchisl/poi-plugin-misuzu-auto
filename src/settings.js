@@ -250,6 +250,21 @@ const DEFAULTS = {
      */
     minFreeSlots: 5,
     fleet: 1,
+    /**
+     * Fleet rotation order.
+     *
+     * When more than one fleet is listed, a fleet that cannot sail — morale too low, or a ship still
+     * under repair — hands the run to the next one in this order.  Empty means "only `fleet`", which is
+     * exactly the old behaviour.
+     */
+    fleets: [],
+    /**
+     * Which saved 编成方案 to rebuild each rotated fleet from, keyed by fleet id.
+     *
+     * A preset is a composition, not a tab: the name is loaded and applied to whatever fleet it is
+     * attached to here.  A fleet without an entry sails as it is.
+     */
+    fleetPresets: {},
     /** 1 単縦 / 2 複縦 / 3 輪形 / 4 梯形 / 5 単横 */
     formation: 1,
     runs: 10,
