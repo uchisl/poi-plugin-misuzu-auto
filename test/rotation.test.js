@@ -94,6 +94,25 @@ test('the settings carry the rotation keys', () => {
   assert.match(settings, /rotation: \[\]/, 'the additive rotation list defaults to empty')
 })
 
+test('the sortie flow falls back to the morale floor setting', () => {
+  // 偷资源 calls runSortie without `condFloor`, and the rotation path used to pass that
+  // undefined straight through — so the first entry always sailed, no matter how tired.
+  const src = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  const at = src.indexOf('const sortieCfg = live.sortie')
+  assert.ok(at > 0, 'the settings block is read')
+  const resolveAt = src.indexOf('const condFloor', at)
+  assert.ok(resolveAt > at, 'the floor is resolved right after the settings')
+  const resolveBody = src.slice(resolveAt, resolveAt + 300)
+  assert.match(resolveBody, /Number\(sortieCfg\.moraleMin\)/, 'falling back to the player setting')
+
+  // and that resolved value is what reaches the rotation search
+  const pickAt = src.indexOf('rotation.pickFleet(')
+  assert.ok(pickAt > resolveAt, 'the rotation search comes later')
+  const pickBody = src.slice(pickAt, pickAt + 1200)
+  assert.match(pickBody, /condFloor,/, 'the resolved value reaches pickFleet')
+  assert.ok(!/condFloor: options\.condFloor/.test(pickBody), 'not the raw option')
+})
+
 console.log('添加式轮换（同一支舰队可以加多条）')
 
 test('entries keep the order they were added in, and allow repeats', () => {
@@ -151,8 +170,7 @@ test('an absurdly long rotation is capped', () => {
   assert.strictEqual(rotation.rotationEntries({ rotation: rotationList }).length, rotation.MAX_ENTRIES)
 })
 
-test('a deck id is validated the same way everywhere', () => {
-  assert.strictEqual(rotation.validDeck(1), 1)
+test('a deck id is validated the same way everywhere', () => {  assert.strictEqual(rotation.validDeck(1), 1)
   assert.strictEqual(rotation.validDeck('4'), 4)
   assert.strictEqual(rotation.validDeck(0), null)
   assert.strictEqual(rotation.validDeck(5), null)

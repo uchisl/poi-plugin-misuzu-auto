@@ -1054,6 +1054,12 @@ async function runSortie(options = {}) {
   // the setting existed and worked, it just never arrived.  Defaulting here means a caller that forgets
   // gets the player's configuration rather than a silent "no".
   const sortieCfg = live.sortie || {}
+  // The morale floor is the player's setting, and a caller that does not carry it must not
+  // silently lose it: the rotation path used to pass `options.condFloor` straight through, so a
+  // flow that never supplied one (偷资源) judged every fleet as fit to sail.  Falling back to the
+  // setting here means the floor applies no matter how the run was started.
+  const condFloor =
+    options.condFloor === undefined ? Number(sortieCfg.moraleMin) || 0 : Number(options.condFloor) || 0
   const runNodes = options.nodes || sortieCfg.nodes
   const runPolicy = options.policy || 'perNode'
 
@@ -1095,7 +1101,7 @@ async function runSortie(options = {}) {
         options.useBucket === undefined ? sortieCfg.useBucket !== false : options.useBucket !== false,
       minFreeSlots:
         options.minFreeSlots === undefined ? Number(sortieCfg.minFreeSlots) : Number(options.minFreeSlots),
-      condFloor: options.condFloor,
+      condFloor,
       runsDone: options.runsDone,
       runsWanted: options.runsWanted,
     })
@@ -1144,7 +1150,7 @@ async function runSortie(options = {}) {
       // read again after the repair above, minus the ships the docks are already mending
       ships: fleetShips(deckId).filter(ship => !dockedNow.has(Number(ship.id))),
       minCond: currentMinCond,
-      condFloor: options.condFloor,
+      condFloor,
       runsDone: options.runsDone,
       runsWanted: options.runsWanted,
     })
