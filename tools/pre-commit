@@ -1,0 +1,12 @@
+#!/bin/sh
+# Reject commits that would put corrupted or broken sources into history.
+# Installed from tools/guard.js by `node tools/install-hooks.js`.
+NODE="C:/Users/uchi/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe"
+GUARD="D:/dsh-work/poi-plugin-kan-auto/tools/guard.js"
+if [ -x "$NODE" ]; then
+  "$NODE" "$GUARD" || {
+    echo ""
+    echo "commit blocked — fix the problems above, or bypass with: git commit --no-verify"
+    exit 1
+  }
+fi
