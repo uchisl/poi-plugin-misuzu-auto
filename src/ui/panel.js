@@ -1186,6 +1186,8 @@ function SortieTab({ status }) {
   // 偷资源 lives on this tab because it is a sortie — the same fleet, the same map screen.
   const farm = cfg.farm || { enabled: false, maxCycles: 0 }
   const fleets = poi.getFleets()
+  // 已保存的编成方案，供每支轮换舰队挑选；在编成页保存后这里下一次渲染就能读到。
+  const savedPresets = settings.readData('fleetPresets', {}) || {}
   const runsUsed = status.counters.sortieRuns
   const [busy, setBusy] = React.useState(false)
   // Live fleet state, so "is it safe to sortie" can be answered before pressing anything.
@@ -1369,43 +1371,44 @@ const sparkleRun = require('../sparkle-run')
       h(
         Row,
         { label: '轮换舰队' },
-        h(TextField, {
-          value: (Array.isArray(sortie.fleets) ? sortie.fleets : []).join(','),
-          placeholder: '如：1,2,3（留空 = 只用上面那一队）',
-          width: 200,
-          onChange: value =>
-            patch(
-              'sortie.fleets',
-              String(value)
-                .split(/[,，\s]+/)
-                .map(Number)
-                .filter(id => Number.isInteger(id) && id >= 1 && id <= 4),
-            ),
-        }),
-        h(Hint, null, '按顺序挑第一个能出击的：先补桶修好，再看士气'),
+        h(Hint, null, '勾选的队伍按顺序尝试，第一支能出击的就出发（先补桶修好，再看士气）'),
       ),
-      h(
-        Row,
-        { label: '轮换方案' },
-        h(TextField, {
-          value: Object.entries(sortie.fleetPresets || {})
-            .map(([deck, name]) => `${deck}:${name}`)
-            .join(','),
-          placeholder: '如：1:主力,2:备用（舰队:已保存方案名）',
-          width: 240,
-          onChange: value => {
-            const map = {}
-            String(value)
-              .split(/[,，]+/)
-              .forEach(pair => {
-                const m = pair.match(/^\s*(\d)\s*[:：]\s*(.+?)\s*$/)
-                if (m) map[m[1]] = m[2]
-              })
-            patch('sortie.fleetPresets', map)
-          },
-        }),
-        h(Hint, null, '出击前按方案重新编成这一队（留空 = 不改编成）'),
-      ),
+      ...fleets.map(deck => {
+        const deckId = Number(deck.api_id)
+        const order = Array.isArray(sortie.fleets) ? sortie.fleets.map(Number) : []
+        const inRotation = order.includes(deckId)
+        const presetMap = sortie.fleetPresets || {}
+        const presetOptions = [
+          { value: '', label: '不改编成' },
+          ...Object.keys(savedPresets).map(name => ({ value: name, label: name })),
+        ]
+        return h(
+          Row,
+          { key: `rot-${deckId}`, label: `第 ${deckId} 舰队` },
+          h(Switch, {
+            checked: inRotation,
+            onChange: checked => {
+              const next = checked
+                ? [...order, deckId]
+                : order.filter(id => id !== deckId)
+              // keep the player's ordering stable: rotation runs in fleet-number order
+              next.sort((a, b) => a - b)
+              patch('sortie.fleets', next)
+            },
+          }),
+          h(Select, {
+            value: presetMap[String(deckId)] || '',
+            options: presetOptions,
+            width: 180,
+            onChange: value => {
+              const next = { ...presetMap }
+              if (value) next[String(deckId)] = value
+              else delete next[String(deckId)]
+              patch('sortie.fleetPresets', next)
+            },
+          }),
+        )
+      }),
       h(
         Row,
         { label: '阵型' },

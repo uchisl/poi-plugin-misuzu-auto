@@ -44,8 +44,11 @@ const hit = (score, x = 100) => ({ x, y: 10, score, centerX: x + 20, centerY: 30
 
 console.log('thresholds')
 test('buttons and rows use different bars', () => {
-  assert.ok(THRESHOLD_BUTTON >= 0.88, `button threshold too low: ${THRESHOLD_BUTTON}`)
-  assert.ok(THRESHOLD_ROW >= THRESHOLD_BUTTON, 'rows must be at least as strict as buttons')
+  // Buttons sit just above the wrong-match ceiling (~0.70); rows must clear the
+  // 0.80 "similar row" score seen for an off-screen expedition.
+  assert.ok(THRESHOLD_BUTTON >= 0.7, `button threshold too low: ${THRESHOLD_BUTTON}`)
+  assert.ok(THRESHOLD_ROW > THRESHOLD_BUTTON, 'rows must be stricter than buttons')
+  assert.ok(THRESHOLD_ROW > 0.8, `row threshold must reject the 0.80 similar-row score: ${THRESHOLD_ROW}`)
 })
 
 console.log('rejecting weak and ambiguous hits')

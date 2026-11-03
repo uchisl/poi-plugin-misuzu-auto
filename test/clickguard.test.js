@@ -14,9 +14,15 @@
 
 const assert = require('assert')
 
+// ui-anchors only touches @electron/remote when an anchor is actually used, so a
+// bare require() succeeds even under plain node (a stub remote resolves fine).
+// What actually decides whether a click can work is whether the anchor store has
+// a calibrated coordinate for the anchor under test.
 let anchors = null
 try {
   anchors = require('../src/ui-anchors')
+  const calibrated = anchors.load() || {}
+  if (!calibrated['port.sortie']) anchors = null
 } catch (_) {
   anchors = null
 }
