@@ -44,9 +44,11 @@ node tools/install-hooks.js
 “cannot spawn .git/hooks/pre-commit: No such file or directory”。
 
 ### 4. 每次提交后的自检顺序
-1. `node tools/guard.js` → 必须 `GUARD OK`
-2. 全量测试 → 通过数只能增加
-3. 提交消息用 `git commit -F <msgfile>`（多行中文消息不内联）
+1. `node tools/check.js` → `guard` 必须 `GUARD OK`，测试通过数只能增加
+2. 提交消息用 `git commit -F <msgfile>`（多行中文消息不内联）
+
+`tools/check.js` 一条命令跑完闸门 + 全部测试，退出码非零即不健康，
+可作为提交前/重启 poi 前的唯一检查。
 
 ## 实测
 - `guard.js` 对故意写入的伪造损坏文件报 `GUARD FAILED` 并给出具体文件+原因；
