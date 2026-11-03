@@ -57,11 +57,11 @@ test('the bucket choice is passed through to the repair', () => {
   assert.match(body, /useBucket: options\.useBucket/, 'the setting reaches preflight')
 })
 
-test('fleets are tried in order and the first able one wins', () => {
+test('entries are tried in order and the first able one wins', () => {
   const src = fs.readFileSync(path.join(SRC, 'fleet-rotation.js'), 'utf8')
   const at = src.indexOf('async function pickFleet')
   const body = src.slice(at)
-  assert.match(body, /for \(const deckId of order\)/, 'it walks the order')
+  assert.match(body, /for \(let index = 0; index < walked\.length/, 'it walks every entry')
   assert.match(body, /if \(check\.ok\)/, 'and stops at the first that passes')
   assert.match(body, /tried\.push/, 'recording why the others were refused')
 })
@@ -70,7 +70,7 @@ test('a fleet is rebuilt from its preset before it is judged', () => {
   // a rotation fleet that lost ships has to be whole again before the check means anything
   const src = fs.readFileSync(path.join(SRC, 'fleet-rotation.js'), 'utf8')
   const at = src.indexOf('async function pickFleet')
-  const body = src.slice(at, at + 1400)
+  const body = src.slice(at, at + 1600)
   const composeAt = body.indexOf('applyDeck')
   const checkAt = body.indexOf('checkFleet')
   assert.ok(composeAt > 0, 'it composes')
@@ -78,17 +78,245 @@ test('a fleet is rebuilt from its preset before it is judged', () => {
   assert.ok(composeAt < checkAt, 'composition first')
 })
 
-test('the sortie flow uses rotation when the list has more than one fleet', () => {
+test('the sortie flow rotates on any entry that carries a preset', () => {
+  // one entry with a preset still has to rebuild the fleet, so it takes the rotation path
   const src = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
   assert.match(src, /const rotation = require\('\.\/fleet-rotation'\)/)
-  assert.match(src, /rotationOn = rotation\.rotationOrder\(sortieCfg\)\.length > 1/)
+  assert.match(src, /rotationEntries = rotation\.rotationEntries\(sortieCfg\)/)
+  assert.match(src, /rotationEntries\.length > 1/)
   assert.match(src, /deckId = picked\.deckId/, 'the chosen fleet replaces the configured one')
 })
 
-test('the settings carry both new keys', () => {
+test('the settings carry the rotation keys', () => {
   const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
-  assert.match(settings, /fleets: \[\]/, 'rotation list defaults to empty')
-  assert.match(settings, /fleetPresets: \{\}/, 'and so does the preset map')
+  assert.match(settings, /fleets: \[\]/, 'legacy rotation list defaults to empty')
+  assert.match(settings, /fleetPresets: \{\}/, 'and so does the legacy preset map')
+  assert.match(settings, /rotation: \[\]/, 'the additive rotation list defaults to empty')
 })
 
-console.log(`\n${passed} tests passed`)
+console.log('添加式轮换（同一支舰队可以加多条）')
+
+test('entries keep the order they were added in, and allow repeats', () => {
+  const cfg = {
+    rotation: [
+      { deckId: 3, preset: '主力' },
+      { deckId: 1, preset: '备用' },
+      { deckId: 3, preset: '轻编' },
+    ],
+  }
+  assert.deepStrictEqual(rotation.rotationEntries(cfg), [
+    { deckId: 3, preset: '主力' },
+    { deckId: 1, preset: '备用' },
+    { deckId: 3, preset: '轻编' },
+  ])
+  // the distinct-fleet view collapses the repeat, but the entry list does not
+  assert.deepStrictEqual(rotation.rotationOrder(cfg), [3, 1])
+})
+
+test('an entry may carry no preset at all', () => {
+  assert.deepStrictEqual(rotation.rotationEntries({ rotation: [{ deckId: 2 }] }), [
+    { deckId: 2, preset: '' },
+  ])
+})
+
+test('nonsense entries are dropped instead of breaking the run', () => {
+  const cfg = {
+    rotation: [
+      null,
+      { deckId: 0, preset: 'x' },
+      { deckId: 9, preset: 'x' },
+      { deckId: 'a', preset: 'x' },
+      { deckId: 2, preset: 42 },
+    ],
+  }
+  assert.deepStrictEqual(rotation.rotationEntries(cfg), [{ deckId: 2, preset: '' }])
+})
+
+test('an empty rotation falls back to the legacy fleets setting', () => {
+  // nobody who never touched the new list changes behaviour
+  const cfg = { rotation: [], fleets: [2, 3], fleetPresets: { 3: '主力' } }
+  assert.deepStrictEqual(rotation.rotationEntries(cfg), [
+    { deckId: 2, preset: '' },
+    { deckId: 3, preset: '主力' },
+  ])
+})
+
+test('the rotation list wins over the legacy settings', () => {
+  const cfg = { rotation: [{ deckId: 4, preset: 'p' }], fleets: [1, 2], fleetPresets: {} }
+  assert.deepStrictEqual(rotation.rotationEntries(cfg), [{ deckId: 4, preset: 'p' }])
+})
+
+test('an absurdly long rotation is capped', () => {
+  const rotationList = Array.from({ length: 50 }, () => ({ deckId: 1, preset: 'p' }))
+  assert.strictEqual(rotation.rotationEntries({ rotation: rotationList }).length, rotation.MAX_ENTRIES)
+})
+
+test('a deck id is validated the same way everywhere', () => {
+  assert.strictEqual(rotation.validDeck(1), 1)
+  assert.strictEqual(rotation.validDeck('4'), 4)
+  assert.strictEqual(rotation.validDeck(0), null)
+  assert.strictEqual(rotation.validDeck(5), null)
+  assert.strictEqual(rotation.validDeck('x'), null)
+  assert.strictEqual(rotation.validPreset(' 主力 '), '主力')
+  assert.strictEqual(rotation.validPreset('   '), '')
+  assert.strictEqual(rotation.validPreset(null), '')
+})
+
+/* ------------------------------------------------------------------ *
+ * behaviour: the same fleet listed twice is recomposed before each try
+ * ------------------------------------------------------------------ */
+
+const settingsModule = require('../src/settings')
+const preflight = require('../src/preflight')
+const formationFlow = require('../src/formation-flow')
+const sparkleFlow = require('../src/sparkle-flow')
+const sortiePlan = require('../src/sortie-plan')
+const poiModule = require('../src/poi')
+const sortieFlow = require('../src/sortie-flow')
+
+/** Run `body` with the game-facing dependencies replaced, then put them back. */
+async function withStubs(stubs, body) {
+  const saved = []
+  for (const [target, key, value] of stubs) {
+    saved.push([target, key, target[key]])
+    target[key] = value
+  }
+  try {
+    return await body()
+  } finally {
+    for (const [target, key, value] of saved.reverse()) target[key] = value
+  }
+}
+
+/** The fixtures shared by the behaviour tests below. */
+function stubWorld(options) {
+  const composed = []
+  const presets = {
+    主力: { fleetId: 3, ships: [10, 11, 12], equips: [] },
+    轻编: { fleetId: 3, ships: [20, 21], equips: [] },
+  }
+  return {
+    composed,
+    presets,
+    stubs: [
+      [settingsModule.settings, 'readData', (key) => (key === 'fleetPresets' ? presets : null)],
+      [
+        formationFlow,
+        'applyDeck',
+        async (deckId, ships) => {
+          composed.push({ deckId, ships })
+          return { ok: true }
+        },
+      ],
+      [preflight, 'beforeSortie', async (deckId) => ({ ok: true })],
+      [sparkleFlow, 'fleetShips', () => [{ cond: 80 }]],
+      [sortieFlow, 'fleetShips', () => [{ id: 1, hp: 20, maxHp: 20 }]],
+      [poiModule, 'getDockStatus', () => []],
+      [sortiePlan, 'decideBeforeSortie', () => ({ action: options.verdict })],
+    ],
+  }
+}
+
+async function main() {
+  console.log('同一支舰队加多条时的实际行为')
+  let behaviours = 0
+
+  // 3 队第一条「主力」不可用，第二条「轻编」可用：必须重新编成再判定
+  {
+    let attempt = 0
+    const world = stubWorld({ verdict: 'sortie' })
+    // the first entry fails, the second one passes — the check itself decides
+    world.stubs.push([
+      preflight,
+      'beforeSortie',
+      async () => {
+        attempt += 1
+        return attempt === 1 ? { ok: false, action: 'skip', reason: '士气不足' } : { ok: true }
+      },
+    ])
+    const cfg = {
+      rotation: [
+        { deckId: 3, preset: '主力' },
+        { deckId: 3, preset: '轻编' },
+      ],
+    }
+    const result = await withStubs(world.stubs, () => rotation.pickFleet(cfg, {}))
+    assert.strictEqual(result.ok, true, 'the second composition should be able to sail')
+    assert.strictEqual(result.deckId, 3)
+    assert.strictEqual(result.index, 1, 'it is the second entry that went')
+    assert.strictEqual(result.preset, '轻编')
+    assert.deepStrictEqual(
+      world.composed,
+      [
+        { deckId: 3, ships: [10, 11, 12] },
+        { deckId: 3, ships: [20, 21] },
+      ],
+      'each attempt composes its own preset, in order',
+    )
+    assert.strictEqual(world.composed.length, 2, 'the fleet is recomposed, not reused')
+    assert.strictEqual(result.tried.length, 1)
+    assert.strictEqual(result.tried[0].preset, '主力')
+    behaviours += 1
+  }
+
+  // 全部不可用时，理由里要能分辨是哪一条
+  {
+    const world = stubWorld({ verdict: 'skip' })
+    world.stubs.push([
+      preflight,
+      'beforeSortie',
+      async () => ({ ok: false, action: 'skip', reason: '修理中' }),
+    ])
+    const cfg = {
+      rotation: [
+        { deckId: 1, preset: '主力' },
+        { deckId: 2, preset: '' },
+      ],
+    }
+    const result = await withStubs(world.stubs, () => rotation.pickFleet(cfg, {}))
+    assert.strictEqual(result.ok, false)
+    assert.match(result.reason, /第1队「主力」：修理中/, 'a preset entry names its preset')
+    assert.match(result.reason, /第2队：修理中/, 'a plain entry does not')
+    behaviours += 1
+  }
+
+  // 没有预设的条目不应该触发编成
+  {
+    const world = stubWorld({ verdict: 'sortie' })
+    const result = await withStubs(world.stubs, () =>
+      rotation.pickFleet({ rotation: [{ deckId: 2, preset: '' }] }, {}),
+    )
+    assert.strictEqual(result.ok, true)
+    assert.strictEqual(world.composed.length, 0, 'nothing to compose, so nothing is touched')
+    behaviours += 1
+  }
+
+  // 方案名不存在时，按当前编成继续，而不是整个轮换失败
+  {
+    const world = stubWorld({ verdict: 'sortie' })
+    const result = await withStubs(world.stubs, () =>
+      rotation.pickFleet({ rotation: [{ deckId: 1, preset: '不存在的方案' }] }, {}),
+    )
+    assert.strictEqual(result.ok, true, 'a missing preset must not block the sortie')
+    assert.strictEqual(world.composed.length, 0)
+    behaviours += 1
+  }
+
+  // compose:false 时完全不碰编成
+  {
+    const world = stubWorld({ verdict: 'sortie' })
+    const result = await withStubs(world.stubs, () =>
+      rotation.pickFleet({ rotation: [{ deckId: 3, preset: '主力' }] }, { compose: false }),
+    )
+    assert.strictEqual(result.ok, true)
+    assert.strictEqual(world.composed.length, 0)
+    behaviours += 1
+  }
+
+  console.log(`\n${passed + behaviours} tests passed`)
+}
+
+main().catch((err) => {
+  console.error(err)
+  process.exit(1)
+})

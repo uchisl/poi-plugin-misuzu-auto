@@ -1081,7 +1081,10 @@ async function runSortie(options = {}) {
   //    sail" test.  Getting that backwards once meant a fleet with a ship in 大破 was refused outright
   //    and the repairs that would have fixed it were never reached.
   const rotation = require('./fleet-rotation')
-  const rotationOn = rotation.rotationOrder(sortieCfg).length > 1
+  // A single entry still counts when it carries a preset: that entry is what rebuilds the
+  // fleet, so it has to go through the rotation path rather than the plain one-fleet path.
+  const rotationEntries = rotation.rotationEntries(sortieCfg)
+  const rotationOn = rotationEntries.length > 1 || (rotationEntries.length === 1 && Boolean(rotationEntries[0].preset))
   if (rotationOn) {
     const picked = await rotation.pickFleet(sortieCfg, {
       manual: Boolean(options.manual),

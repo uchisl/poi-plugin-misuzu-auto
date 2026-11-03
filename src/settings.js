@@ -259,6 +259,16 @@ const DEFAULTS = {
      */
     fleets: [],
     /**
+     * Ordered rotation entries, the shape the 添加式 UI writes.
+     *
+     * Each entry is `{ deckId, preset }`; `preset` is a saved 编成方案 name, empty means
+     * "sail as this fleet currently is".  The same fleet may appear more than once with
+     * different presets, so a damaged heavy composition can fall back to a light one.
+     * `fleets` / `fleetPresets` above remain for compatibility and are folded into this
+     * list when this one is empty.
+     */
+    rotation: [],
+    /**
      * Which saved 编成方案 to rebuild each rotated fleet from, keyed by fleet id.
      *
      * A preset is a composition, not a tab: the name is loaded and applied to whatever fleet it is

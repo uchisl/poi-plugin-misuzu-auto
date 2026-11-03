@@ -31,6 +31,7 @@ const sortieLayout = require('../sortie-ui')
 const sortieFlow = require('../sortie-flow')
 const sparkleFlow = require('../sparkle-flow')
 const sparkleRun = require('../sparkle-run')
+const fleetRotation = require('../fleet-rotation')
 const capture = require('../vision/capture')
 const vision = require('../vision/locate')
 const picker = require('../vision/picker')
@@ -1180,6 +1181,11 @@ function SparkleTab({ status }) {
   )
 }
 
+/** The rotation entries the sortie tab is editing, in the backend's canonical shape. */
+function rotationEntriesOf(sortie) {
+  return fleetRotation.rotationEntries(sortie || {})
+}
+
 function SortieTab({ status }) {
   const { cfg, patch } = useSettings()
   const sortie = cfg.sortie
@@ -1188,6 +1194,9 @@ function SortieTab({ status }) {
   const fleets = poi.getFleets()
   // 已保存的编成方案，供每支轮换舰队挑选；在编成页保存后这里下一次渲染就能读到。
   const savedPresets = settings.readData('fleetPresets', {}) || {}
+  // 添加式轮换的暂存选择：点「添加」才写入设置，中途改下拉不会污染已保存的轮换。
+  const [rotDeck, setRotDeck] = React.useState(1)
+  const [rotPreset, setRotPreset] = React.useState('')
   const runsUsed = status.counters.sortieRuns
   const [busy, setBusy] = React.useState(false)
   // Live fleet state, so "is it safe to sortie" can be answered before pressing anything.
@@ -1370,45 +1379,116 @@ const sparkleRun = require('../sparkle-run')
       ),
       h(
         Row,
-        { label: '轮换舰队' },
-        h(Hint, null, '勾选的队伍按顺序尝试，第一支能出击的就出发（先补桶修好，再看士气）'),
+        { label: '轮换编成' },
+        h(Select, {
+          value: String(rotDeck),
+          width: 110,
+          options: [1, 2, 3, 4].map(id => ({ value: String(id), label: `第 ${id} 舰队` })),
+          onChange: value => setRotDeck(Number(value)),
+        }),
+        h(Select, {
+          value: rotPreset,
+          width: 180,
+          options: [
+            { value: '', label: '不改编成（用当前编成）' },
+            ...Object.keys(savedPresets).map(name => ({ value: name, label: name })),
+          ],
+          onChange: value => setRotPreset(value),
+        }),
+        h(
+          Button,
+          {
+            small: true,
+            intent: 'primary',
+            onClick: () => {
+              const entries = rotationEntriesOf(sortie)
+              if (entries.length >= fleetRotation.MAX_ENTRIES) return
+              // appending, not replacing: the same fleet may be listed again with a
+              // different composition so a damaged heavy deck can fall back to a light one
+              patch('sortie.rotation', [...entries, { deckId: Number(rotDeck), preset: rotPreset }])
+            },
+          },
+          '添加',
+        ),
       ),
-      ...fleets.map(deck => {
-        const deckId = Number(deck.api_id)
-        const order = Array.isArray(sortie.fleets) ? sortie.fleets.map(Number) : []
-        const inRotation = order.includes(deckId)
-        const presetMap = sortie.fleetPresets || {}
-        const presetOptions = [
-          { value: '', label: '不改编成' },
-          ...Object.keys(savedPresets).map(name => ({ value: name, label: name })),
-        ]
-        return h(
-          Row,
-          { key: `rot-${deckId}`, label: `第 ${deckId} 舰队` },
-          h(Switch, {
-            checked: inRotation,
-            onChange: checked => {
-              const next = checked
-                ? [...order, deckId]
-                : order.filter(id => id !== deckId)
-              // keep the player's ordering stable: rotation runs in fleet-number order
-              next.sort((a, b) => a - b)
-              patch('sortie.fleets', next)
-            },
-          }),
-          h(Select, {
-            value: presetMap[String(deckId)] || '',
-            options: presetOptions,
-            width: 180,
-            onChange: value => {
-              const next = { ...presetMap }
-              if (value) next[String(deckId)] = value
-              else delete next[String(deckId)]
-              patch('sortie.fleetPresets', next)
-            },
-          }),
-        )
-      }),
+      rotationEntriesOf(sortie).length
+        ? h(
+            Card,
+            { style: { padding: 8, marginBottom: 10, marginLeft: 128 } },
+            rotationEntriesOf(sortie).map((entry, index) =>
+              h(
+                'div',
+                {
+                  key: `rot-${index}-${entry.deckId}-${entry.preset}`,
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginBottom: index === rotationEntriesOf(sortie).length - 1 ? 0 : 6,
+                  },
+                },
+                h('span', { style: { color: C.dim, fontSize: 11, width: 20 } }, `${index + 1}.`),
+                h('span', { style: { fontSize: 12 } }, `第 ${entry.deckId} 舰队`),
+                h(
+                  'span',
+                  { style: { fontSize: 12, color: entry.preset ? C.text : C.dim } },
+                  entry.preset ? `方案「${entry.preset}」` : '不改编成',
+                ),
+                h('span', { style: { flex: 1 } }),
+                h(
+                  Button,
+                  {
+                    small: true,
+                    disabled: index === 0,
+                    title: '上移',
+                    onClick: () => {
+                      const next = [...rotationEntriesOf(sortie)]
+                      const tmp = next[index - 1]
+                      next[index - 1] = next[index]
+                      next[index] = tmp
+                      patch('sortie.rotation', next)
+                    },
+                  },
+                  '↑',
+                ),
+                h(
+                  Button,
+                  {
+                    small: true,
+                    disabled: index === rotationEntriesOf(sortie).length - 1,
+                    title: '下移',
+                    onClick: () => {
+                      const next = [...rotationEntriesOf(sortie)]
+                      const tmp = next[index + 1]
+                      next[index + 1] = next[index]
+                      next[index] = tmp
+                      patch('sortie.rotation', next)
+                    },
+                  },
+                  '↓',
+                ),
+                h(
+                  Button,
+                  {
+                    small: true,
+                    intent: 'danger',
+                    title: '删除',
+                    onClick: () => {
+                      const next = rotationEntriesOf(sortie).filter((_, at) => at !== index)
+                      patch('sortie.rotation', next)
+                    },
+                  },
+                  '删除',
+                ),
+              ),
+            ),
+          )
+        : null,
+      h(
+        Hint,
+        null,
+        '按列表顺序尝试，第一条能出击的就出发（先补桶修好，再看士气）。同一支舰队可以加多条不同方案。',
+      ),
       h(
         Row,
         { label: '阵型' },

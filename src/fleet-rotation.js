@@ -18,26 +18,74 @@ const { log } = require('./log')
 
 /** How many fleets a rotation may look at before giving up. */
 const MAX_DECKS = 4
+/** A rotation longer than this is a configuration mistake, not a plan. */
+const MAX_ENTRIES = 12
+
+/** A deck id is only usable when it names a real fleet. */
+function validDeck(id) {
+  const deckId = Number(id)
+  return Number.isInteger(deckId) && deckId >= 1 && deckId <= MAX_DECKS ? deckId : null
+}
+
+/** A preset name is a non-empty string, or nothing. */
+function validPreset(name) {
+  return typeof name === 'string' && name.trim() ? name.trim() : ''
+}
 
 /**
- * The fleets to consider, in the player's order.
+ * The rotation as an ordered list of (fleet, preset) entries.
  *
- * `sortie.fleets` is the rotation list.  When it is empty the flow falls back to `sortie.fleet` alone,
- * which is what every existing setup means and keeps this feature from changing behaviour for anyone who
- * has not asked for it.
+ * This is the shape the 添加式 UI writes: every press of 添加 appends one entry, so the
+ * same fleet may legitimately appear more than once with different compositions — a
+ * damaged 主力 can be swapped for a lighter 主力 before either is ruled out.
+ *
+ * Older configurations only have `fleets` (the order) and `fleetPresets` (one preset per
+ * fleet).  Those are folded into the same list here, so the rest of the flow has exactly
+ * one shape to reason about and no existing setting changes meaning.
+ *
+ * @param {object} sortieCfg the `sortie` settings block
+ * @returns {Array<{deckId: number, preset: string}>}
+ */
+function rotationEntries(sortieCfg = {}) {
+  const raw = Array.isArray(sortieCfg.rotation) ? sortieCfg.rotation : []
+  const entries = []
+  for (const item of raw.slice(0, MAX_ENTRIES)) {
+    if (!item || typeof item !== 'object') continue
+    const deckId = validDeck(item.deckId)
+    if (!deckId) continue
+    entries.push({ deckId, preset: validPreset(item.preset) })
+  }
+  if (entries.length) return entries
+
+  // legacy shape: fleets in the player's order, presets keyed by fleet id
+  const legacy = []
+  for (const item of Array.isArray(sortieCfg.fleets) ? sortieCfg.fleets : []) {
+    const deckId = validDeck(item)
+    if (!deckId) continue
+    if (legacy.some(entry => entry.deckId === deckId)) continue
+    legacy.push({ deckId, preset: validPreset((sortieCfg.fleetPresets || {})[String(deckId)]) })
+  }
+  return legacy
+}
+
+/**
+ * The fleets a rotation would try, in the player's order, without repeats.
+ *
+ * Kept as its own reader because two questions need different shapes: "can this run
+ * rotate at all?" only needs the distinct fleets, while running the rotation needs
+ * every entry — the same fleet twice with two compositions is two attempts.
  *
  * @param {object} sortieCfg the `sortie` settings block
  * @returns {number[]}
  */
 function rotationOrder(sortieCfg = {}) {
-  const raw = Array.isArray(sortieCfg.fleets) ? sortieCfg.fleets : []
-  const list = raw
-    .map(Number)
-    .filter(id => Number.isInteger(id) && id >= 1 && id <= MAX_DECKS)
-  const unique = [...new Set(list)]
-  if (unique.length) return unique
-  const single = Number(sortieCfg.fleet)
-  return Number.isInteger(single) && single >= 1 && single <= MAX_DECKS ? [single] : [1]
+  const seen = []
+  for (const entry of rotationEntries(sortieCfg)) {
+    if (!seen.includes(entry.deckId)) seen.push(entry.deckId)
+  }
+  if (seen.length) return seen
+  const single = validDeck(sortieCfg.fleet)
+  return single ? [single] : [1]
 }
 
 /**
@@ -65,7 +113,8 @@ function presetFor(sortieCfg = {}, deckId) {
  * @returns {{fleetId: number, ships: number[], equips: number[][]}|null}
  */
 function loadPreset(name) {
-  const settings = require('./settings')
+  // `require('./settings')` exports a wrapper — readData lives on the instance inside it.
+  const { settings } = require('./settings')
   const all = settings.readData('fleetPresets') || {}
   const entry = all[name]
   if (!entry || !Array.isArray(entry.ships)) return null
@@ -119,50 +168,70 @@ async function checkFleet(deckId, options = {}) {
 }
 
 /**
- * Find a fleet that can sail, in the player's order.
+ * Find a fleet that can sail, walking the rotation entries in order.
  *
- * Fleets are rebuilt from their preset first when one is configured, so a rotation fleet that lost ships
- * to a previous repair is whole again before it is judged.
+ * Each entry is judged on its own: the fleet is rebuilt from *that* entry's preset before
+ * the check, so listing 第 3 隊 twice with a heavy and then a light composition means the
+ * heavy one is tried, refused if it cannot sail, and the light one is then composed and
+ * tried.  A fleet is never re-judged without being recomposed first, because a fleet that
+ * was just rebuilt is a different question from the one that failed.
  *
  * @param {object} sortieCfg the `sortie` settings block
  * @param {object} options passed through to the per-fleet checks
- * @returns {Promise<{ok: boolean, deckId?: number, reason?: string, tried: Array<{deckId: number, reason: string}>}>}
+ * @returns {Promise<{ok: boolean, deckId?: number, preset?: string, index?: number, reason?: string, tried: Array<{deckId: number, preset: string, reason: string}>}>}
  */
 async function pickFleet(sortieCfg = {}, options = {}) {
-  const order = rotationOrder(sortieCfg)
+  const entries = rotationEntries(sortieCfg)
+  const walked = entries.length ? entries : [{ deckId: rotationOrder(sortieCfg)[0], preset: '' }]
   const tried = []
-  for (const deckId of order) {
-    // eslint-disable-next-line no-await-in-loop
-    const presetName = presetFor(sortieCfg, deckId)
-    if (presetName && options.compose !== false) {
-      const preset = loadPreset(presetName)
+  for (let index = 0; index < walked.length; index += 1) {
+    const entry = walked[index]
+    const deckId = entry.deckId
+
+    // Compose from this entry's preset, never from a remembered one: the same fleet may
+    // appear again with a different composition, and the previous attempt changed it.
+    if (entry.preset && options.compose !== false) {
+      const preset = loadPreset(entry.preset)
       if (preset) {
-        log.info(`第 ${deckId} 舰队按方案「${presetName}」编成`)
+        const label = index ? `第 ${deckId} 舰队（第 ${index + 1} 条）` : `第 ${deckId} 舰队`
+        log.info(`${label}按方案「${entry.preset}」编成`)
         // eslint-disable-next-line no-await-in-loop
         const composed = await require('./formation-flow')
           .applyDeck(deckId, preset.ships, { manual: Boolean(options.manual) })
           .catch(err => ({ ok: false, reason: err.message }))
         if (!composed.ok) log.warn(`第 ${deckId} 舰队编成失败：${composed.reason}`)
       } else {
-        log.warn(`方案「${presetName}」不存在，第 ${deckId} 舰队按当前编成出击`)
+        log.warn(`方案「${entry.preset}」不存在，第 ${deckId} 舰队按当前编成出击`)
       }
     }
 
     // eslint-disable-next-line no-await-in-loop
     const check = await checkFleet(deckId, options)
     if (check.ok) {
-      if (tried.length) log.info(`改用第 ${deckId} 舰队出击（前 ${tried.length} 队不可用）`)
-      return { ok: true, deckId, tried }
+      if (tried.length) log.info(`改用第 ${deckId} 舰队出击（前 ${tried.length} 条不可用）`)
+      return { ok: true, deckId, preset: entry.preset, index, tried }
     }
-    tried.push({ deckId, reason: check.reason || check.action || '不可用' })
-    log.info(`第 ${deckId} 舰队不能出击：${check.reason || check.action}`)
+    const reason = check.reason || check.action || '不可用'
+    tried.push({ deckId, preset: entry.preset, reason })
+    const which = entry.preset ? `第 ${deckId} 舰队（方案「${entry.preset}」）` : `第 ${deckId} 舰队`
+    log.info(`${which}不能出击：${reason}`)
   }
-  const why = tried.map(entry => `第${entry.deckId}队：${entry.reason}`).join('；')
+  const why = tried
+    .map(entry =>
+      entry.preset
+        ? `第${entry.deckId}队「${entry.preset}」：${entry.reason}`
+        : `第${entry.deckId}队：${entry.reason}`,
+    )
+    .join('；')
   return { ok: false, reason: `没有可出击的舰队（${why}）`, tried }
 }
 
 module.exports = {
   MAX_DECKS,
+  MAX_ENTRIES,
+  validDeck,
+  validPreset,
+  rotationEntries,
   rotationOrder,
   presetFor,
   loadPreset,
