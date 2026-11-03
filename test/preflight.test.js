@@ -295,8 +295,10 @@ test('the sortie task does not decline for damage', () => {
 test('the task still declines for morale, which only time fixes', () => {
   const from = tasksSrc.indexOf('--------------------------- sortie -')
   const to = tasksSrc.indexOf('\n]', from)
-  const sortieTask = tasksSrc.slice(from, to > from ? to : from + 3000)
-  assert.match(sortieTask, /stats\.minCond < Number\(cfg\.moraleMin/, 'morale is still gated')
+  const sortieTask = tasksSrc.slice(from, to > from ? to : from + 4000)
+  assert.match(sortieTask, /moraleFloor = Number\(cfg\.moraleMin\)/, 'morale floor is read from the setting')
+  assert.match(sortieTask, /if \(!anyReady\) return null/, 'the task declines when no entry is ready')
+  assert.match(sortieTask, /minCond >= moraleFloor/, 'and morale is still the gate')
 })
 
 test('damage is still enforced inside the flow, twice', () => {
@@ -339,7 +341,7 @@ test('a sortie waits while a fleet is ready to be dispatched', () => {
   assert.ok(at > 0, 'the sortie task exists')
   const body = tasksSrc3.slice(at, tasksSrc3.indexOf("id: 'sortie-repair'", at) > at
     ? tasksSrc3.indexOf("id: 'sortie-repair'", at)
-    : at + 4000)
+    : at + 7000)
   assert.match(body, /idleWithMission/, 'it looks for a fleet waiting to go out')
   assert.match(body, /if \(idleWithMission \|\| waitingReport\) return null/, 'and steps aside')
 })

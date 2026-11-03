@@ -13,6 +13,7 @@ const expeditionFlow = require('./expedition-flow')
 const dockFlow = require('./dock-flow')
 const { fleetDraft } = require('./fleet-draft')
 const { log } = require('./log')
+const fleetRotation = require('./fleet-rotation')
 
 /**
  * Decision layer: every task looks at the current game state and either stays
@@ -759,7 +760,32 @@ const TASKS = [  /* ---------------------------- repair ------------------------
 
       const stats = domain.fleetStats(cfg.fleet)
       if (!stats) return null
-      if (stats.minCond < Number(cfg.moraleMin || 0)) return null
+      // Morale is the only thing here that nothing but time fixes, so declining early is right —
+      // but only when *no* fleet on the rotation list could sail.  Judging `cfg.fleet` alone was
+      // measured as "rotation never happens": the configured fleet sat at 35 against a floor of 40,
+      // so the task declined before `runSortie` was ever called and the second rotation entry —
+      // whose fleet was rested and ready — was never considered.
+      const moraleFloor = Number(cfg.moraleMin) || 0
+      const rotationEntries = fleetRotation.rotationEntries(cfg)
+      const anyReady = rotationEntries.length
+        ? rotationEntries.some(entry => {
+            // With a preset, the fleet will be rebuilt from it before sailing, so the morale that
+            // matters is the morale of the ships *in the preset*, not the fleet currently showing.
+            if (entry.preset) {
+              const preset = fleetRotation.loadPreset(entry.preset)
+              if (preset && preset.ships.length) {
+                const conds = preset.ships
+                  .map(id => sparkleFlow.shipById(id))
+                  .filter(Boolean)
+                  .map(ship => ship.cond)
+                return conds.length && Math.min(...conds) >= moraleFloor
+              }
+            }
+            const fleetStats = domain.fleetStats(entry.deckId)
+            return Boolean(fleetStats) && fleetStats.minCond >= moraleFloor
+          })
+        : stats.minCond >= moraleFloor
+      if (!anyReady) return null
 
       // Expeditions first: a sortie holds the client for a minute or more, and a fleet that is sitting
       // idle with a mission assigned should be sent out before that happens.  Relying on the dispatch
