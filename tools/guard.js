@@ -13,7 +13,12 @@ const fs = require('fs')
 const path = require('path')
 const { spawnSync } = require('child_process')
 
-const ROOT = path.resolve(__dirname, '..')
+// `--root <dir>` lets the test suite point the gate at a throwaway tree.
+const rootFlag = process.argv.indexOf('--root')
+const ROOT =
+  rootFlag !== -1 && process.argv[rootFlag + 1]
+    ? path.resolve(process.argv[rootFlag + 1])
+    : path.resolve(__dirname, '..')
 const SCAN_DIRS = ['src', 'test']
 const EXT = '.js'
 // A real source file never repeats the tool-argument opener many times in a row.
