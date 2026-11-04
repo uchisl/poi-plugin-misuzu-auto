@@ -13,6 +13,8 @@
  */
 
 const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
 const branch = require('../src/branch-point')
 
 let passed = 0
@@ -115,6 +117,39 @@ test('a press outside the 1200x720 canvas is refused', () => {
   assert.strictEqual(branch.validPoint({ x: 600, y: 640 }), true)
   assert.strictEqual(branch.validPoint({ x: '', y: 640 }), false)
   assert.strictEqual(branch.validPoint(null), false)
+})
+
+console.log('timing')
+
+test('the press waits five seconds after the caption appears', () => {
+  // The prompt fades in; a press sent while it animates is swallowed.
+  assert.strictEqual(branch.SETTLE_MS, 5000)
+})
+
+test('the next look happens ten seconds after the press', () => {
+  // The player's number: the client needs that long to move the fleet and paint the next screen.
+  assert.strictEqual(branch.RECHECK_MS, 10000)
+})
+
+test('the settle wait sits between the screen check and the press', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'branch-point.js'), 'utf8')
+  const at = src.indexOf('async function chooseDirection')
+  const body = src.slice(at, at + 2600)
+  const checkAt = body.indexOf('captionOnScreen')
+  const waitAt = body.indexOf('SETTLE_MS')
+  const pressAt = body.indexOf('await tap(')
+  assert.ok(checkAt > 0, 'it confirms the screen first')
+  assert.ok(waitAt > checkAt, 'then waits')
+  assert.ok(pressAt > waitAt, 'and only then presses')
+})
+
+test('the sortie flow waits the recheck interval rather than a short pause', () => {
+  const flowSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'sortie-flow.js'), 'utf8')
+  assert.match(flowSrc, /pacing\.pause\(branchPoint\.RECHECK_MS\)/, 'the ten-second wait is wired')
+  assert.ok(
+    !/pacing\.pause\(1200\)\s*\n\s*continue/.test(flowSrc),
+    'the old 1.2 s pause between the press and the next look is gone',
+  )
 })
 
 console.log('the caption on screen')

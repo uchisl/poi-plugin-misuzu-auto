@@ -27,6 +27,22 @@ const { log } = require('./log')
 /** `api_event_id` for a 能動分岐 cell. */
 const EVENT_BRANCH = 6
 
+/**
+ * How long to wait between seeing the caption and pressing it.
+ *
+ * The prompt fades in; a press sent while it is still animating is swallowed.  Five seconds is the
+ * player's own measurement on this client.
+ */
+const SETTLE_MS = 5000
+
+/**
+ * How long to wait after pressing before looking for what came next.
+ *
+ * The player asked for ten seconds: the client needs that long to move the fleet and put the next
+ * screen up, and looking sooner just reads the old screen again.
+ */
+const RECHECK_MS = 10000
+
 /** What the client last said about where the fleet is. */
 let current = null
 /** Set when the client asked the player to pick a direction, cleared once it is handled. */
@@ -206,6 +222,11 @@ async function chooseDirection(input) {
     if (!screen.ok) {
       return { handled: false, reason: '能动分歧画面还没有出现，继续等待', waiting: true }
     }
+    // The caption being up is not the same as the buttons accepting a press: the prompt fades in
+    // and its buttons only take a click once that has settled.  The player asked for five seconds
+    // here, measured on their own client.
+    log.debug(`能动分歧画面已出现，等 ${SETTLE_MS / 1000} 秒再点击`)
+    await require('./pacing').pause(SETTLE_MS)
   }
 
   const ways = choices.length ? `（可选 ${choices.join(' / ')}）` : ''
@@ -228,6 +249,8 @@ async function chooseDirection(input) {
 
 module.exports = {
   EVENT_BRANCH,
+  SETTLE_MS,
+  RECHECK_MS,
   noteResponse,
   subscribe,
   reset,

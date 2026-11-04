@@ -870,9 +870,12 @@ async function waitForFormationOrBattle(options = {}) {
       const branch = await branchPoint.chooseDirection({ tap, cfg: branchCfg, bridge })
       if (branch.handled) {
         branchHandled.push({ cell: branch.cell, x: branch.x, y: branch.y })
-        // Give the client a moment to send the next map packet before looking again.
+        // Then wait, and go round again.  The player asked for ten seconds, and for the wait to end
+        // on evidence rather than on a timer: the loop re-enters at the top, so it re-checks the
+        // battle packet, the finished-node popup, the formation screen and the compass — and if the
+        // press did not take, the client offers the branch again and this runs a second time.
         // eslint-disable-next-line no-await-in-loop
-        await pacing.pause(1200)
+        await pacing.pause(branchPoint.RECHECK_MS)
         continue
       }
       // A branch point whose caption has not finished appearing is the normal state for a moment;
