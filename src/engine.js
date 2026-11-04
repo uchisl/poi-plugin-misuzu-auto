@@ -482,6 +482,28 @@ class Engine {
                       // dispatches and leave a fleet idle
                       ? await expeditionFlow.dispatchAll(flow.batch)
                       : await expeditionFlow.dispatch(flow.deckId, flow.missionId)
+        // A sortie can end by reloading the client: the 進撃 cross-check found a 大破 that the
+        // battle arithmetic missed, and the safe move is to take the fleet home without touching
+        // the next screen.  Nothing else restarts the game, so it is done here — forget the old
+        // session first, or poi's surviving store keeps reporting fleets and the login is skipped.
+        if (result.ok && result.action === 'reload') {
+          log.warn(`出击中止并重新载入游戏：${result.reason || ''}`)
+          poi.forgetSession()
+          const reloaded = await bridge
+            .reloadGame()
+            .catch(err => ({ ok: false, reason: err.message }))
+          if (!reloaded.ok) throw new Error(`重新载入游戏失败：${reloaded.reason}`)
+          await new Promise(resolve => setTimeout(resolve, 10000))
+          const logged = await expeditionFlow
+            .clickGameStart(10, 3000)
+            .catch(err => ({ ok: false, reason: err.message }))
+          if (!logged.ok) log.warn(`重新载入后登录失败：${logged.reason || '未知原因'}`)
+          this.counters.actions += 1
+          this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: true }
+          this.cooldowns[proposal.taskId] = Date.now() + (proposal.cooldownMs || 3000)
+          this.notify()
+          return
+        }
         if (!result.ok) throw new Error(result.reason || '流程执行失败')
         this.counters.actions += 1
         this.counters.errors = 0

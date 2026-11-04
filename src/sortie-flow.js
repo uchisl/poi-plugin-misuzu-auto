@@ -190,6 +190,32 @@ function fleetShips(deckId) {
 }
 
 /**
+ * The fleet's HP straight from poi's own snapshot, with no battle arithmetic applied.
+ *
+ * `fleetShips` prefers the numbers worked out from the battle packet, which is the only fresh
+ * reading while the fight is animating — but that arithmetic is exactly what can be wrong.  This
+ * reader is the independent second opinion: poi's store is the server's own answer, refreshed
+ * whenever the client refetches the port.  The two are compared after 進撃 for that reason.
+ *
+ * @param {number} deckId
+ * @returns {Array<{id: number, name: string, hp: number, maxHp: number}>}
+ */
+function poiFleetShips(deckId) {
+  const roster = poi.getShips() || {}
+  const ids = domain.deckShipIds(deckId)
+  return ids.map(id => {
+    const ship = roster[id] || roster[String(id)] || {}
+    const master = domain.getDeckShips(deckId).find(item => Number(item.api_id) === Number(id)) || {}
+    return {
+      id: Number(id),
+      name: master.name || ship.api_name || `#${id}`,
+      hp: Number(ship.api_nowhp) || 0,
+      maxHp: Number(ship.api_maxhp) || Number(master.api_maxhp) || 0,
+    }
+  })
+}
+
+/**
  * The last battle seen, per deck.
  *
  * `api_fnowhps` / `api_fmaxhps` / `api_fdam` are in deck slot order, so they can be zipped
@@ -1336,16 +1362,47 @@ async function runSortie(options = {}) {
       await tap(sortieUi.SORTIE_UI.advance, '「進撃」')
       await pacing.pause(1500)
 
-      // Second line of defence.  Pressing 進撃 makes the client refetch the port snapshot,
-      // so poi's ship store is refreshed at exactly this moment.  If it reports a 大破 the
-      // run stops immediately: the ship is already at sea, so the only safe move is to abort
-      // everything and hand over rather than keep pressing buttons.
+      // Second line of defence, and now a cross-check.
+      //
+      // Two independent readings are compared here for one reason: the battle arithmetic is what
+      // decides whether the guard can see a damaged ship, and it has been wrong — one measured
+      // packet left 足柄改 at 15/55 (27%) when the fleet was really at 4/55 (7%), and the run
+      // advanced.  `fleetShips` is the arithmetic; `poiFleetShips` is the server's own snapshot.
+      // Either one reporting 大破 stops the run.
+      //
+      // The response differs on purpose.  When the *arithmetic* says 大破 we stop everything: the
+      // numbers it produced are the ones we cannot trust, so nothing else it decided is safe.
+      // When only poi's snapshot says so, the fleet is recalled by reloading the game — which is
+      // what the player asked for: do not touch the formation screen, refresh instead.
       if (guardOn) {
-        const reread = fleetShips(deckId)
-        const recheck = guard.findTaiha(reread.map(s => ({ name: s.name, hp: s.hp, maxHp: s.maxHp })))
-        if (!recheck.ok) {
+        const computed = fleetShips(deckId)
+        const truth = poiFleetShips(deckId)
+        const computedCheck = guard.findTaiha(
+          computed.map(s => ({ name: s.name, hp: s.hp, maxHp: s.maxHp })),
+        )
+        const truthCheck = guard.findTaiha(
+          truth.map(s => ({ name: s.name, hp: s.hp, maxHp: s.maxHp })),
+        )
+
+        if (!truthCheck.ok && truth.length) {
+          // poi's own numbers say 大破.  Do not press anything on the next screen — reload.
+          const names = guard.describe(truthCheck.taiha)
+          log.error(`进击后交叉验证：poi 显示大破（${names}）—— 不点阵型，直接重新载入游戏收掉本次出击`)
+          return {
+            ok: true,
+            action: 'reload',
+            reason: `进击后交叉验证发现大破（${names}），已重新载入游戏`,
+            taiha: truthCheck.taiha,
+            crossChecked: true,
+            nodes: node,
+            trail,
+            ships: truth,
+          }
+        }
+
+        if (!computedCheck.ok) {
           bridge.emergencyStop()
-          const names = guard.describe(recheck.taiha)
+          const names = guard.describe(computedCheck.taiha)
           log.error(`进击后复查发现大破：${names} —— 已紧急停止，请手动接管`)
           return {
             ok: false,
@@ -1353,7 +1410,7 @@ async function runSortie(options = {}) {
             reason: `进击后复查发现大破：${names}（已紧急停止所有操作）`,
             nodes: node,
             trail,
-            ships: reread,
+            ships: computed,
           }
         }
       }
@@ -1403,6 +1460,7 @@ module.exports = {
   isBusy,
   isBattlePath,
   fleetShips,
+  poiFleetShips,
   rememberBattle,
   forgetBattle,
   installSortieWatcher,
