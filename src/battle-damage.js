@@ -57,9 +57,32 @@ function shellingDamage(phase, size) {
   for (let i = 0; i < flags.length; i += 1) {
     // 1 = the enemy is the attacker, so the damage lands on our fleet
     if (Number(flags[i]) !== 1) continue
-    const slot = firstNumber(targets[i])
-    if (slot < 0 || slot >= size) continue
-    out[slot] += firstNumber(damage[i])
+    // `api_df_list[i]` and `api_damage[i]` are parallel arrays: one entry per hit of this
+    // attack, so a ship hit several times is hit several times over.  Reading only the first
+    // entry counted 34 of 51 damage against 足柄改 at 5-3's first node, leaving it at 15/55 —
+    // a hair above the 25% 大破 line — and the fleet advanced with a ship that was really at
+    // 4/55.  Summing every hit is what the next node's own start HP confirms.
+    const slotsForHit =
+      targets[i] === undefined || targets[i] === null
+        ? []
+        : Array.isArray(targets[i])
+          ? targets[i]
+          : [targets[i]]
+    const damageForHit =
+      damage[i] === undefined || damage[i] === null
+        ? []
+        : Array.isArray(damage[i])
+          ? damage[i]
+          : [damage[i]]
+    if (!slotsForHit.length) continue
+    for (let k = 0; k < Math.max(slotsForHit.length, damageForHit.length); k += 1) {
+      // A shot list may be shorter than its damage list (the game pads the tail with -1); fall
+      // back to the single target when there is nothing to pair with.
+      const slot = Number(slotsForHit[k] !== undefined ? slotsForHit[k] : slotsForHit[0])
+      if (!Number.isFinite(slot) || slot < 0 || slot >= size) continue
+      // -1 marks "no damage here" rather than a negative amount.
+      out[slot] += Math.max(0, Number(damageForHit[k]) || 0)
+    }
   }
   return out
 }
