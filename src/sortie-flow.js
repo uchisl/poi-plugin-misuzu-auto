@@ -1362,19 +1362,18 @@ async function runSortie(options = {}) {
       await tap(sortieUi.SORTIE_UI.advance, '「進撃」')
       await pacing.pause(1500)
 
-      // Second line of defence: 進撃 makes the client refetch the port snapshot, so both readings
-      // are fresh right now.
+      // Second line of defence, and the reason it can only ever be a reload.
       //
-      // Two independent readings, for one reason: the battle arithmetic decides whether the guard
-      // can see a damaged ship, and it has been wrong — one measured packet left 足柄改 at 15/55
-      // (27%) when the fleet was really at 4/55 (7%), and the run pressed 進撃.  `fleetShips` is
-      // the arithmetic, `poiFleetShips` is the server's own snapshot; either one saying 大破 is
-      // enough.
+      // 進撃 has already been pressed: the fleet is on the next node and there is no 撤退 button
+      // left to press.  Whatever the next screen is — a compass, a branch, a formation — tapping
+      // a retreat coordinate at it does nothing, and a tap that follows could land on 進撃
+      // instead, which is the single way a 大破 ship sinks.  The only route home from here that
+      // does not involve touching the client is to reload it.
       //
-      // The answer is the same for both: turn the fleet around.  A 大破 found after 進撃 is not an
-      // error and not a reason to stop the whole plugin — the run cannot go on, but the fleet is
-      // still at sea and coming home is the ordinary thing to do.  The check earns its place by
-      // stopping *here* rather than pressing on into the next fight.
+      // So: two readings, either one saying 大破, and the game is reloaded without pressing
+      // anything.  The readings are independent on purpose — `fleetShips` is the battle
+      // arithmetic, which has already been wrong once (a measured packet left 足柄改 at 15/55
+      // when the fleet was at 4/55), and `poiFleetShips` is the server's own snapshot.
       if (guardOn) {
         const computed = fleetShips(deckId)
         const truth = poiFleetShips(deckId)
@@ -1389,17 +1388,13 @@ async function runSortie(options = {}) {
           const found = !computedCheck.ok ? computedCheck : truthCheck
           const names = guard.describe(found.taiha)
           const source = !computedCheck.ok ? '战斗数据' : 'poi'
-          log.error(`进击后发现大破（${source}：${names}）—— 立即撤退回港，不再进击`)
-          await tap(sortieUi.SORTIE_UI.retreat, '「撤退」')
-          await pacing.pause(1500)
-          await tapUntil(sortieUi.SORTIE_UI.battleTap, portIsShowing, {
-            maxTaps: 10,
-            label: '返回母港',
-          })
+          log.error(
+            `进击后发现大破（${source}：${names}）—— 已在下一个点无法撤退，不点任何界面，直接重新载入游戏`,
+          )
           return {
             ok: true,
-            action: 'retreat',
-            reason: `进击后发现大破（${names}），已撤退回港`,
+            action: 'reload',
+            reason: `进击后发现大破（${names}），已重新载入游戏收掉本次出击`,
             taiha: found.taiha,
             nodes: node,
             trail,

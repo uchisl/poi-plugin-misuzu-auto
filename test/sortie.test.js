@@ -627,11 +627,11 @@ test('a sortie walks nodes until the map ends or the guard sends it home', () =>
   assert.match(body, /outcome === 'port'/, 'reaching the 母港 ends the sortie')
   assert.match(body, /outcome !== 'choice'/, 'an unreadable screen stops rather than guesses')
   assert.match(body, /decision\.action === 'retreat'/, 'the guard can end it')
-  // and every advance re-checks for 大破 before continuing.  Both readings are consulted, and the
-  // answer is to go home — not to stop the plugin: the fleet is at sea, retreating is ordinary.
+  // every advance re-checks for 大破.  Both readings are consulted, and the answer after 進撃 is a
+  // reload — the fleet is already on the next node, so there is no 撤退 button left to press.
   assert.match(body, /进击后发现大破/)
   assert.match(body, /poiFleetShips/, 'the poi snapshot is the second opinion')
-  assert.match(body, /SORTIE_UI\.retreat/, 'and a 大破 found here turns the fleet around')
+  assert.match(body, /无法撤退/, 'and the flow knows a retreat is no longer possible there')
   // a cap exists so a never-ending map cannot loop forever
   assert.match(body, /nodeBudget/)
 })
@@ -774,10 +774,11 @@ test('the night packet already carries the day damage', () => {
 
 console.log('post-advance recheck')
 
-test('the flow rechecks after pressing 進撃 and takes the fleet home', () => {
+test('the flow rechecks after pressing 進撃 and reloads if it finds a 大破', () => {
   // Pressing 進撃 makes the client refetch the port snapshot, so poi's store is current at
   // exactly that moment.  It is the second line of defence: if either reading reports a 大破 the
-  // run cannot continue, and the ordinary thing to do is turn around — not to stop the plugin.
+  // run cannot continue — and by now the fleet is on the next node, so there is no 撤退 button to
+  // press.  Reloading the game is the only way home that does not touch the client.
   const fs = require('fs')
   const path = require('path')
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'sortie-flow.js'), 'utf8')
@@ -786,8 +787,9 @@ test('the flow rechecks after pressing 進撃 and takes the fleet home', () => {
   assert.match(upto, /fleetShips\(deckId\)/, 'the recheck must read the fleet again')
   assert.match(upto, /findTaiha/, 'and look for a 大破')
   assert.match(upto, /poiFleetShips/, 'with poi snapshot as the second opinion')
-  assert.match(upto, /SORTIE_UI\.retreat/, 'and retreat when one is found')
-  assert.ok(!/emergencyStop/.test(upto), 'without stopping the whole plugin for it')
+  assert.match(upto, /action: 'reload'/, 'and reload when one is found')
+  assert.ok(!/SORTIE_UI\.retreat/.test(upto), 'not a retreat press that could hit nothing')
+  assert.ok(!/emergencyStop/.test(upto), 'and not a full stop either')
 })
 
 console.log('battle HP')
