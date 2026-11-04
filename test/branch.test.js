@@ -136,4 +136,33 @@ test('a missing frame is reported as not showing, not as an error', () => {
   assert.strictEqual(screen.captionShowing({}).ok, false)
 })
 
+test('the caption is read at its fixed spot, not searched for', () => {
+  // Measured bug: `match()` was handed an already-prepared template, so it re-read float luma as
+  // RGBA and the score was meaningless — a screen whose caption was plainly up scored nothing, and
+  // the press never happened.  The check is now a fixed-point comparison, which also cannot latch
+  // onto a look-alike elsewhere on the map.
+  const screen = require('../src/branch-screen')
+  assert.ok(screen.CAPTION_AT, 'the spot is declared')
+  assert.strictEqual(screen.CAPTION_AT.x, 400, 'the region the player drew')
+  assert.strictEqual(screen.CAPTION_AT.y, 600)
+})
+
+test('a frame cut from the live screen scores as a match', () => {
+  // The fixture is a real 1200x720 capture taken at a branch point, so this exercises the same
+  // path the flow does: decode, gray, compare at the fixed spot.
+  const fs = require('fs')
+  const path = require('path')
+  const png = require('../src/vision/png')
+  const screen = require('../src/branch-screen')
+  const fixture = path.join(__dirname, 'fixtures', 'branch-frame.png')
+  if (!fs.existsSync(fixture)) {
+    console.log('    (skipped: no captured frame)')
+    return
+  }
+  const frame = png.decode(fs.readFileSync(fixture))
+  const result = screen.captionShowing(frame)
+  assert.strictEqual(result.ok, true, `expected the caption, scored ${result.score}`)
+  assert.ok(result.score >= screen.CAPTION_SCORE, `score ${result.score}`)
+})
+
 console.log(`\n${passed} tests passed`)

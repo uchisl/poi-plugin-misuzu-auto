@@ -33,14 +33,21 @@ const TEMPLATE = path.join(__dirname, '..', 'assets', 'templates', 'branch-capti
  */
 const CAPTION_SCORE = 0.8
 
-/** The template, decoded once — reading and decoding a PNG on every poll is wasted work. */
+/**
+ * Where the caption was cut from, in game coordinates.
+ *
+ * The prompt is drawn at a fixed place — the player chose this region themselves and said the text
+ * never moves — so the check reads that one spot instead of searching the whole frame.  A fixed
+ * spot cannot pick up a look-alike somewhere else, and it costs a fraction of a full search.
+ */
+const CAPTION_AT = { x: 400, y: 600 }
+
+/** The template's grayscale form, prepared once — decoding a PNG on every poll is wasted work. */
 let cached = null
 
 function template() {
   if (cached) return cached
-  const buffer = fs.readFileSync(TEMPLATE)
-  const image = png.decode(buffer)
-  cached = matcher.prepare(matcher.toGray(image))
+  cached = matcher.prepare(matcher.toGray(png.decode(fs.readFileSync(TEMPLATE))))
   return cached
 }
 
@@ -51,15 +58,21 @@ function template() {
  * @returns {{ok: boolean, score: number, at: {gx: number, gy: number}|null}}
  */
 function captionShowing(frame) {
-  if (!frame || !frame.width) return { ok: false, score: 0, at: null }
-  const prepared = template()
+  if (!frame || !frame.width || !frame.data) return { ok: false, score: 0, at: null }
+  const tpl = template()
+  // `scoreAt` takes the frame's gray form plus the prepared template.  Handing `match` a prepared
+  // template instead made it re-interpret float luma as RGBA and the score was never right —
+  // measured live as "no caption" on a screen whose caption was plainly up, so the press never
+  // happened.
   const gray = matcher.toGray(frame)
-  const best = matcher.match(gray, prepared)
-  if (!best || !best.score) return { ok: false, score: 0, at: null }
+  if (frame.width < CAPTION_AT.x + tpl.width || frame.height < CAPTION_AT.y + tpl.height) {
+    return { ok: false, score: 0, at: null }
+  }
+  const score = matcher.scoreAt(gray, tpl, CAPTION_AT.x, CAPTION_AT.y) || 0
   return {
-    ok: best.score >= CAPTION_SCORE,
-    score: Number(best.score.toFixed(4)),
-    at: best.x === undefined ? null : { gx: best.x, gy: best.y },
+    ok: score >= CAPTION_SCORE,
+    score: Number(score.toFixed(4)),
+    at: { gx: CAPTION_AT.x, gy: CAPTION_AT.y },
   }
 }
 
@@ -87,6 +100,7 @@ async function captionOnScreen(input) {
 
 module.exports = {
   CAPTION_SCORE,
+  CAPTION_AT,
   TEMPLATE,
   template,
   captionShowing,
