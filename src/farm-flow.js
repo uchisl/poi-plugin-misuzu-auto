@@ -100,7 +100,7 @@ async function waitForLogin() {
     const started = await expeditionFlow.gameNotStarted().catch(() => true)
     if (started) {
       // eslint-disable-next-line no-await-in-loop
-      const clicked = await expeditionFlow.clickGameStart(4, 3000).catch(err => ({ ok: false, reason: err.message }))
+      const clicked = await expeditionFlow.clickGameStart(10, 3000).catch(err => ({ ok: false, reason: err.message }))
       if (clicked.ok) return { ok: true, taps: clicked.taps }
       if (clicked.reason) log.warn(`登录尝试：${clicked.reason}`)
     }

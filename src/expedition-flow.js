@@ -479,7 +479,7 @@ async function goToExpeditionList(options = {}) {
     // 開始 here rather than pressing 母港 on a screen that has no such button.
     if (step.action === 'login') {
       steps.push('点开始游戏')
-      const started = await clickGameStart(3, 4000)
+      const started = await clickGameStart(10, 4000)
       if (!started.ok) {
         return { ok: false, screen: 'login', steps, reason: '登录页点击「開始」后没能进入游戏' }
       }
@@ -1214,7 +1214,7 @@ async function gameNotStarted() {
  *
  * @returns {Promise<{ok: boolean, taps: number, reason?: string}>}
  */
-async function clickGameStart(maxTaps = 6, intervalMs = 4000) {
+async function clickGameStart(maxTaps = 10, intervalMs = 4000) {
   if (!(await gameNotStarted())) return { ok: true, taps: 0, alreadyStarted: true }
 
   // the first tap may only be needed to focus the window, so the sequence always
