@@ -180,7 +180,9 @@ function validPoint(point) {
  */
 async function chooseDirection(input) {
   const { tap, cfg, bridge, confirmScreen } = input || {}
-  if (!atBranchPoint()) return { handled: false, reason: 'not a branch point' }
+  // Not a branch point is the ordinary case — most screen polls land here — so it answers
+  // quietly instead of handing the caller something to warn about.
+  if (!atBranchPoint()) return { handled: false }
 
   const press = pressFor(cfg, current)
   if (!press) {

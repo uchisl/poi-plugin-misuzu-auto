@@ -1612,6 +1612,24 @@ const sparkleRun = require('../sparkle-run')
       ),
       h(
         Row,
+        { label: '打完 N 场撤退' },
+        h(NumberField, {
+          value: sortie.retreatAfterNode || 0,
+          min: 0,
+          max: 9,
+          width: 64,
+          onChange: value => patch('sortie.retreatAfterNode', Number(value) || 0),
+        }),
+        h(
+          'span',
+          { style: { color: C.dim, fontSize: 11 } },
+          (Number(sortie.retreatAfterNode) || 0) > 0
+            ? `打完第 ${Number(sortie.retreatAfterNode)} 场就撤退回港（0 = 不撤退）`
+            : '0 = 一直打到该图的结局',
+        ),
+      ),
+      h(
+        Row,
         { label: '大破立即撤退' },
         h(Switch, {
           checked: (cfg.safety || {}).guardTaiha !== false,

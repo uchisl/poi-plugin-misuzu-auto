@@ -330,6 +330,16 @@ const DEFAULTS = {
       /** one entry per branch point: { cell, x, y } */
       points: [],
     },
+    /**
+     * Retreat after this many battles (0 = never).
+     *
+     * The player's rule: some runs are worth exactly N fights and no more — a drop hunt that is
+     * only worth the first node, or a map whose later nodes cost more than they return.  Retreating
+     * is the ordinary 撤退 press, so it costs nothing and returns the fleet to port cleanly.
+     *
+     * `node` counts the fights already finished in this run, so 1 means "fight once, then home".
+     */
+    retreatAfterNode: 0,
   },
   /**
    * 偷资源（刷喷火）

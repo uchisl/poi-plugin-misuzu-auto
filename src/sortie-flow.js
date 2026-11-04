@@ -875,7 +875,9 @@ async function waitForFormationOrBattle(options = {}) {
         await pacing.pause(1200)
         continue
       }
-      if (branch.reason && !branchSaidOnce) {
+      // A branch point whose caption has not finished appearing is the normal state for a moment;
+      // only a real problem — no press configured — is worth a line, and only once.
+      if (branch.reason && !branch.waiting && !branchSaidOnce) {
         branchSaidOnce = true
         log.warn(branch.reason)
       }
@@ -1287,6 +1289,25 @@ async function runSortie(options = {}) {
           action: 'drop',
           reason: `捞到「${drop.name}」`,
           drop,
+          nodes: node,
+          trail,
+          ships: battle.ships,
+        }
+      }
+
+      // 打完指定场次就撤退.  Checked after the drop (a wanted ship is the better reason to stop)
+      // and before the ordinary decision, because this is the player asking for exactly N fights:
+      // pressing 進撃 here would spend one more node than they allowed.
+      const retreatAfter = Number(sortieCfg.retreatAfterNode) || 0
+      if (retreatAfter > 0 && node >= retreatAfter) {
+        log.info(`第 ${node} 点后撤退：已打完设定的 ${retreatAfter} 场`)
+        await tap(sortieUi.SORTIE_UI.retreat, '「撤退」')
+        await pacing.pause(1500)
+        await tapUntil(sortieUi.SORTIE_UI.battleTap, portIsShowing, { maxTaps: 10, label: '返回母港' })
+        return {
+          ok: true,
+          action: 'retreat',
+          reason: `已打完设定的 ${retreatAfter} 场`,
           nodes: node,
           trail,
           ships: battle.ships,
