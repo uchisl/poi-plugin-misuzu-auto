@@ -312,6 +312,24 @@ const DEFAULTS = {
      * managing fuel by hand.
      */
     autoResupply: true,
+    /**
+     * 能動分岐（能動分岐）: the branch points where the player picks a direction.
+     *
+     * The game decides when one appears — it is a property of the map cell, announced in
+     * `api_req_map/next` as `api_cell_data.api_event_id` — so "have we arrived at one?" is read
+     * from the API rather than guessed from the screen.  *Which* direction to take is not in any
+     * packet: it is the player's decision, and it is made by pressing a button on the map.
+     *
+     * So each entry is "at this cell, press here".  `cell` is the cell the client reported, and
+     * `x`/`y` are game coordinates (1200x720) of the direction button to press.  Matching on the
+     * cell rather than "the first branch point seen" means a map with two of them can be steered
+     * differently at each, and a map whose cells shift cannot silently press the wrong way.
+     */
+    branch: {
+      enabled: false,
+      /** one entry per branch point: { cell, x, y } */
+      points: [],
+    },
   },
   /**
    * 偷资源（刷喷火）

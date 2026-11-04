@@ -1197,6 +1197,12 @@ function SortieTab({ status }) {
   // 添加式轮换的暂存选择：点「添加」才写入设置，中途改下拉不会污染已保存的轮换。
   const [rotDeck, setRotDeck] = React.useState(1)
   const [rotPreset, setRotPreset] = React.useState('')
+  // 能动分歧: the direction button is the player's to point at, so the pending press is edited
+  // here and only written to the settings when 添加 is pressed.
+  const branchCfg = sortie.branch || { enabled: false, points: [] }
+  const [rotCell, setRotCell] = React.useState(0)
+  const [rotX, setRotX] = React.useState(600)
+  const [rotY, setRotY] = React.useState(640)
   const runsUsed = status.counters.sortieRuns
   const [busy, setBusy] = React.useState(false)
   // Live fleet state, so "is it safe to sortie" can be answered before pressing anything.
@@ -1509,6 +1515,100 @@ const sparkleRun = require('../sparkle-run')
         { label: '士气下限' },
         h(NumberField, { value: sortie.moraleMin, min: 0, max: 100, onChange: value => patch('sortie.moraleMin', value) }),
         h('span', { style: { color: C.dim, fontSize: 11 } }, '低于该士气不自动出击'),
+      ),
+      h(
+        Row,
+        { label: '能动分歧' },
+        h(Switch, {
+          checked: Boolean(branchCfg.enabled),
+          onChange: value => patch('sortie.branch.enabled', value),
+        }),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, '到分歧点时按下面配置的位置点一下选择方向'),
+      ),
+      h(
+        Row,
+        { label: '分歧点' },
+        h(NumberField, {
+          value: rotCell,
+          min: 0,
+          max: 999,
+          width: 64,
+          onChange: value => setRotCell(value),
+        }),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, 'cell'),
+        h(NumberField, {
+          value: rotX,
+          min: 1,
+          max: 1199,
+          width: 64,
+          onChange: value => setRotX(value),
+        }),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, 'x'),
+        h(NumberField, {
+          value: rotY,
+          min: 1,
+          max: 719,
+          width: 64,
+          onChange: value => setRotY(value),
+        }),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, 'y'),
+        h(
+          Button,
+          {
+            small: true,
+            intent: 'primary',
+            onClick: () => {
+              const existing = Array.isArray(branchCfg.points) ? branchCfg.points : []
+              if (existing.length >= 20) return
+              patch('sortie.branch.points', [
+                ...existing,
+                { cell: Number(rotCell) || 0, x: Number(rotX), y: Number(rotY) },
+              ])
+            },
+          },
+          '添加',
+        ),
+      ),
+      (Array.isArray(branchCfg.points) ? branchCfg.points : []).length
+        ? h(
+            Card,
+            { style: { padding: 8, marginBottom: 10, marginLeft: 128 } },
+            (Array.isArray(branchCfg.points) ? branchCfg.points : []).map((point, index) =>
+              h(
+                'div',
+                {
+                  key: `br-${index}-${point.cell}-${point.x}-${point.y}`,
+                  style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 },
+                },
+                h('span', { style: { color: C.dim, fontSize: 11, width: 20 } }, `${index + 1}.`),
+                h(
+                  'span',
+                  { style: { fontSize: 12 } },
+                  Number(point.cell) ? `cell ${point.cell}` : '任意分歧点',
+                ),
+                h('span', { style: { fontSize: 12, color: C.text } }, `(${point.x}, ${point.y})`),
+                h('span', { style: { flex: 1 } }),
+                h(
+                  Button,
+                  {
+                    small: true,
+                    intent: 'danger',
+                    title: '删除',
+                    onClick: () => {
+                      const next = (branchCfg.points || []).filter((_, at) => at !== index)
+                      patch('sortie.branch.points', next)
+                    },
+                  },
+                  '删除',
+                ),
+              ),
+            ),
+          )
+        : null,
+      h(
+        Hint,
+        null,
+        '到分歧点时游戏不会自己选路，需要点一下方向按钮。cell 留 0 = 任意分歧点都用这个位置；填具体 cell 只在那一个点用。x/y 是游戏内坐标（画面 1200x720）。',
       ),
       h(
         Row,

@@ -31,6 +31,7 @@ const battleDamage = require('./battle-damage')
 const { resultNextShowing, RESULT_NEXT_AT } = require('./result-next')
 const choiceScreen = require('./choice-screen')
 const { compassShowing, compassTap } = require('./compass-screen')
+const branchPoint = require('./branch-point')
 const { nodePopupShowing, nodePopupTap } = require('./node-popup')
 const nightScreen = require('./night-screen')
 const sortieScreen = require('./sortie-screen')
@@ -823,6 +824,12 @@ async function waitForFormationOrBattle(options = {}) {
     if (isBattlePath(path)) battleStarted = true
   })
 
+  // 能動分岐 state for this wait: what was pressed, and whether the "no press configured" line
+  // has already been said.  Both live here because a wait is one screen's worth of life.
+  const branchHandled = []
+  let branchSaidOnce = false
+  const branchCfg = (((require('./settings').settings.get() || {}).sortie || {}).branch) || {}
+
   let compassTaps = 0
   try {
     while (Date.now() < deadline) {
@@ -849,6 +856,29 @@ async function waitForFormationOrBattle(options = {}) {
       // eslint-disable-next-line no-await-in-loop
       const form = await formationScreenShowing()
       if (form.ok) return { state: 'formation', at: Date.now(), score: form.score, compassTaps }
+
+      // 能動分岐: the client asked which way to go.
+      //
+      // Checked before the compass because the two are different screens that must not be
+      // confused: a branch point shows direction buttons and is waiting for the player, while the
+      // compass is an animation that resolves by being tapped.  Pressing the compass spot on a
+      // branch point would agree to nothing and the run would sit there.
+      //
+      // The press comes from the settings — the client says *that* there is a choice but never
+      // which way to take, so the direction is the player's, given as a coordinate per cell.
+      // eslint-disable-next-line no-await-in-loop
+      const branch = await branchPoint.chooseDirection({ tap, cfg: branchCfg, bridge })
+      if (branch.handled) {
+        branchHandled.push({ cell: branch.cell, x: branch.x, y: branch.y })
+        // Give the client a moment to send the next map packet before looking again.
+        // eslint-disable-next-line no-await-in-loop
+        await pacing.pause(1200)
+        continue
+      }
+      if (branch.reason && !branchSaidOnce) {
+        branchSaidOnce = true
+        log.warn(branch.reason)
+      }
 
       // eslint-disable-next-line no-await-in-loop
       const compass = await compassShowing()
@@ -1179,6 +1209,12 @@ async function runSortie(options = {}) {
     if (!supplied.ok) {
       return { ok: false, reason: `补给失败：${supplied.reason}`, nodes: 0 }
     }
+
+    // Watch the map packets from here on, so a branch point is known from the moment the fleet
+    // arrives rather than only after a prompt has been missed.  `reset` first: the previous run's
+    // cell must not be mistaken for this one's.
+    branchPoint.subscribe()
+    branchPoint.reset()
 
     const begun = await beginSortie({
       mapIndex: options.mapIndex === undefined ? Number((live.sortie || {}).mapIndex) || 0 : Number(options.mapIndex) || 0,
