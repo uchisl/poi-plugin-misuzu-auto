@@ -8,8 +8,8 @@
  * run pressed 進撃 with a ship one hit from sinking.
  *
  * So two independent readings are compared after 進撃 — the arithmetic and poi's own store — and
- * either one reporting 大破 stops the run.  The player's rule for the poi-side case is specific:
- * do not touch the formation screen, reload the game instead.
+ * either one saying 大破 turns the fleet around.  Retreating is the whole response: a 大破 found
+ * here is not an error, it just means this run is over, and coming home is what the fleet does.
  */
 
 const assert = require('assert')
@@ -18,7 +18,6 @@ const path = require('path')
 
 const SRC = path.join(__dirname, '..', 'src')
 const sortieSrc = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
-const engineSrc = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
 
 let passed = 0
 function test(name, fn) {
@@ -36,65 +35,46 @@ console.log('two readings after 進撃')
 
 test('poi own snapshot is read separately from the battle arithmetic', () => {
   assert.match(sortieSrc, /function poiFleetShips\(/, 'there is an independent reader')
-  // and it must not consult lastBattle, which is the arithmetic
   const at = sortieSrc.indexOf('function poiFleetShips(')
-  assert.ok(at > 0, 'the reader exists')
-  // just the body: from the declaration to its closing brace
   const end = sortieSrc.indexOf('\n}', at)
   const body = sortieSrc.slice(at, end > at ? end : at + 600)
   assert.match(body, /api_nowhp/, 'it reads the server value')
   assert.ok(!/lastBattle/.test(body), 'and never the computed one')
 })
 
-test('both readings send the same ships through the guard', () => {
-  const computedAt = sortieSrc.indexOf('const computedCheck')
-  const truthAt = sortieSrc.indexOf('const truthCheck')
-  assert.ok(computedAt > 0, 'the computed reading is checked')
-  assert.ok(truthAt > 0, 'the poi reading is checked')
-  // both readings are built just above the checks, and both go through the guard
+test('both readings are built and both go through the guard', () => {
   const from = sortieSrc.indexOf('const truth = poiFleetShips')
   assert.ok(from > 0, 'the poi reader is called')
-  const block = sortieSrc.slice(from, Math.max(computedAt, truthAt) + 700)
+  const block = sortieSrc.slice(from, from + 900)
   assert.match(block, /poiFleetShips\(deckId\)/, 'the poi reader feeds it')
   assert.match(block, /findTaiha/, 'and both go through the guard')
 })
 
 console.log('what a 大破 does')
 
-test('the poi reading recalls the fleet by reloading, not by pressing on', () => {
-  const at = sortieSrc.indexOf('!truthCheck.ok')
-  assert.ok(at > 0, 'the poi reading is acted on')
-  const body = sortieSrc.slice(at, at + 700)
-  assert.match(body, /action: 'reload'/, 'it reports a reload')
-  assert.ok(!/formationScreenShowing|formations\[/.test(body), 'and never touches the formation screen')
-  assert.match(body, /不点阵型/, 'the log line says so')
+test('either reading sends the fleet home', () => {
+  const at = sortieSrc.indexOf('!computedCheck.ok ||')
+  assert.ok(at > 0, 'both readings are consulted in one condition')
+  const body = sortieSrc.slice(at, at + 900)
+  assert.match(body, /SORTIE_UI\.retreat/, 'it presses 撤退')
+  assert.match(body, /portIsShowing/, 'and waits until the port is back')
+  assert.match(body, /action: 'retreat'/, 'reporting a retreat, not a failure')
 })
 
-test('the arithmetic reading stops everything', () => {
-  // if our own numbers are wrong, nothing else they decided can be trusted
-  const at = sortieSrc.indexOf('!computedCheck.ok')
-  assert.ok(at > 0)
-  const body = sortieSrc.slice(at, at + 500)
-  assert.match(body, /emergencyStop/, 'it stops the plugin')
-  assert.match(body, /action: 'abort'/, 'and reports an abort')
+test('it does not stop the whole plugin for this', () => {
+  // a 大破 here just ends the run; emergencyStop is for a state we cannot reason about
+  const at = sortieSrc.indexOf('!computedCheck.ok ||')
+  const body = sortieSrc.slice(at, at + 900)
+  assert.ok(!/emergencyStop/.test(body), 'no emergency stop')
+  assert.ok(!/action: 'abort'/.test(body), 'and no abort')
+  assert.strictEqual(body.includes('ok: false'), false, 'the run ended cleanly')
 })
 
-test('the poi reading is consulted first, so a disagreement reloads rather than aborts', () => {
-  const truthAt = sortieSrc.indexOf('!truthCheck.ok')
-  const computedAt = sortieSrc.indexOf('!computedCheck.ok')
-  assert.ok(truthAt > 0 && computedAt > 0)
-  assert.ok(truthAt < computedAt, 'the gentler outcome is decided first')
-})
-
-console.log('the engine finishes the reload')
-
-test('a reload result reloads the game and logs back in', () => {
-  assert.match(engineSrc, /result\.action === 'reload'/, 'the engine notices the outcome')
-  const at = engineSrc.indexOf("result.action === 'reload'")
-  const body = engineSrc.slice(at, at + 1200)
-  assert.match(body, /forgetSession/, 'the old session is dropped first')
-  assert.match(body, /reloadGame/, 'the page is reloaded')
-  assert.match(body, /clickGameStart/, 'and the game is entered again')
+test('it says which reading found it', () => {
+  const at = sortieSrc.indexOf('!computedCheck.ok ||')
+  const body = sortieSrc.slice(at, at + 900)
+  assert.match(body, /战斗数据/, 'the arithmetic case is named')
+  assert.match(body, /'poi'/, 'and so is the poi case')
 })
 
 console.log(`\n${passed} tests passed`)

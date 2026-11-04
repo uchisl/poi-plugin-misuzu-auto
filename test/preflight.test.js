@@ -305,8 +305,9 @@ test('damage is still enforced inside the flow, twice', () => {
   // the rule has not been weakened, only moved to where a repair can happen first
   assert.match(preflightSrc, /beforeSortie/)
   assert.match(sortieSrc, /sortiePlan\.decideBeforeSortie/)
-  // and the mid-run re-check after 進撃 is still there
-  assert.match(sortieSrc, /进击后复查发现大破/)
+  // and the mid-run re-check after 進撃 is still there, now with a second opinion
+  assert.match(sortieSrc, /进击后发现大破/)
+  assert.match(sortieSrc, /poiFleetShips/)
 })
 console.log('expedition ordering')
 

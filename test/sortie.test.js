@@ -627,9 +627,11 @@ test('a sortie walks nodes until the map ends or the guard sends it home', () =>
   assert.match(body, /outcome === 'port'/, 'reaching the 母港 ends the sortie')
   assert.match(body, /outcome !== 'choice'/, 'an unreadable screen stops rather than guesses')
   assert.match(body, /decision\.action === 'retreat'/, 'the guard can end it')
-  // and every advance re-checks for 大破 before continuing
-  assert.match(body, /进击后复查发现大破/)
-  assert.match(body, /emergencyStop/)
+  // and every advance re-checks for 大破 before continuing.  Both readings are consulted, and the
+  // answer is to go home — not to stop the plugin: the fleet is at sea, retreating is ordinary.
+  assert.match(body, /进击后发现大破/)
+  assert.match(body, /poiFleetShips/, 'the poi snapshot is the second opinion')
+  assert.match(body, /SORTIE_UI\.retreat/, 'and a 大破 found here turns the fleet around')
   // a cap exists so a never-ending map cannot loop forever
   assert.match(body, /nodeBudget/)
 })
@@ -772,10 +774,10 @@ test('the night packet already carries the day damage', () => {
 
 console.log('post-advance recheck')
 
-test('the flow rechecks poi data after pressing 進撃 and can abort everything', () => {
+test('the flow rechecks after pressing 進撃 and takes the fleet home', () => {
   // Pressing 進撃 makes the client refetch the port snapshot, so poi's store is current at
-  // exactly that moment.  It is the second line of defence: if it reports a 大破 the run
-  // must stop and hand over, not keep pressing buttons.
+  // exactly that moment.  It is the second line of defence: if either reading reports a 大破 the
+  // run cannot continue, and the ordinary thing to do is turn around — not to stop the plugin.
   const fs = require('fs')
   const path = require('path')
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'sortie-flow.js'), 'utf8')
@@ -783,8 +785,9 @@ test('the flow rechecks poi data after pressing 進撃 and can abort everything'
   const upto = advanceBlock.slice(0, advanceBlock.indexOf('罗盘'))
   assert.match(upto, /fleetShips\(deckId\)/, 'the recheck must read the fleet again')
   assert.match(upto, /findTaiha/, 'and look for a 大破')
-  assert.match(upto, /emergencyStop/, 'and stop everything when it finds one')
-  assert.match(upto, /action: 'abort'/, 'and report the abort rather than pretending it advanced')
+  assert.match(upto, /poiFleetShips/, 'with poi snapshot as the second opinion')
+  assert.match(upto, /SORTIE_UI\.retreat/, 'and retreat when one is found')
+  assert.ok(!/emergencyStop/.test(upto), 'without stopping the whole plugin for it')
 })
 
 console.log('battle HP')
