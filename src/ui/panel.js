@@ -113,15 +113,13 @@ function OverviewTab({ status }) {
   const inventory = domain.inventory()
   const logs = useLogs().slice(-8).reverse()
 
-  // Every automated module has its own switch on its own page.  Mirror them here so 总览 can be
-  // used as a single control panel; patching the dotted key keeps both copies the same setting.
+  // Only the everyday modules are mirrored here.  远征刷闪 / 刷闪 / 偷资源 stay on their own pages:
+  // they are heavy or intrusive, and a single mis-click on an overview dashboard should not start
+  // them.  Patching the dotted key keeps the two copies of each remaining switch the same setting.
   const modules = [
     { key: 'expedition.enabled', label: '远征', hint: '派遣与回收' },
-    { key: 'expedition.sparkle.enabled', label: '远征刷闪', hint: '大成功补闪' },
     { key: 'repair.enabled', label: '修理', hint: '自动入渠' },
     { key: 'sortie.enabled', label: '出击', hint: '周回捞船' },
-    { key: 'farm.enabled', label: '偷资源', hint: '2-1 刷喷火' },
-    { key: 'sparkle.enabled', label: '刷闪', hint: '1-1 单独刷闪' },
     { key: 'quest.enabled', label: '任务', hint: '领取与接取' },
   ]
   const readFlag = key => key.split('.').reduce((value, part) => (value ? value[part] : undefined), cfg)
@@ -182,7 +180,7 @@ function OverviewTab({ status }) {
           ),
         ),
       ),
-      h(Hint, null, '与对应分页的「启用」是同一份设置；总开关在页面顶部，时间窗在「设置」页。'),
+      h(Hint, null, '与对应分页的「启用」是同一份设置；其余模块请到各自页面开启。总开关在页面顶部，时间窗在「设置」页。'),
     ),
 
     h(
