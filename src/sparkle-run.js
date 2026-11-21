@@ -18,8 +18,8 @@
 /** Morale at or above this counts as キラキラ (sparkled). */
 const SPARKLE_COND = 50
 
-/** 1-1 is the only map worth grinding: two nodes, trivial supply cost. */
-const SPARKLE_MAP = { mapIndex: 0, id: '1-1' }
+/** 1-1 is the only map worth grinding: two nodes, trivial supply cost. Fixed and immutable. */
+const SPARKLE_MAP = { world: 1, mapIndex: 0, id: '1-1' }
 
 /** How many nodes a full 1-1 run visits. */
 const SPARKLE_NODES = 2

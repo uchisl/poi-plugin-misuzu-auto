@@ -194,8 +194,13 @@ async function run(options = {}) {
         log.info(`刷闪编成完成：${current.name} + ${Math.max(0, applied.placed.length - 1)} 僚舰`)
 
         const before = shipById(current.id)
+        // Sparkle always flies 1-1 — world and map are fixed, never read from the player's
+        // sortie settings.  Passing them explicitly stops `runSortie` from falling back to
+        // `live.sortie.world` / `live.sortie.mapIndex`, which would send the fleet wherever
+        // the player last configured for ordinary sorties.
         const result = await sortieFlow.runSortie({
           fleetId: deckId,
+          world: sparkleRun.SPARKLE_MAP.world,
           mapIndex: sparkleRun.SPARKLE_MAP.mapIndex,
           formationId: 1,
           runsWanted: 0,
