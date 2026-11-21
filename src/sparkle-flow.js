@@ -194,14 +194,14 @@ async function run(options = {}) {
               clearFirst: true,
             })
             if (!retried.ok) {
-              log.warn(`刷红单舰编成也失败：${retried.reason || '未知原因'}`)
+              log.warn(`刷闪单舰编成也失败：${retried.reason || '未知原因'}`)
               return { ok: false, action: 'compose-failed', reason: retried.reason, runs, trail }
             }
             if (retried.home && retried.home.ok === false) {
               log.warn(`刷闪中止：单舰编成后没能回到母港（${retried.home.reason || retried.home.via || '未知原因'}）`)
               return { ok: false, action: 'not-home', reason: `编成后没能回到母港：${retried.home.reason || retried.home.via || '未知原因'}`, runs, trail }
             }
-            log.info(`刷红单舰编成完成：${current.name}（无僚舰）`)
+            log.info(`刷闪单舰编成完成：${current.name}（无僚舰）`)
           } else {
             log.warn(`刷闪编成失败：${applied.reason || '未知原因'}`)
             return { ok: false, action: 'compose-failed', reason: applied.reason, runs, trail }

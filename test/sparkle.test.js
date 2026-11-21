@@ -6,6 +6,8 @@
  */
 
 const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
 const sparkle = require('../src/sparkle')
 
 let passed = 0
@@ -116,6 +118,16 @@ test('advances only after the target is sparkled', () => {
   run.advance(true)
   assert.strictEqual(run.finished, true)
   assert.deepStrictEqual(run.summary(), { total: 2, done: 2, runs: 3, current: null })
+})
+
+console.log('solo fallback logs')
+test('the solo-composition messages say 刷闪, not 刷红', () => {
+  // the single-ship fallback is a sparkle run; a stale copy-paste label made the log look like a
+  // different task had failed
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'sparkle-flow.js'), 'utf8')
+  assert.doesNotMatch(src, /刷红/)
+  assert.match(src, /刷闪单舰编成也失败/)
+  assert.match(src, /刷闪单舰编成完成/)
 })
 
 console.log(`\n${passed} tests passed`)
