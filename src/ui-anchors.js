@@ -1,8 +1,7 @@
 'use strict'
 
 /**
- * UI anchors: the calibration layer that lets the plugin click the game without
- * recorded macros.
+ * UI anchors: the calibration layer that lets the plugin click the game safely.
  *
  * An anchor is a named point in *game space* (1200×720) plus a small patch of the
  * screen around it.  At runtime the plugin captures the screen, checks that the

@@ -8,9 +8,8 @@
  * `gs` list.  This module decides *who* needs sparkling and *with whom* they
  * should sortie 1-1, and tracks progress while the runs happen.
  *
- * The actual fleet swap cannot be done by the plugin (there is no fleet API and
- * the composition screen is canvas drag and drop), so the plan is paired with a
- * recorded 1-1 macro; see `docs` in the README.
+ * The actual fleet swap is driven by the 编成 flow (the composition screen is
+ * canvas drag and drop, so it is navigated by calibrated coordinates).
  */
 
 /** Morale at or above this counts as 闪 (キラキラ). */

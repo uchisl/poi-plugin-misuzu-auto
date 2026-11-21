@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * Automatic docking (入渠) without recorded macros.
+ * Automatic docking (入渠) driven by measured coordinates.
  *
  * Flow, per damaged ship:
  *

@@ -15,7 +15,7 @@ const pacing = require('./pacing')
  * Coordinates used everywhere else in this plugin are "game coordinates" in the
  * classic 1200x720 KanColle space.  They are converted to viewport pixels right
  * before the click using the measured play area, so zooming/resizing poi does
- * not change recorded macros.
+ * not change where a click lands.
  */
 
 const GAME_WIDTH = 1200
@@ -573,7 +573,7 @@ async function pressKey(key, keyCode) {
   wc.sendInputEvent({ type: 'keyUp', keyCode: code })
 }
 
-/** Type digits into the focused game input (used by the build macro). */
+/** Type digits into the focused game input. */
 async function typeText(text) {
   assertInputAllowed()
   const wc = getGameWebContents()
@@ -582,102 +582,6 @@ async function typeText(text) {
     wc.sendInputEvent({ type: 'char', keyCode: ch })
     // humans type at an uneven pace
     await sleep(randInt(45, 130))
-  }
-}
-
-/* ------------------------------------------------------------------ *
- * Click recording (used by the macro recorder)
- * ------------------------------------------------------------------ */
-
-const RECORDER_SCRIPT = `(() => {
-  if (window.__kanAutoRecorder) return 'exists'
-  const clicks = []
-  window.__kanAutoRecorder = clicks
-  const handler = (event) => {
-    try {
-      clicks.push({ x: event.clientX, y: event.clientY, t: Date.now() })
-    } catch (e) {}
-  }
-  window.addEventListener('pointerdown', handler, true)
-  return 'installed'
-})()`
-
-const POLL_SCRIPT = `(() => {
-  const clicks = window.__kanAutoRecorder
-  if (!Array.isArray(clicks)) return '[]'
-  return JSON.stringify(clicks.splice(0, 100))
-})()`
-
-function listFrames(wc) {
-  const frames = []
-  try {
-    const main = wc.mainFrame
-    if (!main) return frames
-    const subtree = main.framesInSubtree || main.frames || []
-    frames.push(main)
-    for (const frame of subtree) {
-      if (frame === main) continue
-      frames.push(frame)
-    }
-  } catch (err) {
-    noteError(`枚举 frame 失败：${err && err.message}`)
-  }
-  return frames
-}
-
-/**
- * Install the click listener into every frame of the game page.  KanColle runs
- * inside an iframe on the DMM page, so listening on the top frame alone is not
- * enough.
- */
-async function startRecorder() {
-  const wc = getGameWebContents()
-  if (!wc) throw new Error('没有找到游戏页面')
-  const frames = listFrames(wc)
-  const installed = []
-  for (const [index, frame] of frames.entries()) {
-    try {
-      const result = await frame.executeJavaScript(RECORDER_SCRIPT, true)
-      installed.push({ index, url: frame.url, result })
-    } catch (err) {
-      // cross-origin frames are expected to fail on some Electron builds
-      log.debug(`recorder 注入失败（frame ${index}）：${err && err.message}`)
-    }
-  }
-  if (!installed.length) throw new Error('无法在游戏页面注入录制脚本')
-  log.info(`录制已启动（${installed.length} 个 frame）`)
-  return installed
-}
-
-/** Drain the clicks captured since the last call. */
-async function drainRecordedClicks() {
-  const wc = getGameWebContents()
-  if (!wc) return []
-  const frames = listFrames(wc)
-  const out = []
-  for (const [index, frame] of frames.entries()) {
-    try {
-      const raw = await frame.executeJavaScript(POLL_SCRIPT, true)
-      if (!raw || raw === '[]') continue
-      const clicks = JSON.parse(raw)
-      // the top frame is the reference; sub-frames report their own coordinates
-      for (const click of clicks) out.push({ ...click, frame: index })
-    } catch (_) {
-      /* frame gone */
-    }
-  }
-  return out
-}
-
-async function stopRecorder() {
-  const wc = getGameWebContents()
-  if (!wc) return
-  for (const frame of listFrames(wc)) {
-    try {
-      await frame.executeJavaScript('window.__kanAutoRecorder = undefined; 1', true)
-    } catch (_) {
-      /* ignore */
-    }
   }
 }
 
@@ -704,8 +608,5 @@ module.exports = {
   scrollGame,
   pressKey,
   typeText,
-  startRecorder,
-  drainRecordedClicks,
-  stopRecorder,
   isGameUrl,
 }

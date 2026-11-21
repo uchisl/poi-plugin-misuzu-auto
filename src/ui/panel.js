@@ -5,7 +5,6 @@ const { h, fmtDuration, fmtClock, uid } = require('../util')
 const ui = require('./kit')
 const { settings } = require('../settings')
 const { engine } = require('../engine')
-const { recorder } = require('../recorder')
 const { log } = require('../log')
 const domain = require('../domain')
 const fleet = require('../fleet')
@@ -81,12 +80,6 @@ function useLogs() {
   return log.snapshot()
 }
 
-function useRecorder() {
-  const force = useForceUpdate()
-  React.useEffect(() => recorder.subscribe(() => force()), [])
-  return { active: recorder.active, steps: recorder.getSteps() }
-}
-
 /* ------------------------------------------------------------------ *
  * shared bits
  * ------------------------------------------------------------------ */
@@ -108,61 +101,6 @@ function StatusPill({ ok, text }) {
     }),
     text,
   )
-}
-
-/** Select one of the saved macros (or none). */
-function MacroPicker({ value, onChange, allowEmpty = true }) {
-  const { cfg } = useSettings()
-  const macros = cfg.macros || []
-  const options = [{ value: '', label: '（未绑定）' }].concat(
-    macros.map(macro => ({ value: macro.id, label: macro.name || macro.id })),
-  )
-  if (value && value.id && !macros.some(macro => macro.id === value.id)) {
-    options.push({ value: value.id, label: `${value.name || value.id}（内嵌）` })
-  }
-  return h(
-    'span',
-    { style: { display: 'inline-flex', gap: 6, alignItems: 'center' } },
-    h(Select, {
-      value: value && value.id ? value.id : '',
-      options,
-      onChange: id => {
-        if (!id) return onChange(null)
-        const found = macros.find(macro => macro.id === id)
-        onChange(found ? JSON.parse(JSON.stringify(found)) : value)
-      },
-    }),
-    value && value.steps
-      ? h(Badge, { color: C.dim }, `${value.steps.length} 步`)
-      : allowEmpty
-        ? null
-        : h(Badge, { color: C.red }, '未设置'),
-  )
-}
-
-function saveMacroToLibrary(macro) {
-  settings.update(current => {
-    const macros = (current.macros || []).slice()
-    const index = macros.findIndex(item => item.id === macro.id)
-    if (index >= 0) macros[index] = macro
-    else macros.push(macro)
-    return { ...current, macros }
-  })
-}
-
-function bindMacro(target, macro) {
-  // target looks like "expedition.recallMacro" or "expedition.macros.5"
-  settings.update(current => {
-    const next = { ...current }
-    const keys = target.split('.')
-    let cursor = next
-    for (let i = 0; i < keys.length - 1; i += 1) {
-      cursor[keys[i]] = { ...(cursor[keys[i]] || {}) }
-      cursor = cursor[keys[i]]
-    }
-    cursor[keys[keys.length - 1]] = macro
-    return next
-  })
 }
 
 /* ------------------------------------------------------------------ *
@@ -620,24 +558,7 @@ function ExpeditionTab() {
             null,
             '编队时自动装大发动艇/特大発動艇（撑到 20% 上限），其余槽位一律用低级船补位。',
           ),
-          h(
-            Row,
-            { label: '派遣方式' },
-            h(Switch, {
-              checked: expedition.useAnchors !== false,
-              onChange: value => patch('expedition.useAnchors', value),
-            }),
-            h(
-              'span',
-              { style: { color: C.dim, fontSize: 11 } },
-              expedition.useAnchors !== false
-                ? '图像识别点击（需先在「校准」页标好按钮）'
-                : '录制宏（旧方式）',
-            ),
-          ),
-          expedition.useAnchors !== false
-            ? h(AnchorReadiness, { expedition })
-            : null,
+          h(AnchorReadiness, { expedition }),
           h(
             Row,
             { label: '自动刷闪' },
@@ -664,27 +585,6 @@ function ExpeditionTab() {
                   onChange: value => patch('expedition.sparkle.deckId', Number(value)),
                 }),
                 h('span', { style: { color: C.dim, fontSize: 11 } }, '把刷闪组合应用到这支队再出击'),
-              )
-            : null,
-          (expedition.sparkle || {}).enabled
-            ? h(
-                Row,
-                { label: '1-1 刷闪宏' },
-                h(MacroPicker, {
-                  value: (expedition.sparkle || {}).macro,
-                  onChange: macro => patch('expedition.sparkle.macro', macro),
-                }),
-              )
-            : null,
-          (expedition.sparkle || {}).enabled
-            ? h(
-                Row,
-                { label: '恢复编队宏' },
-                h(MacroPicker, {
-                  value: (expedition.sparkle || {}).restoreMacro,
-                  onChange: macro => patch('expedition.sparkle.restoreMacro', macro),
-                }),
-                h('span', { style: { color: C.dim, fontSize: 11 } }, '可选；不绑定则只应用编队不点确认'),
               )
             : null,
           expedition.autoCompose
@@ -931,7 +831,7 @@ function RepairTab() {
         h('span', { style: { color: C.dim, fontSize: 11 } }, '耐久低于该比例的舰娘会被送去修理'),
       ),
       h(Hint, null,
-        '无需录制宏：插件自己点「入渠」，只使用前 3 个栏位，第 4 个留给你。' +
+        '插件自己点「入渠」，只使用前 3 个栏位，第 4 个留给你。' +
         '所有舰娘都是候选（不限编队），按游戏修理列表的顺序取受损最重的一艘；' +
         '正在远征的舰娘会被跳过。'),
       h(
@@ -2172,193 +2072,6 @@ function QuestTab() {
         })),
         empty: '没有待接取的任务（可能需要在游戏里打开一次任务页刷新数据）',
         rowKey: row => row.no,
-      }),
-    ),
-  )
-}
-
-function RecordTab() {
-  const { cfg } = useSettings()
-  const state = useRecorder()
-  const [name, setName] = React.useState('')
-  const [target, setTarget] = React.useState('library')
-  const [busy, setBusy] = React.useState(false)
-
-  const start = async () => {
-    try {
-      setBusy(true)
-      await recorder.start()
-    } catch (err) {
-      log.error(`无法开始录制：${err && err.message}`)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const stop = async () => {
-    await recorder.stop()
-  }
-
-  const save = () => {
-    const macroName = name || `录制 ${new Date().toLocaleTimeString()}`
-    const macro = recorder.toMacro(macroName)
-    if (!macro.steps.length) {
-      log.warn('没有可保存的步骤')
-      return
-    }
-    saveMacroToLibrary(macro)
-    if (target !== 'library') {
-      bindMacro(target, macro)
-      log.info(`已保存并绑定到 ${target}`)
-    } else {
-      log.info('已保存到宏库')
-    }
-    setName('')
-  }
-
-  const targets = [
-    { value: 'library', label: '只保存到宏库' },
-    { value: 'expedition.recallMacro', label: '远征 · 回收宏' },
-    { value: 'expedition.resupplyMacro', label: '远征 · 补给宏' },
-    { value: 'repair.dockMacro', label: '修理 · 入渠宏' },
-    { value: 'sortie.macro', label: '出击 · 周回宏' },
-    { value: 'quest.macro', label: '任务 · 领取宏' },
-    { value: 'build.macro', label: '建造/开发宏' },
-  ]
-  for (const missionId of Object.keys(cfg.expedition.macros || {})) {
-    targets.push({ value: `expedition.macros.${missionId}`, label: `远征 ${missionId} · 派遣宏` })
-  }
-
-  return h(
-    'div',
-    null,
-    h(
-      Section,
-      { title: '录制' },
-      h(
-        Row,
-        { label: '操作' },
-        state.active
-          ? h(Button, { intent: 'danger', onClick: stop }, '停止录制')
-          : h(Button, { intent: 'primary', onClick: start, disabled: busy }, '开始录制'),
-        h('span', { style: { fontSize: 11, color: C.dim } }, state.active ? '正在捕获游戏内的点击…' : '点击后在游戏里正常操作一次'),
-      ),
-      h(Hint, null, '录制会记录你每一次点击的坐标，以及随后到达的游戏接口（作为回放时的校验）。停止后可在下方编辑。'),
-    ),
-
-    h(
-      Section,
-      { title: `步骤（${state.steps.length}）` },
-      state.steps.length
-        ? h(
-            'div',
-            null,
-            state.steps.map((step, index) =>
-              h(
-                'div',
-                {
-                  key: step.id,
-                  style: {
-                    display: 'flex',
-                    gap: 6,
-                    alignItems: 'center',
-                    padding: '3px 0',
-                    borderBottom: '1px solid rgba(255,255,255,0.05)',
-                  },
-                },
-                h('span', { style: { width: 20, color: C.dim, fontSize: 11 } }, index + 1),
-                h(NumberField, {
-                  value: step.x,
-                  min: 0,
-                  max: 1200,
-                  width: 56,
-                  onChange: value => recorder.updateStep(step.id, { x: value }),
-                }),
-                h(NumberField, {
-                  value: step.y,
-                  min: 0,
-                  max: 720,
-                  width: 56,
-                  onChange: value => recorder.updateStep(step.id, { y: value }),
-                }),
-                h(TextField, {
-                  value: step.expect || '',
-                  width: 190,
-                  placeholder: '等待接口（可空）',
-                  mono: true,
-                  onChange: value => recorder.updateStep(step.id, { expect: value || undefined }),
-                }),
-                h(NumberField, {
-                  value: step.wait,
-                  min: 0,
-                  max: 20000,
-                  step: 100,
-                  width: 64,
-                  suffix: 'ms',
-                  onChange: value => recorder.updateStep(step.id, { wait: value }),
-                }),
-                h(Button, { small: true, onClick: () => recorder.removeStep(step.id) }, '删除'),
-              ),
-            ),
-          )
-        : h(Hint, null, '还没有步骤'),
-      state.steps.length
-        ? h(
-            'div',
-            { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' } },
-            h(TextField, { value: name, onChange: setName, placeholder: '宏名称', width: 160 }),
-            h(Select, { value: target, options: targets, onChange: setTarget, width: 220 }),
-            h(Button, { intent: 'primary', onClick: save }, '保存'),
-            h(Button, { onClick: () => recorder.clear() }, '清空'),
-          )
-        : null,
-    ),
-
-    h(
-      Section,
-      { title: '宏库' },
-      h(Table, {
-        columns: [
-          { key: 'name', title: '名称' },
-          { key: 'steps', title: '步骤', align: 'right', render: macro => macro.steps.length },
-          {
-            key: 'actions',
-            title: '',
-            align: 'right',
-            render: macro =>
-              h(
-                'span',
-                { style: { display: 'inline-flex', gap: 6 } },
-                h(
-                  Button,
-                  {
-                    small: true,
-                    onClick: () => {
-                      recorder.steps = macro.steps.map(step => ({ ...step, id: uid('step') }))
-                      recorder.emit()
-                    },
-                  },
-                  '载入编辑',
-                ),
-                h(
-                  Button,
-                  {
-                    small: true,
-                    intent: 'danger',
-                    onClick: () =>
-                      settings.update(current => ({
-                        ...current,
-                        macros: (current.macros || []).filter(item => item.id !== macro.id),
-                      })),
-                  },
-                  '删除',
-                ),
-              ),
-          },
-        ],
-        rows: cfg.macros || [],
-        empty: '宏库是空的',
-        rowKey: macro => macro.id,
       }),
     ),
   )
@@ -3645,7 +3358,7 @@ function SettingsTab({ status }) {
       h(
         Hint,
         null,
-        '如果点击总是偏一点，用偏移修正；如果整体缩放不对，调比例。录制回放与自动操作共用同一套坐标换算。',
+        '如果点击总是偏一点，用偏移修正；如果整体缩放不对，调比例。',
       ),
     ),
 
@@ -3725,7 +3438,6 @@ const TABS = [
   { id: 'sortie', label: '出击' },
   { id: 'sparkle', label: '刷闪' },
   { id: 'quest', label: '任务' },
-  { id: 'record', label: '录制' },
   { id: 'vision', label: '识别' },
   { id: 'log', label: '日志' },
   { id: 'settings', label: '设置' },
@@ -4144,15 +3856,13 @@ function Panel(props) {
                   ? h(SparkleTab, { status })
                 : tab === 'quest'
                   ? h(QuestTab)
-                  : tab === 'record'
-                    ? h(RecordTab)
-                    : tab === 'vision'
-                      ? h(VisionTab)
-                      : tab === 'log'
-                        ? h(LogTab)
-                        : h(SettingsTab, { status })
+                  : tab === 'vision'
+                    ? h(VisionTab)
+                    : tab === 'log'
+                      ? h(LogTab)
+                      : h(SettingsTab, { status })
 
-  const stateBadge = status.runningMacro
+  const stateBadge = status.runningFlow
     ? h(Badge, { color: C.yellow }, '执行中')
     : !status.master
       ? h(Badge, { color: C.dim }, '已停止')

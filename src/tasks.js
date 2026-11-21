@@ -17,11 +17,12 @@ const fleetRotation = require('./fleet-rotation')
 
 /**
  * Decision layer: every task looks at the current game state and either stays
- * quiet or proposes one macro run.  The engine executes at most one proposal at
- * a time, highest priority first.
+ * quiet or proposes one flow to run.  The engine executes at most one proposal
+ * at a time, highest priority first.
  *
- * A proposal is `{ taskId, label, macro, cooldownMs, meta }`.
- * `macro` is a recorded macro object `{ id, name, steps }`.
+ * A proposal is `{ taskId, label, flow, cooldownMs, meta }`, where `flow` names
+ * an anchor-driven routine the engine dispatches (plus `compose` for the few
+ * proposals that only write a composition).
  */
 
 /**
@@ -150,19 +151,12 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const free = dockFlow.freeAutoSlots()
       if (!free.length) return null
 
-      // Anchor-driven repair needs no macro and no calibration: the 入渠 layout is
-      // fixed, so the flow uses measured coordinates.  A recorded macro is still
-      // honoured as a fallback for anyone who prefers it.
-      const canFlow = true
-      if (!canFlow && !cfg.dockMacro) return null
-
+      // The 入渠 layout is fixed, so the flow uses measured coordinates — no calibration needed.
       const worst = candidates.slice().sort((a, b) => a.ratio - b.ratio)[0]
       return {
         taskId: 'repair',
         label: `入渠 ${worst.name}（${Math.round(worst.ratio)}%），空闲栏位 ${free.map(d => d.id).join('/')}`,
-        ...(canFlow
-          ? { flow: { type: 'repair', threshold: cfg.hpThreshold } }
-          : { macro: cfg.dockMacro }),
+        flow: { type: 'repair', threshold: cfg.hpThreshold },
         cooldownMs: 2000,
         meta: { shipId: worst.id, docks: free.map(d => d.id) },
       }
@@ -230,42 +224,17 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const decks = domain.expeditionDecks(cfg.fleets)
       const returned = decks.find(deck => deck.state === 2)
       if (!returned) return null
-      // Two ways to collect a report: an anchor-driven flow (no macro needed) or a
-      // recorded macro.  The flow is preferred because it needs no recording.
-      const canFlow = ctx.anchorsReady('expedition.report') && ctx.anchorsReady('port.home')
-      if (!canFlow && !cfg.recallMacro) return null
+      // Collect the report through the anchor flow; without calibrated anchors there
+      // is nothing safe to press, so wait for the player to calibrate instead.
+      if (!ctx.anchorsReady('expedition.report') || !ctx.anchorsReady('port.home')) return null
       return {
         taskId: 'expedition-recall',
         label: `回收远征：${returned.name}`,
-        ...(canFlow ? { flow: { type: 'recall', deckId: returned.deckId } } : { macro: cfg.recallMacro }),
+        flow: { type: 'recall', deckId: returned.deckId },
         // long enough for the report screen and the port refetch to settle before the next deck is
         // considered; two seconds let two collections overlap and one of them lose
         cooldownMs: 4000,
         meta: { deckId: returned.deckId, missionId: returned.mission && returned.mission.id },
-      }
-    },
-  },
-  {
-    id: 'expedition-resupply',
-    title: '远征队补给',
-    priority: 30,
-    evaluate(ctx) {
-      const cfg = ctx.settings.expedition
-      if (!cfg.enabled || !cfg.autoResupply) return null
-      // 補給 is pressed on the expedition confirm screen, right before 遠征開始, so
-      // the dispatch flow already tops the fleet up.  A separate port-side pass is
-      // unnecessary — and it used to fail with "找不到補給按钮" while standing in
-      // the wrong screen.  Only an explicitly recorded macro still runs here.
-      if (!cfg.resupplyMacro) return null
-      const decks = domain.expeditionDecks(cfg.fleets)
-      const idle = decks.filter(deck => deck.state === 0 && deck.stats && deck.stats.needsResupply)
-      if (!idle.length) return null
-      return {
-        taskId: 'expedition-resupply',
-        label: `补给：${idle[0].name}`,
-        macro: cfg.resupplyMacro,
-        cooldownMs: 2000,
-        meta: { deckId: idle[0].deckId },
       }
     },
   },
@@ -278,8 +247,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const cfg = ctx.settings.expedition
       const spark = cfg.sparkle || {}
       if (!cfg.enabled || !spark.enabled) return null
-      // The built-in 1-1 flow needs no recording - sparkle-flow flies the map itself.
-      if (!spark.macro && !ctx.sparkleReady) return null
+      if (!ctx.sparkleReady) return null
       if (ctx.state.sparkleBusy) return null
       const decks = domain.expeditionDecks(cfg.fleets)
       // Two fleets cannot share a ship, so plans are built in order and every
@@ -317,7 +285,6 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           return {
             taskId: 'expedition-sparkle-restore',
             label: `刷闪完成，恢复第 ${deck.deckId} 舰队编成`,
-            macro: spark.restoreMacro || null,
             cooldownMs: 4000,
             compose: { deckId: deck.deckId, composition: backup },
             clearBackup: deck.deckId,
@@ -338,34 +305,16 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         }
 
         const sparkleDeck = Number(spark.deckId) || 1
-        // The built-in flow sorts out the 1-1 fleet itself, so it does not need the pair moved
-        // into the sparkle deck first — that only exists for the macro path, where the recording
-        // has to see the right ships in the right slots.
-        const useMacro = Boolean(spark.macro)
         return {
           taskId: 'expedition-sparkle',
-          label: `刷闪：${pair.target.name}${useMacro ? ` + ${pair.escort.name}` : ''}（已闪 ${now.sparkled}/${required}）`,
-          ...(useMacro
-            ? {
-                macro: spark.macro,
-                compose: {
-                  deckId: sparkleDeck,
-                  composition: {
-                    ships: [pair.target.id, pair.escort.id, 0, 0, 0, 0],
-                    equips: [[], [], [], [], [], []],
-                    source: `刷闪 ${deck.name} #${missionId}`,
-                  },
-                },
-              }
-            : {
-                flow: {
-                  type: 'sparkle',
-                  deckId: sparkleDeck,
-                  needed: required,
-                  runs: Number(spark.maxRuns) || 0,
-                  moraleTarget: Number(spark.moraleTarget) || undefined,
-                },
-              }),
+          label: `刷闪：${pair.target.name}（已闪 ${now.sparkled}/${required}）`,
+          flow: {
+            type: 'sparkle',
+            deckId: sparkleDeck,
+            needed: required,
+            runs: Number(spark.maxRuns) || 0,
+            moraleTarget: Number(spark.moraleTarget) || undefined,
+          },
           meta: {
             deckId: deck.deckId,
             missionId,
@@ -426,15 +375,10 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         const assignment = (cfg.assign || {})[deck.deckId] || (cfg.assign || {})[String(deck.deckId)]
         const missionId = Number(assignment) || 0
         if (!missionId) continue
-        // two ways to drive the expedition screen: calibrated anchors (default,
-        // no macro needed) or a recorded macro as the fallback
-        const anchorsReady =
-          cfg.useAnchors !== false
-            ? expeditionFlow.readiness(deck.deckId, missionId)
-            : { ok: false, missing: [] }
-        const macro = (cfg.macros || {})[missionId] || cfg.dispatchMacro
-        if (!anchorsReady.ok && !macro) continue
-        if (deck.stats && deck.stats.needsResupply && cfg.autoResupply && cfg.resupplyMacro) continue
+        // The expedition screen is driven by calibrated anchors; without them there
+        // is no safe way to dispatch, so skip this fleet until they are calibrated.
+        const anchorsReady = expeditionFlow.readiness(deck.deckId, missionId)
+        if (!anchorsReady.ok) continue
         // never dispatch a fleet that does not satisfy the expedition rules
         if (cfg.checkComposition !== false) {
           const wantGreat = Boolean((cfg.gsAssign || {})[deck.deckId])
@@ -482,8 +426,6 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           deckId: deck.deckId,
           missionId,
           name: deck.name,
-          anchorsReady,
-          macro,
         })
       }
 
@@ -493,10 +435,8 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // free between dispatches, and the sortie took it — measured, deck 4 stayed idle because its
       // proposal was still inside the previous dispatch's cooldown when the sortie started.
       //
-      // Macros cannot be batched: they are a recorded click script for one deck.  With an anchor the
-      // whole batch is driven from the expedition screens in one pass.
-      const allAnchored = ready.every(item => item.anchorsReady.ok)
-      if (allAnchored && ready.length > 1) {
+      // The whole batch is driven from the expedition screens in one pass.
+      if (ready.length > 1) {
         return {
           taskId: 'expedition-dispatch',
           label: `派遣 ${ready.length} 个舰队：${ready.map(item => `${item.name}→#${item.missionId}`).join('、')}`,
@@ -510,9 +450,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       return {
         taskId: 'expedition-dispatch',
         label: `派遣 ${one.name} → 远征 ${one.missionId}`,
-        // anchors take precedence: no macro to record or keep in sync
-        flow: one.anchorsReady.ok ? { type: 'dispatch', deckId: one.deckId, missionId: one.missionId } : null,
-        macro: one.anchorsReady.ok ? null : one.macro,
+        flow: { type: 'dispatch', deckId: one.deckId, missionId: one.missionId },
         // Short on purpose: the engine applies a cooldown after *success* too, so a long one lets the
         // sortie task (60) take the next tick while another fleet is still waiting to be sent out.
         cooldownMs: 800,
@@ -534,7 +472,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     evaluate(ctx) {
       const cfg = ctx.settings.quest
       if (!cfg.enabled) return null
-      if (!cfg.macro && !ctx.questReady) return null
+      if (!ctx.questReady) return null
 
       const quests = questData.known()
 
@@ -557,7 +495,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         return {
           taskId: 'quest',
           label: `领取奖励 ${questData.label(quest)}（${questData.typeName(quest)}·${questData.categoryName(quest)}）`,
-          ...(cfg.macro ? { macro: cfg.macro } : { flow: { type: 'quest', maxAccept: 1 } }),
+          flow: { type: 'quest', maxAccept: 1 },
           cooldownMs: 8000,
           meta: { action: 'claim', questNo: quest.no },
         }
@@ -603,7 +541,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         label: quest
           ? `接取 ${questData.label(quest)}（${questData.typeName(quest)}·${questData.categoryName(quest)}）`
           : '读取任务列表',
-        ...(cfg.macro ? { macro: cfg.macro } : { flow: { type: 'quest', maxAccept: Number(cfg.maxAccept) || 1 } }),
+        flow: { type: 'quest', maxAccept: Number(cfg.maxAccept) || 1 },
         cooldownMs: 8000,
         meta: quest ? { action: decision.action, questNo: quest.no } : { action: 'first-look' },
       }
@@ -752,9 +690,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     evaluate(ctx) {
       const cfg = ctx.settings.sortie
       if (!cfg.enabled) return null
-      // A recorded macro still works, but the anchor-driven flow needs nothing recorded:
-      // it walks the sortie screens itself and verifies each step against the client.
-      if (!cfg.macro && !ctx.sortieReady) return null
+      if (!ctx.sortieReady) return null
       const runs = Number(cfg.runs) || 0
       if (runs > 0 && ctx.counters.sortieRuns >= runs) return null
 
@@ -803,12 +739,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           const assign = (expCfg.assign || {})[deck.deckId] || (expCfg.assign || {})[String(deck.deckId)]
           const missionId = Number(assign) || 0
           if (!missionId) return false
-          const ready =
-            expCfg.useAnchors !== false
-              ? expeditionFlow.readiness(deck.deckId, missionId)
-              : { ok: false }
-          const hasMacro = Boolean((expCfg.macros || {})[missionId] || expCfg.dispatchMacro)
-          if (!ready.ok && !hasMacro) return false
+          if (!expeditionFlow.readiness(deck.deckId, missionId).ok) return false
           if (expCfg.checkComposition !== false) {
             const check = fleet.checkDeck(deck.deckId, missionId, {
               greatSuccess: Boolean((expCfg.gsAssign || {})[deck.deckId]),
@@ -849,32 +780,27 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       return {
         taskId: 'sortie',
         label: `周回 ${cfg.mapId || '1-1'}（第 ${ctx.counters.sortieRuns + 1} 次）`,
-        ...(cfg.macro
-          ? { macro: cfg.macro }
-          : {
-              flow: {
-                type: 'sortie',
-                fleetId: deckId,
-                mapIndex: Number(cfg.mapIndex) || 0,
-                formationId: Number(cfg.formation) || 1,
-                runsWanted: runs,
-                // the floor, not a reading: `runSortie` measures the fleet's own morale and compares
-                // it against this.  Passing it as `minCond` made the flow compare the setting with
-                // itself and refuse every fleet.
-                condFloor: Number(cfg.moraleMin) || 0,
-                // The per-node plan and the night policy.  Without them every engine-driven run
-                // arrived with no policy and declined the night battle with "未设置夜战策略", on a map
-                // whose nodes were all ticked.
-                world: Number(cfg.world) || 1,
-                // percent; the flow repairs anything below this before the fleet sails
-                repairBelow: cfg.repairBelow === undefined ? 50 : Number(cfg.repairBelow),
-                useBucket: cfg.useBucket !== false,
-                minFreeSlots: cfg.minFreeSlots === undefined ? 5 : Number(cfg.minFreeSlots),
-                nodes: cfg.nodes,
-                policy: 'perNode',
-                nodeBudget: Number(cfg.nodeBudget) || 6,
-              },
-            }),
+        flow: {
+          type: 'sortie',
+          fleetId: deckId,
+          world: Number(cfg.world) || 1,
+          mapIndex: Number(cfg.mapIndex) || 0,
+          formationId: Number(cfg.formation) || 1,
+          runsWanted: runs,
+          // the floor, not a reading: `runSortie` measures the fleet's own morale and compares
+          // it against this.  Passing it as `minCond` made the flow compare the setting with
+          // itself and refuse every fleet.
+          condFloor: Number(cfg.moraleMin) || 0,
+          // The per-node plan and the night policy.  Without them every engine-driven run
+          // arrived with no policy and declined the night battle with "未设置夜战策略", on a map
+          // whose nodes were all ticked.
+          repairBelow: cfg.repairBelow === undefined ? 50 : Number(cfg.repairBelow),
+          useBucket: cfg.useBucket !== false,
+          minFreeSlots: cfg.minFreeSlots === undefined ? 5 : Number(cfg.minFreeSlots),
+          nodes: cfg.nodes,
+          policy: 'perNode',
+          nodeBudget: Number(cfg.nodeBudget) || 6,
+        },
         cooldownMs: 6000,
         meta: { mapId: cfg.mapId, fleet: deckId },
       }

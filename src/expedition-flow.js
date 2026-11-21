@@ -4,7 +4,7 @@ const fs = require('fs')
 const path = require('path')
 
 /**
- * Expedition automation without recorded macros.
+ * Expedition automation driven by calibrated anchors and poi's store.
  *
  * Everything is driven by two sources of truth:
  *   - poi's store tells us *what* should happen (which deck is idle, which

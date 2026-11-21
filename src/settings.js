@@ -13,7 +13,26 @@ const { log } = require('./log')
  * `safety.clickRadius`, and its stale value kept pulling the pacing back to the old
  * behaviour on every start.
  */
-const OBSOLETE_KEYS = ['dryRun', 'safety.clickJitter', 'safety.jitter']
+const OBSOLETE_KEYS = [
+  'dryRun',
+  'safety.clickJitter',
+  'safety.jitter',
+  // record-and-replay was retired; drop its settings from old configs so they do not linger
+  'macros',
+  'expedition.sparkle.macro',
+  'expedition.sparkle.restoreMacro',
+  'expedition.macros',
+  'expedition.recallMacro',
+  'expedition.resupplyMacro',
+  'expedition.dispatchMacro',
+  'expedition.useAnchors',
+  'repair.dockMacro',
+  'repair.resupplyMacro',
+  'quest.macro',
+  'sortie.macro',
+  'sortie.retreatMacro',
+  'build.macro',
+]
 
 /** Deep copy of plain data (objects/arrays/primitives); no cycles expected. */
 function clone(value) {
@@ -57,8 +76,6 @@ const CONFIG_ROOT = 'plugin.kanauto'
 const DEFAULTS = {
   /** Master switch. Nothing clicks while this is off. */
   master: false,
-  /** Named macro library: `[{ id, name, steps }]` */
-  macros: [],
   /** Global cooldown after an unexpected game state, in ms. */
   schedule: {
     enabled: false,
@@ -103,12 +120,6 @@ const DEFAULTS = {
     checkComposition: true,
     /** when the deck fails the rules, propose a composition automatically */
     autoCompose: false,
-    /**
-     * Drive the expedition screen with calibrated anchors instead of a recorded
-     * macro: every click is guarded by a template check, so a drifted screen
-     * stops the flow instead of clicking blindly.
-     */
-    useAnchors: true,
     /** deck id -> whether that fleet should chase the great-success bonus */
     gsAssign: {},
     /**
@@ -121,25 +132,15 @@ const DEFAULTS = {
       enabled: false,
       /** deck used as the 1-1 sparkle fleet */
       deckId: 1,
-      /** a recorded 1-1 macro, replayed instead of the built-in flow when set */
-      macro: null,
       /** how many runs one session may take before giving up (0 = derive from morale) */
       maxRuns: 0,
       /** how many sparkled ships an expedition needs before it can go; 0 = whole fleet */
       needed: 4,
-      /** macro that puts the expedition composition back after sparkling */
-      restoreMacro: null,
     },
     /** expedition ships must be at least this level (30 by default) */
     minLevel: 30,
     /** trip length lower bound in minutes, keeps short junk runs out of the ranking */
     minMinutes: 15,
-    /** expedition id -> macro used to dispatch that expedition */
-    macros: {},
-    recallMacro: null,
-    resupplyMacro: null,
-    /** fallback dispatch macro, used when no per-expedition macro is bound */
-    dispatchMacro: null,
   },
   repair: {
     enabled: false,
@@ -147,8 +148,6 @@ const DEFAULTS = {
     mode: 'dock',
     hpThreshold: 50,
     resupplyFirst: true,
-    dockMacro: null,
-    resupplyMacro: null,
   },
   quest: {
     enabled: false,
@@ -192,8 +191,6 @@ const DEFAULTS = {
      * A quest with no line here has no condition, so leaving this blank keeps the old behaviour.
      */
     conditions: '',
-    /** an optional recorded macro; when set it is replayed instead of the built-in flow */
-    macro: null,
   },
   sortie: {
     enabled: false,
@@ -279,9 +276,6 @@ const DEFAULTS = {
     formation: 1,
     runs: 10,
     moraleMin: 49,
-    macro: null,
-    /** macro that clicks 撤退 / 回港 when a 大破 is detected */
-    retreatMacro: null,
     /**
      * Per-node plan, one entry per battle node, in visit order.
      *
@@ -390,7 +384,6 @@ const DEFAULTS = {
     devAmmo: 10,
     devSteel: 10,
     devBauxite: 10,
-    macro: null,
   },
 }
 
@@ -474,7 +467,7 @@ class Settings {
   }
 
   /**
-   * Persist arbitrary data outside the settings tree (learned stats, macros).
+   * Persist arbitrary data outside the settings tree (learned stats, presets).
    *
    * poi's config object lives in the main process behind `@electron/remote`, and
    * a `get()` issued right after `set()` can still observe the previous value.

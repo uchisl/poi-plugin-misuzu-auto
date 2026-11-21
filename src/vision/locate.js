@@ -3,7 +3,7 @@
 /**
  * Vision-driven clicking.
  *
- * Wraps `bridge` (clicks) with template matching (find the button), so a macro
+ * Wraps `bridge` (clicks) with template matching (find the button), so a flow
  * can say "click 遠征" instead of "click (840, 660)".  Coordinates found this way
  * are already in the 1200x720 game space, which is exactly what the bridge wants.
  */
@@ -30,7 +30,7 @@ async function frameGeometry(contents) {
  * Three spaces are involved:
  *   frame pixels  — what `capturePage()` returns (800x480 on a default poi)
  *   CSS pixels    — the page viewport, always 1200x720 for the game
- *   game coords   — 1200x720, what macros and `bridge.clickGame` speak
+ *   game coords   — 1200x720, what flows and `bridge.clickGame` speak
  *
  * The frame/CSS ratio is the zoom factor, so it must be applied before the
  * play-area rectangle (which is in CSS pixels) is subtracted.

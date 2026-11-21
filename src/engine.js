@@ -3,7 +3,6 @@
 const { Emitter, parseClock, minutesOfDay, fmtClock } = require('./util')
 const { log } = require('./log')
 const { settings } = require('./settings')
-const { runner } = require('./runner')
 const { evaluateAll } = require('./tasks')
 const domain = require('./domain')
 const learn = require('./learn')
@@ -22,7 +21,7 @@ const bridge = require('./bridge')
 /**
  * The scheduler.  One tick per second:
  *   - bail out when the master switch is off, when paused, outside the schedule
- *     window, while a macro is running, or during an error backoff;
+ *     window, while a flow is running, or during an error backoff;
  *   - collect proposals from the tasks and execute the most important one.
  *
  * The engine is deliberately dumb: all game knowledge lives in the tasks.
@@ -87,9 +86,8 @@ class Engine {
     const cfg = settings.get()
     return {
       master: Boolean(cfg.master),
-      master: Boolean(cfg.master),
       scheduleActive: this.inScheduleWindow(),
-      runningMacro: runner.busy,
+      runningFlow: this.flowBusy,
       counters: { ...this.counters },
       backoffUntil: this.backoffUntil,
       backoffLeft: Math.max(0, this.backoffUntil - Date.now()),
@@ -226,14 +224,10 @@ class Engine {
       return
     }
 
-    if (runner.busy) {
-      this.notify()
-      return
-    }
     // A tick fires every 1.2s but one dispatch takes ~20s, so without this gate the
     // scheduler started a fresh dispatch while the previous one was still clicking —
     // several flows fought over the same buttons, each dismissing what the other had
-    // just opened.  `runner.busy` only covers macros, not the anchor flows.
+    // just opened.
     if (this.flowBusy) {
       this.notify()
       return
@@ -413,7 +407,7 @@ class Engine {
           { shipName: id => (domain.candidateShips().find(s => Number(s.id) === Number(id)) || {}).name },
         )
       }
-      // anchor-driven flows need no macro: they navigate the UI themselves
+      // flows navigate the UI themselves, verifying each step against the client
       if (proposal.flow) {
         const flow = proposal.flow
         const result =
@@ -507,13 +501,13 @@ class Engine {
         if (!result.ok) throw new Error(result.reason || '流程执行失败')
         this.counters.actions += 1
         this.counters.errors = 0
-        // Count flow-driven runs here as well as macro-driven ones.  Ordinary (anchor-driven)
-        // sorties take this branch and `return` before reaching the macro branch below, which used
-        // to be the only place that bumped `sortieRuns` — so the panel always showed 0 and the
-        // "次数上限" check in the sortie task (`counters.sortieRuns >= runs`) never fired.
+        // Count runs from what the flow actually did.  These used to live in the record-and-replay
+        // branch, so flow-driven sorties never advanced `sortieRuns` — the panel always showed 0
+        // and the "次数上限" check in the sortie task never fired.
         if (proposal.taskId === 'sortie') this.counters.sortieRuns += 1
         if (proposal.taskId === 'sparkle' && result && result.runs) this.counters.sparkleRuns += Number(result.runs) || 0
         if (proposal.taskId === 'farm' && result && result.cycles) this.counters.farmCycles += Number(result.cycles) || 0
+        if (isSparkle) this.reportSparkle(proposal)
         // A wanted drop ends the sortie task.  The flow has already retreated and come home; leaving
         // the switch on made the very next tick propose another sortie, so the player kept farming
         // long after the ship was in the dock.  Switch automation off and say why in the log.
@@ -530,31 +524,13 @@ class Engine {
         this.notify()
         return
       }
-      if (!proposal.macro) {
-        // a restore proposal has no clicking to do besides the composition itself
-        if (proposal.clearBackup) applyFleet.takeBackup(proposal.clearBackup)
-        this.counters.actions += 1
-        this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: true }
-        this.cooldowns[proposal.taskId] = Date.now() + (proposal.cooldownMs || 2000)
-        this.notify()
-        return
-      }
-      await runner.run(proposal.macro, { taskId: proposal.taskId })
+      // A proposal with no flow has no clicking to do besides the composition itself —
+      // e.g. "编队方案就绪" (writes a draft) or a restore after sparkling.  Apply-fleet
+      // was already called at the top; here we just close the action out.
+      if (proposal.clearBackup) applyFleet.takeBackup(proposal.clearBackup)
       this.counters.actions += 1
       this.counters.errors = 0
-      if (proposal.taskId === 'sortie') this.counters.sortieRuns += 1
-      // count sparkle runs from what the flow reports, so the limit is in real 1-1 sorties
-      if (proposal.taskId === 'sparkle' && result && result.runs) this.counters.sparkleRuns += Number(result.runs) || 0
-      if (proposal.taskId === 'farm' && result && result.cycles) this.counters.farmCycles += Number(result.cycles) || 0
-      if (isSparkle) this.reportSparkle(proposal)
-      // the restore proposal is done once its composition has been applied
-      if (proposal.clearBackup) applyFleet.takeBackup(proposal.clearBackup)
-      this.lastRun = {
-        taskId: proposal.taskId,
-        label: proposal.label,
-        at: Date.now(),
-        ok: true,
-      }
+      this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: true }
       this.cooldowns[proposal.taskId] = Date.now() + (proposal.cooldownMs || 2000)
     } catch (err) {
       const message = err && err.message ? err.message : String(err)
@@ -612,20 +588,12 @@ class Engine {
     )
   }
 
-  /** Run a macro right now, ignoring the master switch (used by panel buttons). */
-  async runManual(macro, label) {
-    // Accepts either a recorded macro or a proposal-shaped object with a `flow`, so
-    // the panel's 「立即入渠」 button can drive the anchor flow directly.
-    if (macro && macro.flow) {
-      if (!settings.get().master) throw new Error('总开关已关闭')
-      if (this.flowBusy) throw new Error('已有操作在执行中')
-      await this.runProposal({ taskId: macro.taskId || 'manual', label: label || macro.label || '手动操作', flow: macro.flow })
-      this.counters.actions += 1
-      this.notify()
-      return
-    }
-    if (runner.busy) throw new Error('已有操作在执行中')
-    await runner.run(macro, { manual: true, label })
+  /** Run a flow right now, ignoring the master switch (used by panel buttons). */
+  async runManual(flow, label) {
+    if (!flow || !flow.flow) throw new Error('无效的手动操作')
+    if (!settings.get().master) throw new Error('总开关已关闭')
+    if (this.flowBusy) throw new Error('已有操作在执行中')
+    await this.runProposal({ taskId: flow.taskId || 'manual', label: label || flow.label || '手动操作', flow: flow.flow })
     this.counters.actions += 1
     this.notify()
   }

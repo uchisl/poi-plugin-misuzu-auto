@@ -3,16 +3,16 @@
 /**
  * Regressions in the engine's flow-driven task accounting.
  *
- * The engine has two execution paths: a recorded macro (`proposal.macro`) and an anchor-driven
- * flow (`proposal.flow`).  The ordinary sortie uses the flow path.  Two bugs lived in the gap:
+ * Every task now runs as an anchor-driven flow.  Two bugs used to live here:
  *
- *   1. `sortieRuns` was only bumped in the macro branch, so flow sorties never advanced the
- *      counter — the panel always showed 0 and the "次数上限" limit never fired.
+ *   1. `sortieRuns` was only bumped in the (now removed) recorded-macro branch, so flow sorties
+ *      never advanced the counter — the panel always showed 0 and the "次数上限" limit never fired.
  *   2. A wanted drop ends the run inside `sortie-flow` (`action: 'drop'`), but the engine never
  *      acted on that result, so the next tick proposed another sortie and farming continued.
  *
- * `engine` pulls in poi/electron and cannot be instantiated in node, so these check the source of
- * the flow success path directly — the same approach `cross-check.test.js` uses.
+ * It also guards that record-and-replay is gone for good: no runner/macro branch survived the
+ * removal.  `engine` pulls in poi/electron and cannot be instantiated in node, so these check the
+ * source directly — the same approach `cross-check.test.js` uses.
  */
 
 const assert = require('assert')
@@ -44,12 +44,19 @@ function flowSuccessPath() {
   return engineSrc.slice(from, to)
 }
 
-test('the flow success path sits inside the flow branch, before the macro branch', () => {
+test('the flow success path sits inside the flow branch', () => {
   const flowAt = engineSrc.indexOf('if (proposal.flow) {')
-  const macroAt = engineSrc.indexOf('if (!proposal.macro) {')
   const successAt = engineSrc.indexOf('if (!result.ok) throw new Error(result.reason')
-  assert.ok(flowAt >= 0 && macroAt > flowAt, 'flow branch precedes macro branch')
-  assert.ok(successAt > flowAt && successAt < macroAt, 'success path is in the flow branch')
+  assert.ok(flowAt >= 0, 'found the flow branch')
+  assert.ok(successAt > flowAt, 'success path is in the flow branch')
+})
+
+test('record-and-replay is fully removed', () => {
+  for (const src of [engineSrc, tasksSrc]) {
+    assert.doesNotMatch(src, /proposal\.macro/, 'no macro proposal dispatch')
+    assert.doesNotMatch(src, /require\(['"]\.\/runner['"]\)/, 'no runner import')
+  }
+  assert.doesNotMatch(engineSrc, /runner\.run|runningMacro/, 'no runner calls or status')
 })
 
 test('flow-driven sorties increment sortieRuns', () => {
