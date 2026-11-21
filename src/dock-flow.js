@@ -5,12 +5,12 @@
  *
  * Flow, per damaged ship:
  *
- *   母港 → 「入渠」 → pick one of the *first three* slots → pick the ship →
- *   入渠開始 → back to the port
+ *   母港 → 「入渠」 → pick a slot → pick the ship → 入渠開始 → back to the port
  *
- * Why only three slots: the fourth is left to the player, who may be holding it for
- * a ship of their own choosing.  The plugin therefore treats slots 1–3 as "mine" and
- * never touches the fourth.
+ * The ordinary repair task only uses the *first three* slots: the fourth is left to
+ * the player, who may be holding it for a ship of their own choosing.  An automatic
+ * sortie (including a 1-1 sparkle run) may borrow it when 1–3 are all busy — see
+ * `RESERVED_SLOT` below.
  *
  * Success is judged from poi's dock data (`api_ndock`), not from a server response:
  * the client does not hand this plugin a usable `api_req_nyukyo/start` event, and
@@ -27,12 +27,16 @@ const { sleep } = require('./util')
 const pacing = require('./pacing')
 
 /**
- * Dock slots the plugin may use.
+ * Dock slots the ordinary repair task may use.
  *
- * All four: the player asked for any free slot to be usable, including the fourth.  The slot is only
- * taken when it is actually empty, so a manual repair sitting in slot 4 is never disturbed.
+ * Slots 1–3 are the plugin's own.  The fourth is deliberately held back: the routine 入渠 task on the
+ * repair page never touches it, so the player can keep it for a ship of their choosing.  It is only
+ * claimed by the pre-sortie repair (normal sorties and 1-1 sparkle runs) via `includeReserve`, and
+ * even then only when it is actually empty — a manual repair already sitting there is never touched.
  */
-const DOCK_SLOTS = [1, 2, 3, 4]
+const DOCK_SLOTS = [1, 2, 3]
+/** The fourth dock, reserved for sortie / sparkle pre-repair. */
+const RESERVED_SLOT = 4
 const AUTO_SLOTS = DOCK_SLOTS.length
 
 /**
@@ -113,10 +117,25 @@ async function press(name, label) {
   return result
 }
 
-/** Which of the automatic slots are free, according to the game. */
-function freeAutoSlots() {
+/**
+ * Which of the plugin's slots are free, according to the game.
+ *
+ * By default only slots 1–3 — the ordinary repair task must leave the fourth to the player.  The
+ * pre-sortie repair (a normal sortie or a sparkle run) passes `includeReserve: true`: when the fleet
+ * must sail and 1–3 are all busy, the reserved fourth is the only way to get the damaged ship fixed
+ * without stopping the automation.
+ *
+ * @param {{includeReserve?: boolean}} [options]
+ */
+function freeAutoSlots(options = {}) {
+  const allowed = options.includeReserve ? [...DOCK_SLOTS, RESERVED_SLOT] : DOCK_SLOTS
   const docks = poi.getDockStatus() || []
-  return docks.filter(dock => DOCK_SLOTS.includes(Number(dock.id)) && !dock.shipId)
+  return docks
+    .filter(dock => allowed.includes(Number(dock.id)) && !dock.shipId)
+    // The fourth sits last: callers take `free[0]`, so it is only reached once 1–3 are occupied.
+    // poi does not promise an ordering for `api_get_member/ndock`.
+    .slice()
+    .sort((a, b) => Number(a.id) - Number(b.id))
 }
 
 /** Docks whose timer has run out but whose ship the client still reports. */
@@ -356,7 +375,7 @@ async function goToDock(maxSteps = 6) {
  * most damaged ship first, so the flow presses the first row and lets the client
  * decide.  That is both simpler and always agrees with what the player sees.
  *
- * @param {number} slot dock slot number (1..3)
+ * @param {number} slot dock slot number (1–3, or 4 when the pre-sortie repair borrows the reserve)
  * @returns {Promise<{ok: boolean, picked?: string, reason?: string}>}
  */
 async function dockShip(slot, thresholdPercent, options = {}) {
@@ -567,6 +586,7 @@ function isBusy() {
 
 module.exports = {
   DOCK_SLOTS,
+  RESERVED_SLOT,
   AUTO_SLOTS,
   isAutoSlot,
   isBusy,

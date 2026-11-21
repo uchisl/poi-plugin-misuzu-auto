@@ -183,7 +183,9 @@ function needRepair(deckId, options = {}) {
  * would also lose the timer they already paid.
  *
  * @param {number} deckId
- * @param {{threshold?: number, manual?: boolean, maxShips?: number}} [options]
+ * @param {{threshold?: number, manual?: boolean, maxShips?: number, includeReserve?: boolean}} [options]
+ *   `includeReserve` is opt-in: only an automatic sortie (or its 1-1 sparkle run) may borrow the
+ *   fourth dock, and even then only when 1–3 are occupied.  The standalone 入渠 task never asks.
  * @returns {Promise<{ok: boolean, repaired: Array, skipped: Array, reason?: string}>}
  */
 async function repairFleet(deckId, options = {}) {
@@ -278,9 +280,11 @@ async function repairFleetInner(deckId, options = {}) {
   const repaired = []
   const maxShips = Number(options.maxShips) || 4
   for (const ship of todo.slice(0, maxShips)) {
-    // slots are tried in order; a slot that is already occupied is skipped rather than overwritten
+    // Slots are tried in ascending order.  The reserve is only in the list when the caller is an
+    // automatic sortie, and `freeAutoSlots` sorts it last — so the fourth dock is borrowed only when
+    // the three ordinary slots are all busy.  A ship the player put there is never touched.
     // eslint-disable-next-line no-await-in-loop
-    const free = dockFlow.freeAutoSlots()
+    const free = dockFlow.freeAutoSlots({ includeReserve: Boolean(options.includeReserve) })
     if (!free.length) {
       log.warn('没有空闲入渠栏位，停止修理')
       break
@@ -293,6 +297,9 @@ async function repairFleetInner(deckId, options = {}) {
     if (!slot) {
       log.warn('入渠栏位数据异常，停止修理')
       break
+    }
+    if (slot === dockFlow.RESERVED_SLOT) {
+      log.info('前三个入渠栏位都在使用中，自动出击借用预留的第 4 栏位')
     }
     // eslint-disable-next-line no-await-in-loop
     const result = await dockFlow
@@ -537,6 +544,10 @@ async function beforeSortie(deckId, options = {}) {
     const repaired = await repairFleet(deckId, {
       threshold,
       manual: options.manual,
+      // The fourth dock belongs to the player.  Only an automated run may borrow it — a 周回出击 or
+      // an automatic 1-1 sparkle run, both of which come through here with `manual` unset.  A sortie
+      // started from the 出击 button is a deliberate, one-off action and leaves the reserve alone.
+      includeReserve: !options.manual,
       // the player's choice: a bucket finishes the repair now, no bucket means waiting for the timer
       useSpeedup: options.useBucket !== false,
       waitForRepair: options.useBucket === false,

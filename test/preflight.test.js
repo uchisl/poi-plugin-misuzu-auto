@@ -155,6 +155,45 @@ test('repairing comes back to the port', () => {
   assert.match(preflightSrc, /returnToPort\(\)/)
 })
 
+console.log('the fourth dock is only borrowed by an automatic sortie')
+
+test('the standalone repair task never borrows the reserve', () => {
+  assert.match(dockSrc, /const DOCK_SLOTS = \[1, 2, 3\]/)
+  assert.match(dockSrc, /const RESERVED_SLOT = 4/)
+  const at = dockSrc.indexOf('async function repairAll')
+  const body = dockSrc.slice(at, at + 1200)
+  assert.ok(at > 0, 'the repair task exists')
+  assert.match(body, /freeAutoSlots\(\)/, 'with no includeReserve option')
+  assert.doesNotMatch(body, /includeReserve/, 'the fourth is never requested here')
+})
+
+test('the automatic pre-sortie repair asks for the reserve', () => {
+  const at = preflightSrc.indexOf('const free = dockFlow.freeAutoSlots')
+  assert.ok(at > 0, 'the slot query exists')
+  assert.match(preflightSrc.slice(at, at + 120), /includeReserve: Boolean\(options\.includeReserve\)/)
+  // opt-in, not the default: only callers that name a sortie may pass it
+  assert.match(preflightSrc, /@param .*includeReserve\?: boolean/)
+})
+
+test('a manual sortie leaves the fourth dock alone', () => {
+  const at = preflightSrc.indexOf('async function beforeSortie')
+  const body = preflightSrc.slice(at, at + 2600)
+  assert.match(body, /includeReserve: !options\.manual/)
+})
+
+test('the automatic sortie-repair task may borrow it', () => {
+  // this task exists only because the sortie task needs the fleet repaired; it is part of the
+  // automated sortie, so it gets the same permission
+  const at = engineSrc.indexOf("flow.type === 'sortieRepair'")
+  const body = engineSrc.slice(at, at + 700)
+  assert.match(body, /includeReserve: true/)
+})
+
+test('borrowing the reserve is announced in the log', () => {
+  assert.match(preflightSrc, /slot === dockFlow\.RESERVED_SLOT/)
+  assert.match(preflightSrc, /自动出击借用预留的第 4 栏位/)
+})
+
 console.log('morale is refreshed by the client, not by arithmetic')
 
 test('the refresh is an 出撃 round trip', () => {

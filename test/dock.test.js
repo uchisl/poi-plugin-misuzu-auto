@@ -3,18 +3,19 @@
 /**
  * Dock-slot rules.
  *
- * The rule that must never regress: automatic repair may only use the *first three*
+ * The rule that must never regress: the ordinary 入渠 task may only use the *first three*
  * docks.  The fourth belongs to the player, and a plugin that silently occupies it
- * takes away the one slot they kept for themselves.
+ * takes away the one slot they kept for themselves.  Only an automatic sortie (including
+ * a 1-1 sparkle run) may borrow it, and only when 1–3 are all occupied.
  *
- * These tests are pure — they exercise the slot constants and the guard helper, not
- * the clicking.
+ * These tests exercise the slot constants and the selection helper, not the clicking.
  */
 
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
 const SRC = path.join(__dirname, '..', 'src')
+const poi = require('../src/poi')
 
 // dock-flow pulls in poi/bridge, which need Electron; skip outside poi.
 let dock = null
@@ -43,18 +44,16 @@ if (!dock) {
 }
 
 console.log('automatic slot rules')
-test('all four slots are available', () => {
-  // the player asked for any free dock to be usable, including the fourth — a slot is only taken when
-  // it is actually empty, so a manual repair already in slot 4 is never disturbed
-  assert.deepStrictEqual(dock.DOCK_SLOTS, [1, 2, 3, 4])
+test('the repair task owns only the first three slots', () => {
+  assert.deepStrictEqual(dock.DOCK_SLOTS, [1, 2, 3])
+  assert.strictEqual(dock.AUTO_SLOTS, 3)
+  assert.strictEqual(dock.AUTO_SLOTS, dock.DOCK_SLOTS.length)
+  for (const slot of [1, 2, 3]) assert.strictEqual(dock.isAutoSlot(slot), true, `slot ${slot}`)
 })
 
-test('the fourth slot is automatic too', () => {
-  assert.strictEqual(dock.isAutoSlot(4), true, 'any free slot may be used')
-})
-
-test('slots 1-4 are all automatic', () => {
-  for (const slot of [1, 2, 3, 4]) assert.strictEqual(dock.isAutoSlot(slot), true, `slot ${slot}`)
+test('the fourth slot is reserved, not automatic', () => {
+  assert.strictEqual(dock.RESERVED_SLOT, 4)
+  assert.strictEqual(dock.isAutoSlot(4), false, 'the ordinary repair task must leave it alone')
 })
 
 test('nonsense slot ids are rejected', () => {
@@ -63,16 +62,46 @@ test('nonsense slot ids are rejected', () => {
   }
 })
 
-test('the automatic slot count matches the list', () => {
-  assert.strictEqual(dock.AUTO_SLOTS, 4)
-  assert.strictEqual(dock.AUTO_SLOTS, dock.DOCK_SLOTS.length)
-})
-
 console.log('slot membership is string-safe')
 test('numeric strings are accepted (api ids arrive as strings)', () => {
   assert.strictEqual(dock.isAutoSlot('2'), true)
-  assert.strictEqual(dock.isAutoSlot('4'), true)
+  assert.strictEqual(dock.isAutoSlot('4'), false)
   assert.strictEqual(dock.isAutoSlot('5'), false)
+})
+
+console.log('free slot selection')
+/** Feed poi a fixed dock snapshot for one assertion, then restore the real selector. */
+function withDocks(docks, body) {
+  const original = poi.getDockStatus
+  poi.getDockStatus = () => docks
+  try {
+    body()
+  } finally {
+    poi.getDockStatus = original
+  }
+}
+
+test('the ordinary repair never sees the fourth slot', () => {
+  withDocks([{ id: 4, shipId: 0 }, { id: 2, shipId: 0 }, { id: 3, shipId: 0 }], () => {
+    assert.deepStrictEqual(dock.freeAutoSlots().map(slot => slot.id), [2, 3])
+  })
+})
+
+test('a pre-sortie repair can borrow the reserve, but only after 1-3', () => {
+  // `free[0]` is the one that gets docked, so the reserve has to be last even though poi does not
+  // promise an ordering for api_get_member/ndock
+  withDocks([{ id: 4, shipId: 0 }, { id: 3, shipId: 0 }, { id: 2, shipId: 0 }], () => {
+    assert.deepStrictEqual(
+      dock.freeAutoSlots({ includeReserve: true }).map(slot => slot.id),
+      [2, 3, 4],
+    )
+  })
+})
+
+test('a manual repair already in the fourth slot is never touched', () => {
+  withDocks([{ id: 4, shipId: 123 }, { id: 1, shipId: 9 }], () => {
+    assert.deepStrictEqual(dock.freeAutoSlots({ includeReserve: true }).map(slot => slot.id), [])
+  })
 })
 
 console.log('repair list row index')

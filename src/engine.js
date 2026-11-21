@@ -453,6 +453,9 @@ class Engine {
             ? await require('./preflight').repairFleet(flow.deckId, {
                 threshold: (Number(flow.thresholdPercent) || 50) / 100,
                 useSpeedup: flow.useBucket !== false,
+                // this task only exists to get an automatically-sortied fleet sailing; it may borrow
+                // the player's fourth dock, but only after slots 1–3 are occupied
+                includeReserve: true,
                 // never wait here: a timed repair can be hours, and blocking the engine for that long
                 // would stall every other task.  Putting the ships in the docks is the job; they finish
                 // on the game's own timer, and the sortie task will find them repaired.
