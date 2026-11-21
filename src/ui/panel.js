@@ -419,7 +419,7 @@ function AnchorReadiness({ expedition }) {
       h(
         'span',
         { style: { fontSize: 11, color: C.dim } },
-        allReady ? '点到即走，画面不对会自动停下' : '到「校准」页按提示点一遍按钮即可',
+        allReady ? '点到即走，画面不对会自动停下' : '在「设置」页打开画面校准，按提示点一遍按钮即可',
       ),
     ),
     rows.map(row =>
@@ -3014,7 +3014,7 @@ function VisionTab() {
     h(
       Section,
       { title: '截图与模板' },
-      h(Row, { label: '用途' }, h(Span, null, '让宏用「识别按钮」代替固定坐标，分辨率变化也不会点错。')),
+      h(Row, { label: '用途' }, h(Span, null, '让流程用图案定位按钮，分辨率变化后也不只依赖固定坐标。')),
       h(
         Row,
         { label: '截图' },
@@ -3201,7 +3201,7 @@ function LogTab() {
   )
 }
 
-function SettingsTab({ status }) {
+function SettingsTab({ status, onOpenTab = () => {} }) {
   const { cfg, patch } = useSettings()
   const [measure, setMeasure] = React.useState(null)
   const [exported, setExported] = React.useState('')
@@ -3328,6 +3328,18 @@ function SettingsTab({ status }) {
 
     h(
       Section,
+      { title: '工具入口' },
+      h(
+        Row,
+        { label: '画面 / 模板' },
+        h(Button, { small: true, onClick: () => onOpenTab('calibrate') }, '打开画面校准'),
+        h(Button, { small: true, onClick: () => onOpenTab('vision') }, '打开模板识别'),
+      ),
+      h(Hint, null, '这两个工具已从页签中收起，需要标锚点或框选模板时从这里进入。'),
+    ),
+
+    h(
+      Section,
       { title: '配置' },
       h(
         Row,
@@ -3397,12 +3409,10 @@ const TABS = [
   { id: 'overview', label: '总览' },
   { id: 'expedition', label: '远征' },
   { id: 'fleet', label: '编队' },
-  { id: 'calibrate', label: '校准' },
   { id: 'repair', label: '修理' },
   { id: 'sortie', label: '出击' },
   { id: 'sparkle', label: '刷闪' },
   { id: 'quest', label: '任务' },
-  { id: 'vision', label: '识别' },
   { id: 'log', label: '日志' },
   { id: 'settings', label: '设置' },
 ]
@@ -3803,6 +3813,22 @@ function Panel(props) {
     }
   }
 
+  /**
+   * The calibration and vision tools are opened from 设置 rather than the tab bar.  Keep a way back
+   * on their pages so opening one is never a dead end.
+   */
+  const toolView = child =>
+    h(
+      'div',
+      null,
+      h(
+        'div',
+        { style: { marginBottom: 6 } },
+        h(Button, { small: true, onClick: () => setTab('settings') }, '← 返回设置'),
+      ),
+      child,
+    )
+
   const body =
     tab === 'overview'
       ? h(OverviewTab, { status })
@@ -3811,7 +3837,7 @@ function Panel(props) {
         : tab === 'fleet'
           ? h(FleetTab)
           : tab === 'calibrate'
-            ? h(CalibrationTab)
+            ? toolView(h(CalibrationTab))
             : tab === 'repair'
               ? h(RepairTab)
               : tab === 'sortie'
@@ -3821,10 +3847,10 @@ function Panel(props) {
                 : tab === 'quest'
                   ? h(QuestTab)
                   : tab === 'vision'
-                    ? h(VisionTab)
+                    ? toolView(h(VisionTab))
                     : tab === 'log'
                       ? h(LogTab)
-                      : h(SettingsTab, { status })
+                      : h(SettingsTab, { status, onOpenTab: setTab })
 
   const stateBadge = status.runningFlow
     ? h(Badge, { color: C.yellow }, '执行中')

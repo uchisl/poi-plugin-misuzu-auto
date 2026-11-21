@@ -8,6 +8,7 @@
  */
 
 const assert = require('assert')
+const fs = require('fs')
 const path = require('path')
 const { pathToFileURL } = require('url')
 
@@ -55,6 +56,28 @@ async function main() {
     assert.ok(html2.includes('自动提督'))
     console.log(`tab ${tab}: ok (${html2.length} bytes)`)
   }
+
+  // The two advanced tools are hidden from the tab bar, opened from 设置, and still render when
+  // addressed directly so the settings buttons have somewhere to go.
+  const panelSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'panel.js'), 'utf8')
+  const tabsBlock = panelSrc.match(/const TABS = \[([\s\S]*?)\n\]/)
+  assert.ok(tabsBlock, 'the tab list is found')
+  assert.doesNotMatch(tabsBlock[1], /id: 'calibrate'/, 'calibration is not a visible tab')
+  assert.doesNotMatch(tabsBlock[1], /id: 'vision'/, 'vision is not a visible tab')
+  assert.match(panelSrc, /'打开画面校准'/)
+  assert.match(panelSrc, /'打开模板识别'/)
+  assert.match(panelSrc, /onOpenTab: setTab/, 'settings can switch to a hidden tool')
+  assert.match(panelSrc, /toolView\(h\(CalibrationTab\)\)/)
+  assert.match(panelSrc, /toolView\(h\(VisionTab\)\)/)
+  for (const [tab, marker] of [['calibrate', '画面校准'], ['vision', '截图与模板']]) {
+    const toolHtml = renderToString(React.createElement(panelModule.Panel, { initialTab: tab }))
+    assert.ok(toolHtml.includes('← 返回设置'), `${tab} offers a way back`)
+    assert.ok(toolHtml.includes(marker), `${tab} still renders its content`)
+  }
+  const settingsHtml = renderToString(React.createElement(panelModule.Panel, { initialTab: 'settings' }))
+  assert.ok(settingsHtml.includes('工具入口'), 'settings exposes the hidden tools')
+  assert.ok(settingsHtml.includes('打开画面校准'))
+  assert.ok(settingsHtml.includes('打开模板识别'))
 
   ns.pluginWillUnload()
   console.log('\nheadless smoke test passed')
