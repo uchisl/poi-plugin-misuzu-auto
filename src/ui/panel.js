@@ -108,12 +108,23 @@ function StatusPill({ ok, text }) {
  * ------------------------------------------------------------------ */
 
 function OverviewTab({ status }) {
-  const { cfg } = useSettings()
-  const resources = poi.getResources()
+  const { cfg, patch } = useSettings()
   const fleets = poi.getFleets()
   const inventory = domain.inventory()
-  const recommend = learn.recommend(resources)
   const logs = useLogs().slice(-8).reverse()
+
+  // Every automated module has its own switch on its own page.  Mirror them here so 总览 can be
+  // used as a single control panel; patching the dotted key keeps both copies the same setting.
+  const modules = [
+    { key: 'expedition.enabled', label: '远征', hint: '派遣与回收' },
+    { key: 'expedition.sparkle.enabled', label: '远征刷闪', hint: '大成功补闪' },
+    { key: 'repair.enabled', label: '修理', hint: '自动入渠' },
+    { key: 'sortie.enabled', label: '出击', hint: '周回捞船' },
+    { key: 'farm.enabled', label: '偷资源', hint: '2-1 刷喷火' },
+    { key: 'sparkle.enabled', label: '刷闪', hint: '1-1 单独刷闪' },
+    { key: 'quest.enabled', label: '任务', hint: '领取与接取' },
+  ]
+  const readFlag = key => key.split('.').reduce((value, part) => (value ? value[part] : undefined), cfg)
 
   const caps = learn.DEFAULT_CAPS
   const resourceItems = [
@@ -150,6 +161,28 @@ function OverviewTab({ status }) {
         h('span', null, `开发资材 ${inventory.devMat}`),
         h('span', null, `改修资材 ${inventory.screw}`),
       ),
+    ),
+
+    h(
+      Section,
+      { title: '模块开关' },
+      h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '4px 14px' } },
+        modules.map(module =>
+          h(
+            'div',
+            { key: module.key, style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            h(Switch, {
+              checked: Boolean(readFlag(module.key)),
+              onChange: value => patch(module.key, value),
+              label: module.label,
+            }),
+            h('span', { style: { color: C.dim, fontSize: 11 } }, module.hint),
+          ),
+        ),
+      ),
+      h(Hint, null, '与对应分页的「启用」是同一份设置；总开关在页面顶部，时间窗在「设置」页。'),
     ),
 
     h(
@@ -217,51 +250,6 @@ function OverviewTab({ status }) {
         empty: '还没有读取到舰队数据（请先进入游戏母港）',
         rowKey: deck => deck.api_id,
       }),
-    ),
-
-    h(
-      Section,
-      { title: '远征推荐（按当前资源缺口）' },
-      recommend.rows.length
-        ? h(Table, {
-            columns: [
-              { key: 'id', title: '远征', render: row => `#${row.id} ${row.name}` },
-              {
-                key: 'dur',
-                title: '用时',
-                align: 'right',
-                render: row => `${Math.round(row.minutes)}分`,
-              },
-              {
-                key: 'fuel',
-                title: '燃/h',
-                align: 'right',
-                render: row => Math.round(row.perHour.fuel),
-              },
-              {
-                key: 'ammo',
-                title: '弹/h',
-                align: 'right',
-                render: row => Math.round(row.perHour.ammo),
-              },
-              {
-                key: 'steel',
-                title: '钢/h',
-                align: 'right',
-                render: row => Math.round(row.perHour.steel),
-              },
-              {
-                key: 'bauxite',
-                title: '铝/h',
-                align: 'right',
-                render: row => Math.round(row.perHour.bauxite),
-              },
-              { key: 'score', title: '评分', align: 'right', render: row => Math.round(row.score) },
-            ],
-            rows: recommend.rows.slice(0, 6),
-            rowKey: row => row.id,
-          })
-        : h(Hint, null, '没有可推荐的远征，请在「远征」页设置可用远征。'),
     ),
 
     h(
@@ -674,7 +662,7 @@ function ExpeditionTab() {
 
     h(
       Section,
-      { title: '资源感知推荐' },
+      { title: '远征推荐（资源感知）' },
       h(
         Row,
         { label: '可用远征' },

@@ -79,6 +79,16 @@ async function main() {
   assert.ok(settingsHtml.includes('打开画面校准'))
   assert.ok(settingsHtml.includes('打开模板识别'))
 
+  // 总览 carries the module switches, but the expedition recommendation lives at the bottom of the
+  // 远征 page only — the overview copy used a different ranking and confused the two.
+  assert.ok(html.includes('模块开关'), 'overview has a module switch section')
+  for (const label of ['远征刷闪', '偷资源', '单独刷闪', '周回捞船', '自动入渠', '领取与接取']) {
+    assert.ok(html.includes(label), `overview exposes ${label}`)
+  }
+  assert.ok(!html.includes('远征推荐（按当前资源缺口）'), 'overview no longer ranks expeditions')
+  const expeditionHtml = renderToString(React.createElement(panelModule.Panel, { initialTab: 'expedition' }))
+  assert.ok(expeditionHtml.includes('远征推荐（资源感知）'), 'expedition page owns the recommendation')
+
   ns.pluginWillUnload()
   console.log('\nheadless smoke test passed')
 }
