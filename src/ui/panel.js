@@ -2077,42 +2077,6 @@ function QuestTab() {
   )
 }
 
-/**
- * What the fleet drag-and-drop flow still needs calibrated.
- *
- * The composition screen is drag and drop, so the automation needs a slot anchor
- * per position plus the deck tab and the roster's first row — much more than the
- * expedition flow.
- */
-function FleetAnchorStatus({ fleetId }) {
-  const needed = [
-    `formation.deck${fleetId}`,
-    'formation.slot1',
-    'formation.slot2',
-    'formation.slot3',
-    'formation.slot4',
-    'formation.slot5',
-    'formation.slot6',
-    'formation.rosterTop',
-    'port.formation',
-  ]
-  const missing = needed.filter(name => !uiAnchors.ready(name))
-  if (!missing.length) {
-    return h(
-      'div',
-      { style: { marginBottom: 8 } },
-      h(Badge, { color: C.green }, '编队锚点齐全'),
-      h('span', { style: { marginLeft: 8, fontSize: 11, color: C.dim } }, '可在面板上按方案一键拖拽'),
-    )
-  }
-  return h(
-    'div',
-    { style: { marginBottom: 8, fontSize: 11, color: C.yellow, lineHeight: 1.7 } },
-    `编队自动化还缺 ${missing.length} 个锚点：${missing.join('、')}　`,
-    h('span', { style: { color: C.dim } }, '（到「校准」页标好；在此之前只做方案，不会动游戏）'),
-  )
-}
-
 function FleetTab() {
   const { cfg } = useSettings()
   const ships = domain.candidateShips()
@@ -2379,7 +2343,6 @@ function FleetTab() {
         value: String(fleetId),
         onChange: value => switchFleet(Number(value)),
       }),
-      h(FleetAnchorStatus, { fleetId }),
       h(
         'div',
         { style: { display: 'flex', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap' } },
