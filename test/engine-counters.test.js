@@ -1,0 +1,76 @@
+'use strict'
+
+/**
+ * Regressions in the engine's flow-driven task accounting.
+ *
+ * The engine has two execution paths: a recorded macro (`proposal.macro`) and an anchor-driven
+ * flow (`proposal.flow`).  The ordinary sortie uses the flow path.  Two bugs lived in the gap:
+ *
+ *   1. `sortieRuns` was only bumped in the macro branch, so flow sorties never advanced the
+ *      counter — the panel always showed 0 and the "次数上限" limit never fired.
+ *   2. A wanted drop ends the run inside `sortie-flow` (`action: 'drop'`), but the engine never
+ *      acted on that result, so the next tick proposed another sortie and farming continued.
+ *
+ * `engine` pulls in poi/electron and cannot be instantiated in node, so these check the source of
+ * the flow success path directly — the same approach `cross-check.test.js` uses.
+ */
+
+const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+
+const SRC = path.join(__dirname, '..', 'src')
+const engineSrc = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+const tasksSrc = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+
+let passed = 0
+function test(name, fn) {
+  try {
+    fn()
+    passed += 1
+    console.log(`  ok  ${name}`)
+  } catch (err) {
+    console.error(`FAIL  ${name}`)
+    throw err
+  }
+}
+
+/** The flow branch's success path, from the result check to the notify that publishes it. */
+function flowSuccessPath() {
+  const from = engineSrc.indexOf('if (!result.ok) throw new Error(result.reason')
+  assert.ok(from >= 0, 'found the flow success path')
+  const to = engineSrc.indexOf('this.notify()', from)
+  assert.ok(to > from, 'found the notify that closes the flow success path')
+  return engineSrc.slice(from, to)
+}
+
+test('the flow success path sits inside the flow branch, before the macro branch', () => {
+  const flowAt = engineSrc.indexOf('if (proposal.flow) {')
+  const macroAt = engineSrc.indexOf('if (!proposal.macro) {')
+  const successAt = engineSrc.indexOf('if (!result.ok) throw new Error(result.reason')
+  assert.ok(flowAt >= 0 && macroAt > flowAt, 'flow branch precedes macro branch')
+  assert.ok(successAt > flowAt && successAt < macroAt, 'success path is in the flow branch')
+})
+
+test('flow-driven sorties increment sortieRuns', () => {
+  assert.match(flowSuccessPath(), /this\.counters\.sortieRuns \+= 1/)
+})
+
+test('flow success also accounts sparkle and farm runs', () => {
+  const body = flowSuccessPath()
+  assert.match(body, /this\.counters\.sparkleRuns \+= Number\(result\.runs\)/)
+  assert.match(body, /this\.counters\.farmCycles \+= Number\(result\.cycles\)/)
+})
+
+test('a wanted drop switches sortie automation off', () => {
+  const body = flowSuccessPath()
+  assert.match(body, /result\.action === 'drop'/)
+  assert.match(body, /enabled:\s*false/)
+})
+
+test('the sortie task reads the run limit from the counter the engine bumps', () => {
+  assert.match(tasksSrc, /ctx\.counters\.sortieRuns >= runs/)
+  assert.match(tasksSrc, /counters\.sortieRuns \+ 1/)
+})
+
+console.log(`\n${passed} tests passed`)

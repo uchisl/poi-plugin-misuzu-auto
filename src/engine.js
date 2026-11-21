@@ -507,6 +507,24 @@ class Engine {
         if (!result.ok) throw new Error(result.reason || '流程执行失败')
         this.counters.actions += 1
         this.counters.errors = 0
+        // Count flow-driven runs here as well as macro-driven ones.  Ordinary (anchor-driven)
+        // sorties take this branch and `return` before reaching the macro branch below, which used
+        // to be the only place that bumped `sortieRuns` — so the panel always showed 0 and the
+        // "次数上限" check in the sortie task (`counters.sortieRuns >= runs`) never fired.
+        if (proposal.taskId === 'sortie') this.counters.sortieRuns += 1
+        if (proposal.taskId === 'sparkle' && result && result.runs) this.counters.sparkleRuns += Number(result.runs) || 0
+        if (proposal.taskId === 'farm' && result && result.cycles) this.counters.farmCycles += Number(result.cycles) || 0
+        // A wanted drop ends the sortie task.  The flow has already retreated and come home; leaving
+        // the switch on made the very next tick propose another sortie, so the player kept farming
+        // long after the ship was in the dock.  Switch automation off and say why in the log.
+        if (proposal.taskId === 'sortie' && result && (result.action === 'drop' || result.drop)) {
+          const name = (result.drop && result.drop.name) || ''
+          log.info(`捞到目标${name ? `「${name}」` : ''}，已自动关闭出击开关`)
+          settings.update(current => ({
+            ...current,
+            sortie: { ...current.sortie, enabled: false },
+          }))
+        }
         this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: true }
         this.cooldowns[proposal.taskId] = Date.now() + (proposal.cooldownMs || 3000)
         this.notify()
