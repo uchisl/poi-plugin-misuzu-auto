@@ -180,18 +180,43 @@ async function run(options = {}) {
           clearFirst: true,
         })
         if (!applied.ok) {
-          log.warn(`刷闪编成失败：${applied.reason || '未知原因'}`)
-          return { ok: false, action: 'compose-failed', reason: applied.reason, runs, trail }
+          // If the flagship (slot 1) was placed but the escort failed, drop the escort and
+          // fly solo.  A 1-1 run with a single ship is safe — the flagship takes both nodes
+          // alone, and the morale gain is the same (flagship bonus + MVP + S rank per node).
+          // The previous behaviour was to abort and restore the original fleet, which wasted
+          // the composition work already done and stopped the sparkle session entirely.
+          const targetPlaced = Array.isArray(applied.placed) && applied.placed.includes(Number(current.id))
+          if (targetPlaced) {
+            log.warn(`刷闪编成失败（${applied.reason || '未知原因'}），僚舰未放入，改为单舰出击`)
+            const solo = [Number(current.id), 0, 0, 0, 0, 0]
+            const retried = await formation.applyDeck(deckId, solo, {
+              manual: Boolean(options.manual),
+              clearFirst: true,
+            })
+            if (!retried.ok) {
+              log.warn(`刷红单舰编成也失败：${retried.reason || '未知原因'}`)
+              return { ok: false, action: 'compose-failed', reason: retried.reason, runs, trail }
+            }
+            if (retried.home && retried.home.ok === false) {
+              log.warn(`刷闪中止：单舰编成后没能回到母港（${retried.home.reason || retried.home.via || '未知原因'}）`)
+              return { ok: false, action: 'not-home', reason: `编成后没能回到母港：${retried.home.reason || retried.home.via || '未知原因'}`, runs, trail }
+            }
+            log.info(`刷红单舰编成完成：${current.name}（无僚舰）`)
+          } else {
+            log.warn(`刷闪编成失败：${applied.reason || '未知原因'}`)
+            return { ok: false, action: 'compose-failed', reason: applied.reason, runs, trail }
+          }
+        } else {
+          // Stop if the client did not actually end up at the port.  The next thing this loop does is
+          // sortie, which begins by pressing 補給 and 出撃 — both port buttons.  Pressed on the 編成
+          // screen they do nothing, the supply produces no charge, and the run dies with a message
+          // about the supply while the real fault was navigation.
+          if (applied.home && applied.home.ok === false) {
+            log.warn(`刷闪中止：编成后没能回到母港（${applied.home.reason || applied.home.via || '未知原因'}）`)
+            return { ok: false, action: 'not-home', reason: `编成后没能回到母港：${applied.home.reason || applied.home.via || '未知原因'}`, runs, trail }
+          }
+          log.info(`刷闪编成完成：${current.name} + ${Math.max(0, applied.placed.length - 1)} 僚舰`)
         }
-        // Stop if the client did not actually end up at the port.  The next thing this loop does is
-        // sortie, which begins by pressing 補給 and 出撃 — both port buttons.  Pressed on the 編成
-        // screen they do nothing, the supply produces no charge, and the run dies with a message
-        // about the supply while the real fault was navigation.
-        if (applied.home && applied.home.ok === false) {
-          log.warn(`刷闪中止：编成后没能回到母港（${applied.home.reason || applied.home.via || '未知原因'}）`)
-          return { ok: false, action: 'not-home', reason: `编成后没能回到母港：${applied.home.reason || applied.home.via || '未知原因'}`, runs, trail }
-        }
-        log.info(`刷闪编成完成：${current.name} + ${Math.max(0, applied.placed.length - 1)} 僚舰`)
 
         const before = shipById(current.id)
         // Sparkle always flies 1-1 — world and map are fixed, never read from the player's
