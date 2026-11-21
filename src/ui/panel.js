@@ -27,6 +27,7 @@ const sparkle = require('../sparkle')
 const bridge = require('../bridge')
 const questData = require('../quest-data')
 const questPlan = require('../quest-plan')
+const sortiePresetIO = require('../sortie-presets')
 const sortieLayout = require('../sortie-ui')
 const sortieFlow = require('../sortie-flow')
 const sparkleFlow = require('../sparkle-flow')
@@ -1205,6 +1206,84 @@ function SortieTab({ status }) {
   const [rotY, setRotY] = React.useState(640)
   const runsUsed = status.counters.sortieRuns
   const [busy, setBusy] = React.useState(false)
+  // Sortie presets: save / load the entire sortie settings block, so a player can keep
+  // one configuration per map and switch with a single click.  Same pattern as fleet
+  // presets — stored via `settings.writeData('sortiePresets', ...)`.
+  const [sortiePresetName, setSortiePresetName] = React.useState('')
+  const [selectedSortiePreset, setSelectedSortiePreset] = React.useState('')
+  const [sortiePresets, setSortiePresets] = React.useState(() => {
+    try {
+      const data = settings.readData('sortiePresets', {})
+      return data && typeof data === 'object' ? data : {}
+    } catch (_) {
+      return {}
+    }
+  })
+
+  /** Save the current sortie settings as a named preset. */
+  const saveSortiePreset = () => {
+    const name = sortiePresetName.trim()
+    if (!name) {
+      log.warn('请先输入方案名称')
+      return
+    }
+    // Deep copy the entire sortie block so the stored preset is independent of future edits
+    const snapshot = JSON.parse(JSON.stringify(sortie))
+    const next = { ...sortiePresets, [name]: snapshot }
+    settings.writeData('sortiePresets', next)
+    setSortiePresets(next)
+    setSortiePresetName('')
+    log.info(`出击方案「${name}」已保存（${sortiePresetIO.describe(snapshot)}）`)
+  }
+
+  /** Load a preset, replacing the current sortie settings wholesale. */
+  const loadSortiePreset = name => {
+    setSelectedSortiePreset(name)
+    const entry = sortiePresets[name]
+    if (!entry) return
+    settings.update(current => ({ ...current, sortie: JSON.parse(JSON.stringify(entry)) }))
+    log.info(`已载入出击方案「${name}」`)
+  }
+
+  const deleteSortiePreset = name => {
+    const next = { ...sortiePresets }
+    delete next[name]
+    settings.writeData('sortiePresets', next)
+    setSortiePresets(next)
+    if (selectedSortiePreset === name) setSelectedSortiePreset('')
+    log.info(`出击方案「${name}」已删除`)
+  }
+
+  const exportSortiePresets = async () => {
+    try {
+      const text = sortiePresetIO.toExport(sortiePresets)
+      const result = await presetFile.saveText(text, {
+        title: '导出出击方案',
+        fileName: presetFile.defaultFileName('poi-sortie-presets'),
+      })
+      if (result.saved) log.info(`已导出 ${Object.keys(sortiePresets).length} 个出击方案 → ${result.path}`)
+      else log.info('已取消导出')
+    } catch (err) {
+      log.error(`导出失败：${err.message}`)
+    }
+  }
+
+  const importSortiePresets = async () => {
+    try {
+      const file = await presetFile.openText({ title: '导入出击方案' })
+      if (!file.loaded) {
+        log.info('已取消导入')
+        return
+      }
+      const parsed = sortiePresetIO.parse(file.text)
+      const next = sortiePresetIO.merge(sortiePresets, parsed)
+      settings.writeData('sortiePresets', next)
+      setSortiePresets(next)
+      log.info(`从 ${file.path} 导入 ${Object.keys(parsed).length} 个出击方案（同名已自动加后缀）`)
+    } catch (err) {
+      log.error(`导入失败：${err.message}`)
+    }
+  }
   // Live fleet state, so "is it safe to sortie" can be answered before pressing anything.
   //
   // The fleet shown is the one that is actually at sea when a sortie is running, and the
@@ -1650,6 +1729,114 @@ const sparkleRun = require('../sparkle-run')
           '油 ' + Math.round(Number(supplyState.fuelRatio) * 100) + '% · 弹 ' +
             Math.round(Number(supplyState.ammoRatio) * 100) + '%' +
             (supplyState.needs ? ' · 出击前会补给' : ' · 已满'),
+        ),
+      ),
+    ),
+    h(
+      Section,
+      { title: '出击方案' },
+      h(
+        Hint,
+        null,
+        '保存当前出击页的全部参数（海域、地图、舰队、轮换、阵型、逐点设置、分歧、捞船目标等）为一个方案，' +
+          '一键载入即可切换配置。导出为 .json 文件可备份或分享，导入时同名方案自动加 (2) 后缀。',
+      ),
+      h(
+        Row,
+        { label: '保存当前' },
+        h(TextField, {
+          value: sortiePresetName,
+          placeholder: '方案名称',
+          width: 180,
+          onChange: value => setSortiePresetName(value),
+        }),
+        h(
+          Button,
+          { small: true, intent: 'primary', onClick: saveSortiePreset },
+          '保存',
+        ),
+      ),
+      h(
+        Row,
+        { label: '载入方案' },
+        h(Select, {
+          value: selectedSortiePreset,
+          width: 180,
+          options: [
+            { value: '', label: '— 选择方案 —' },
+            ...Object.keys(sortiePresets).map(name => ({ value: name, label: name })),
+          ],
+          onChange: value => loadSortiePreset(value),
+        }),
+        h(
+          Button,
+          {
+            small: true,
+            intent: 'danger',
+            disabled: !selectedSortiePreset,
+            onClick: () => {
+              if (selectedSortiePreset) deleteSortiePreset(selectedSortiePreset)
+            },
+          },
+          '删除',
+        ),
+      ),
+      Object.keys(sortiePresets).length
+        ? h(
+            Card,
+            { style: { padding: 8, marginBottom: 10, marginLeft: 128 } },
+            Object.keys(sortiePresets).map((name, index) =>
+              h(
+                'div',
+                {
+                  key: `sp-${index}-${name}`,
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginBottom: index === Object.keys(sortiePresets).length - 1 ? 0 : 6,
+                  },
+                },
+                h('span', { style: { fontSize: 12, fontWeight: 'bold' } }, name),
+                h(
+                  'span',
+                  { style: { fontSize: 11, color: C.dim, flex: 1 } },
+                  sortiePresetIO.describe(sortiePresets[name]),
+                ),
+                h(
+                  Button,
+                  {
+                    small: true,
+                    intent: selectedSortiePreset === name ? 'primary' : 'default',
+                    onClick: () => loadSortiePreset(name),
+                  },
+                  '载入',
+                ),
+                h(
+                  Button,
+                  {
+                    small: true,
+                    intent: 'danger',
+                    onClick: () => deleteSortiePreset(name),
+                  },
+                  '删除',
+                ),
+              ),
+            ),
+          )
+        : null,
+      h(
+        Row,
+        { label: '文件' },
+        h(
+          Button,
+          { small: true, onClick: exportSortiePresets, disabled: !Object.keys(sortiePresets).length },
+          '导出到文件',
+        ),
+        h(
+          Button,
+          { small: true, intent: 'primary', onClick: importSortiePresets },
+          '从文件导入',
         ),
       ),
     ),

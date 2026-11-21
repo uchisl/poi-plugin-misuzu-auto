@@ -38,6 +38,8 @@ function defaultFileName(prefix = 'poi-fleet-presets') {
 
 /**
  * Ask for a path and write `text` there.
+ * @param {string} text
+ * @param {{fileName?: string, dir?: string, title?: string}} [options]
  * @returns {Promise<{saved: boolean, path?: string, error?: string}>}
  */
 async function saveText(text, options = {}) {
@@ -46,7 +48,7 @@ async function saveText(text, options = {}) {
   const win = remote.getCurrentWindow ? remote.getCurrentWindow() : undefined
   const fileName = options.fileName || defaultFileName()
   const res = await dialog.showSaveDialog(win, {
-    title: '导出编队方案',
+    title: options.title || '导出编队方案',
     defaultPath: path.join(options.dir || defaultDir(), fileName),
     filters: [{ name: 'JSON', extensions: ['json'] }],
   })
@@ -58,6 +60,7 @@ async function saveText(text, options = {}) {
 
 /**
  * Ask for a file and return its text.
+ * @param {{dir?: string, title?: string}} [options]
  * @returns {Promise<{loaded: boolean, text?: string, path?: string, error?: string}>}
  */
 async function openText(options = {}) {
@@ -65,7 +68,7 @@ async function openText(options = {}) {
   const { dialog } = remote
   const win = remote.getCurrentWindow ? remote.getCurrentWindow() : undefined
   const res = await dialog.showOpenDialog(win, {
-    title: '导入编队方案',
+    title: options.title || '导入编队方案',
     defaultPath: options.dir || defaultDir(),
     properties: ['openFile'],
     filters: [{ name: 'JSON', extensions: ['json'] }],
