@@ -27,11 +27,28 @@ const FARM_MAP = { world: 2, mapIndex: 0 }
 /** 刷资材：2-4。World 2, index 3 (the fourth map of world 2). */
 const MATERIAL_MAP = { world: 2, mapIndex: 3 }
 
+/**
+ * Both resource maps fight their first node in 単縦陣 (formation 1), whatever the ordinary
+ * per-node plan says.  Repairing is also deliberately different here: anything under 25% is fixed
+ * with a bucket before the run, so a 大破 ship never has to be left behind at the port.
+ */
+const FARM_FORMATION = 1
+const FARM_REPAIR_BELOW = 25
+const FARM_USE_BUCKET = true
+
 const FARM_MAPS = {
   // 2-1: one road compass after 進撃, reload when the second appears.
-  spray: { ...FARM_MAP, key: 'spray', id: '2-1', label: '刷喷火', compassTaps: 1, smoke: false },
+  spray: { ...FARM_MAP, key: 'spray', id: '2-1', label: '刷喷火', compassTaps: 1, smoke: false, formation: FARM_FORMATION },
   // 2-4: two road compasses after 進撃, reload when the third appears.  Smoke is always on here.
-  material: { ...MATERIAL_MAP, key: 'material', id: '2-4', label: '刷资材', compassTaps: 2, smoke: true },
+  material: {
+    ...MATERIAL_MAP,
+    key: 'material',
+    id: '2-4',
+    label: '刷资材',
+    compassTaps: 2,
+    smoke: true,
+    formation: FARM_FORMATION,
+  },
 }
 
 /** Accept the task's short key, a raw map object, or nothing (the original 2-1 behaviour). */
@@ -39,7 +56,15 @@ function resolveMap(input) {
   if (!input) return FARM_MAPS.spray
   if (typeof input === 'string') return FARM_MAPS[input] || FARM_MAPS.spray
   if (typeof input === 'object' && Number.isFinite(Number(input.world))) {
-    return { ...input, key: input.key || 'custom', id: input.id || `${input.world}-${Number(input.mapIndex) + 1}`, label: input.label || '特殊出击', compassTaps: Number(input.compassTaps) || 1, smoke: input.smoke === true }
+    return {
+      ...input,
+      key: input.key || 'custom',
+      id: input.id || `${input.world}-${Number(input.mapIndex) + 1}`,
+      label: input.label || '特殊出击',
+      compassTaps: Number(input.compassTaps) || 1,
+      smoke: input.smoke === true,
+      formation: Number(input.formation) || FARM_FORMATION,
+    }
   }
   return FARM_MAPS.spray
 }
@@ -167,8 +192,16 @@ async function runOneCycle(map) {
     farmLabel: target.label,
     // 2-4 always smokes; 2-1 explicitly stays smoke-free even if the ordinary sortie plan has ticks.
     smoke: target.smoke,
-    // The resupply and the 大破 checks stay on, exactly as on an ordinary sortie: the fleet still fights
-    // the first node, and a damaged ship must not be dragged into another cycle.
+    // Both resource maps sail 単縦陣, regardless of what the ordinary per-node plan says.
+    formation: target.formation,
+    forceFormation: true,
+    // The player's special rule: these two runs keep going after 大破.  `sortie-flow` reloads at once
+    // if the formation screen shows up after 進撃, so the exception cannot drag the fleet into a real
+    // battle unnoticed.
+    allowTaihaAdvance: true,
+    // Special-sortie repair rule: anything under 25% is fixed before leaving, always with a bucket.
+    repairBelow: FARM_REPAIR_BELOW,
+    useBucket: FARM_USE_BUCKET,
     manual: false,
   })
 
@@ -241,7 +274,11 @@ async function runFarm(options = {}) {
   stopRequested = false
   cycles = 0
   lastOutcome = null
-  log.info(`${target.label}开始：地图 ${target.id}，每轮打完第一场后点掉 ${target.compassTaps} 个罗盘，在第 ${target.compassTaps + 1} 个罗盘处重新载入游戏（最多 ${maxCycles === Infinity ? '不限' : maxCycles} 轮）`)
+  log.info(
+    `${target.label}开始：地图 ${target.id}，単縦陣，低于 ${FARM_REPAIR_BELOW}% 用高速修复桶；` +
+      `每轮打完第一场后点掉 ${target.compassTaps} 个罗盘，在第 ${target.compassTaps + 1} 个罗盘处重新载入游戏` +
+      `（最多 ${maxCycles === Infinity ? '不限' : maxCycles} 轮）`,
+  )
 
   try {
     while (!stopRequested && cycles < maxCycles) {
@@ -285,6 +322,9 @@ module.exports = {
   FARM_MAP,
   MATERIAL_MAP,
   FARM_MAPS,
+  FARM_FORMATION,
+  FARM_REPAIR_BELOW,
+  FARM_USE_BUCKET,
   resolveMap,
   RELOAD_WAIT_MS,
   isRunning,

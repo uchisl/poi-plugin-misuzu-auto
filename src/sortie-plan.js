@@ -162,12 +162,15 @@ function decideNightFight(options = {}) {
  * The formation to use at a node, from the per-node plan.
  *
  * Falls back to the single `formation` setting so an older configuration keeps working.
+ * A caller may force one formation for the whole run — the two resource runs do this so a saved
+ * ordinary plan cannot make 2-1 or 2-4 sail with anything but 単縦陣.
  *
- * @param {{nodes?: Array, formation?: number}} options
+ * @param {{nodes?: Array, formation?: number, forceFormation?: boolean}} options
  * @param {number} node 1-based battle node
  * @returns {number} formation id 1-5
  */
 function formationForNode(options = {}, node) {
+  if (options.forceFormation === true) return Number(options.formation) || 1
   const plan = options.nodes || []
   const entry = plan[Number(node) - 1]
   if (entry && Number(entry.formation) >= 1) return Number(entry.formation)

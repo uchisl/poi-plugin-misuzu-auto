@@ -14,7 +14,9 @@
  *   - or, where the client sends nothing, a change in what is on screen.
  *
  * The 大破 rule is enforced in `sortie-plan` before every advance, and this module refuses
- * to press 進撃 when it says retreat.
+ * to press 進撃 when it says retreat.  Resource farming is the one explicit exception: it may
+ * opt into `allowTaihaAdvance`, and then the appearance of the formation screen after 進撃 is
+ * treated as proof that the run went into a real battle and the client is reloaded at once.
  */
 
 const poi = require('./poi')
@@ -38,6 +40,7 @@ const sortieScreen = require('./sortie-screen')
 const sortieAreas = require('./data/sortie-areas')
 const dropWatch = require('./drop-watch')
 const bossWatch = require('./boss-watch')
+const smokeScreen = require('./smoke-screen')
 const fs = require('fs')
 const path = require('path')
 const png = require('./vision/png')
@@ -563,7 +566,14 @@ async function formationScreenShowing(frame) {
   if (!template) return { ok: false, score: 0, reason: '缺少阵型提示模板' }
   const hits = match(image, template, { threshold: FORMATION_PROMPT_SCORE, maxResults: 1 })
   const score = hits.length ? hits[0].score : 0
-  return { ok: hits.length > 0, score, at: hits.length ? { x: hits[0].x, y: hits[0].y } : null }
+  return {
+    ok: hits.length > 0,
+    score,
+    at: hits.length ? { x: hits[0].x, y: hits[0].y } : null,
+    // Hand the same frame on: callers that need another pixel reading on this screen (the
+    // 拉烟 icon) can reuse it instead of taking a second, possibly mid-animation capture.
+    frame: image,
+  }
 }
 
 /**
@@ -635,20 +645,33 @@ async function chooseFormation(formationId, options = {}) {
 }
 
 /**
- * Press 拉烟 on the formation screen, then give the client a moment to light it up.
+ * Press 拉烟 on the formation screen, unless it is already lit.
  *
  * It has to happen before the formation is chosen: pressing a formation closes this screen, and the
  * button is only offered while it is up.  The click is deliberately a plain fixed coordinate — the
  * button does not move, and the player measured it at (645,520) in the 1200x720 game space.
+ *
+ * The click is also a toggle.  Pressing an already-lit icon turns smoke off, which is worse than
+ * leaving it alone, so the icon's orange glow is read from a screenshot first.  If the frame cannot
+ * be captured the old behaviour (click) is kept, because the alternative is to sail without smoke.
+ *
+ * @param {object} [frame] an already-captured game-space frame, when the caller has one
  */
-async function useSmoke() {
+async function useSmoke(frame) {
   const point = sortieUi.SORTIE_UI.smoke
   if (!point) return { ok: false, reason: '缺少拉烟坐标' }
+  const view = frame || (await uiAnchors.grabFrame(bridge).catch(() => null))
+  const state = smokeScreen.smokeActive(view, point)
+  if (state.active) {
+    log.info(`拉烟已经激活（橙黄像素 ${state.count}/${state.threshold}），跳过点击`)
+    return { ok: true, action: 'already-active', count: state.count }
+  }
+  if (state.reason) log.warn(`拉烟状态读取失败（${state.reason}），按未激活处理`)
   await tap({ gx: point.gx, gy: point.gy }, '拉烟')
   // The smoke icon animates on.  A short beat keeps the following formation press from landing in the
   // middle of that animation.
   await pacing.pause(600)
-  return { ok: true }
+  return { ok: true, action: 'tapped', count: state.count }
 }
 
 /**
@@ -992,14 +1015,31 @@ async function waitForFormationOrBattle(options = {}) {
  * Wait for one compass appearance.  Does not tap it.
  *
  * @param {number} timeoutMs
- * @returns {Promise<{ok: boolean, score?: number, at?: object, reason?: string}>}
+ * @param {{watchFormation?: boolean}} [options]
+ *   `watchFormation` is the special-sortie guard: after 進撃 a resource run should only ever see
+ *   the road to the resource node.  The formation screen means a real battle was entered instead,
+ *   so it is reported as a separate terminal state and the caller reloads without touching it.
+ * @returns {Promise<{ok: boolean, score?: number, at?: object, reason?: string, action?: string}>}
  */
-async function waitForCompassAppearance(timeoutMs) {
+async function waitForCompassAppearance(timeoutMs, options = {}) {
   const deadline = Date.now() + timeoutMs
+  const watchFormation = options.watchFormation === true
   while (Date.now() < deadline) {
     // eslint-disable-next-line no-await-in-loop
     const dial = await compassShowing().catch(() => ({ ok: false, score: 0, at: null }))
     if (dial.ok) return { ok: true, score: dial.score, at: dial.at }
+    if (watchFormation) {
+      // eslint-disable-next-line no-await-in-loop
+      const form = await formationScreenShowing().catch(() => ({ ok: false, score: 0 }))
+      if (form.ok) {
+        return {
+          ok: false,
+          action: 'formation',
+          score: form.score,
+          reason: '进击后出现阵型选择界面',
+        }
+      }
+    }
     // eslint-disable-next-line no-await-in-loop
     await sleep(700)
   }
@@ -1019,13 +1059,33 @@ async function waitForCompassAppearance(timeoutMs) {
  *
  * @param {number} [tapsBeforeReload] how many dials to press before the reload dial; default 1 (2-1)
  * @param {number} [timeoutMs] how long each appearance may take
- * @returns {Promise<{ok: boolean, score?: number, reason?: string, dials?: number, tapped?: number}>}
+ * @param {{watchFormation?: boolean}} [options]
+ *   `watchFormation` adds the special-sortie escape hatch: if the formation screen shows up before
+ *   the reload dial, the run has walked into a real battle and the caller must reload instead.
+ * @returns {Promise<{ok: boolean, action?: string, score?: number, reason?: string, dials?: number, tapped?: number}>}
  */
-async function waitForFarmCompass(tapsBeforeReload = 1, timeoutMs = 45000) {
+async function waitForFarmCompass(tapsBeforeReload = 1, timeoutMs = 45000, options = {}) {
   const total = Math.max(1, Math.min(9, Number(tapsBeforeReload) || 1))
+  const watchFormation = options.watchFormation === true
+  const formationFound = (seen, dials, tapped) => ({
+    ok: true,
+    action: 'formation',
+    reason: '进击后出现阵型选择界面',
+    score: seen.score,
+    dials,
+    tapped,
+  })
+  const formationSeen = async () => {
+    if (!watchFormation) return null
+    // eslint-disable-next-line no-await-in-loop
+    const form = await formationScreenShowing().catch(() => ({ ok: false, score: 0 }))
+    return form.ok ? form : null
+  }
+
   for (let i = 1; i <= total; i += 1) {
     // eslint-disable-next-line no-await-in-loop
-    const dial = await waitForCompassAppearance(timeoutMs)
+    const dial = await waitForCompassAppearance(timeoutMs, { watchFormation })
+    if (dial.action === 'formation') return formationFound(dial, i - 1, i - 1)
     if (!dial.ok) return { ok: false, reason: `第 ${i} 个罗盘没有出现` }
     const point = dial.at
       ? { gx: Math.round(dial.at.gx), gy: Math.round(dial.at.gy) }
@@ -1040,18 +1100,29 @@ async function waitForFarmCompass(tapsBeforeReload = 1, timeoutMs = 45000) {
       // eslint-disable-next-line no-await-in-loop
       await sleep(700)
       // eslint-disable-next-line no-await-in-loop
+      const form = await formationSeen()
+      if (form) return formationFound(form, i, i)
+      // eslint-disable-next-line no-await-in-loop
       const still = await compassShowing().catch(() => ({ ok: false }))
       if (!still.ok) break
     }
 
     // A beat before looking for the next dial.  The client animates the move to the next node, and a
     // reading taken in the middle of it finds nothing — the flow would then wait out the whole timeout
-    // for a dial that was there a moment later.  Five seconds is longer than the animation.
-    // eslint-disable-next-line no-await-in-loop
-    await sleep(5000)
+    // for a dial that was there a moment later.  Five seconds is longer than the animation, and the
+    // loop keeps checking for the formation screen during that beat.
+    const settledBy = Date.now() + 5000
+    while (Date.now() < settledBy) {
+      // eslint-disable-next-line no-await-in-loop
+      const form = await formationSeen()
+      if (form) return formationFound(form, i, i)
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(700)
+    }
   }
 
-  const reloadDial = await waitForCompassAppearance(timeoutMs)
+  const reloadDial = await waitForCompassAppearance(timeoutMs, { watchFormation })
+  if (reloadDial.action === 'formation') return formationFound(reloadDial, total, total)
   if (!reloadDial.ok) return { ok: false, reason: `第 ${total + 1} 个罗盘没有出现` }
   return { ok: true, score: reloadDial.score, dials: total + 1, tapped: total }
 }
@@ -1110,7 +1181,7 @@ async function playNode(deckId, options = {}) {
       // 拉烟 is only offered on this screen, so it has to be pressed before the formation closes it.
       if (sortiePlan.smokeForNode(options, nodeNumber)) {
         // eslint-disable-next-line no-await-in-loop
-        const smoke = await useSmoke()
+        const smoke = await useSmoke(again.frame)
         if (!smoke.ok) log.warn(`第 ${nodeNumber} 点拉烟失败：${smoke.reason || '未知原因'}，继续选择阵型`)
       }
       // eslint-disable-next-line no-await-in-loop
@@ -1138,11 +1209,12 @@ async function playNode(deckId, options = {}) {
  * The loop stops on the first of:
  *   - `port`            the client took the fleet home: end of the map or a boss node
  *   - `retreat`         the player asked for a retreat
- *   - `taiha`           a 大破 was seen — always retreats, never advances
+ *   - `taiha`           a 大破 was seen — always retreats, never advances (except resource farming)
  *   - `nodeBudget`      a safety cap, so a map that never ends cannot run forever
  *
  * @param {object} options
- *   `{mapIndex, fleetId, formationId, runsWanted, runsDone, nodeBudget, manual}`
+ *   `{mapIndex, fleetId, formationId, runsWanted, runsDone, nodeBudget, manual,
+ *    allowTaihaAdvance, smoke, forceFormation, farmStop}`
  * @returns {Promise<object>} what happened, and the fleet's HP at the end
  */
 async function runSortie(options = {}) {
@@ -1156,6 +1228,10 @@ async function runSortie(options = {}) {
   // `let`, because fleet rotation may move to another deck before the run begins.
   let deckId = Number(options.fleetId) || 1
   const guardOn = (live.safety || {}).guardTaiha !== false
+  // Resource farming is the only caller allowed to say this.  It still sails the first node of the
+  // map; what it skips is the ordinary "大破 means retreat at the 進撃/撤退 prompt" rule, because the
+  // reward is on the road after that prompt rather than in the next battle.
+  const allowTaihaAdvance = options.allowTaihaAdvance === true
 
   // Read the run plan from the settings when a caller does not supply it.
   //
@@ -1334,6 +1410,11 @@ async function runSortie(options = {}) {
         node,
         nodes: runNodes,
         policy: runPolicy,
+        // 2-4 forces smoke and both resource maps force 単縦陣 from their own settings; without
+        // forwarding these overrides the ordinary per-node plan would quietly win again.
+        smoke: options.smoke,
+        formation: options.formation,
+        forceFormation: options.forceFormation,
       })
       trail.push({
         node,
@@ -1447,7 +1528,9 @@ async function runSortie(options = {}) {
         ships: battle.ships || fleetShips(deckId),
         fought: true,
         runsLeft: Infinity,
-        guardTaiha: guardOn,
+        // Ordinary sorties keep the absolute rule.  Only the two resource runs opt out, and they
+        // pay for it with the formation-screen reload below.
+        guardTaiha: guardOn && !allowTaihaAdvance,
       })
 
       if (decision.action === 'retreat') {
@@ -1474,7 +1557,12 @@ async function runSortie(options = {}) {
       // anything.  The readings are independent on purpose — `fleetShips` is the battle
       // arithmetic, which has already been wrong once (a measured packet left 足柄改 at 15/55
       // when the fleet was at 4/55), and `poiFleetShips` is the server's own snapshot.
-      if (guardOn) {
+      // If the next screen is already the formation screen, that is the same danger made visible:
+      // report it explicitly rather than pressing a formation into a 大破 fleet.
+      //
+      // Resource farming skips this HP check by design — it is the one caller allowed to advance
+      // with 大破.  Its own equivalent is the formation watch inside `waitForFarmCompass` below.
+      if (guardOn && !allowTaihaAdvance) {
         const computed = fleetShips(deckId)
         const truth = poiFleetShips(deckId)
         const computedCheck = guard.findTaiha(
@@ -1488,17 +1576,21 @@ async function runSortie(options = {}) {
           const found = !computedCheck.ok ? computedCheck : truthCheck
           const names = guard.describe(found.taiha)
           const source = !computedCheck.ok ? '战斗数据' : 'poi'
+          // eslint-disable-next-line no-await-in-loop
+          const form = await formationScreenShowing().catch(() => ({ ok: false, score: 0 }))
+          const where = form.ok ? '进击后检测到阵型选择界面' : '进击后发现大破'
           log.error(
-            `进击后发现大破（${source}：${names}）—— 已在下一个点无法撤退，不点任何界面，直接重新载入游戏`,
+            `${where}（${source}：${names}）—— 已在下一个点无法撤退，不点任何界面，直接重新载入游戏`,
           )
           return {
             ok: true,
             action: 'reload',
-            reason: `进击后发现大破（${names}），已重新载入游戏收掉本次出击`,
+            reason: `${where}（${names}），已重新载入游戏收掉本次出击`,
             taiha: found.taiha,
             nodes: node,
             trail,
             ships: !computedCheck.ok ? computed : truth,
+            formationScore: form.ok ? form.score : undefined,
           }
         }
       }
@@ -1512,8 +1604,29 @@ async function runSortie(options = {}) {
       // node's reward is credited, so reloading there keeps the loot and skips the next battle.  The
       // road dials are turned, the last one is left standing, and the run reports `reload` so the caller
       // can restart the client.
+      //
+      // The player's special rule lives here too: after 進撃 a resource run should never be asked
+      // for a formation.  If that screen appears it means the big-damage advance walked into a real
+      // battle, so the waiting loop reports it and this reloads at once without touching a button.
       if (options.farmStop) {
-        const dial = await waitForFarmCompass(options.farmCompassTaps, options.farmCompassTimeoutMs)
+        const dial = await waitForFarmCompass(options.farmCompassTaps, options.farmCompassTimeoutMs, {
+          watchFormation: true,
+        })
+        if (dial.action === 'formation') {
+          log.error(
+            `${options.farmLabel || '特殊出击'}进击后检测到阵型选择界面（匹配 ${dial.score}），` +
+              '说明走到了战斗点 —— 不点阵型，直接重新载入游戏',
+          )
+          return {
+            ok: true,
+            action: 'reload',
+            reason: `${options.farmLabel || '特殊出击'}：进击后检测到阵型选择界面，重新载入游戏`,
+            nodes: node,
+            trail,
+            ships: battle.ships,
+            formationScore: dial.score,
+          }
+        }
         if (dial.ok) {
           log.info(`已过资源点，第 ${dial.dials} 个罗盘出现 —— 不点它，改用重新载入游戏收掉本次出击`)
           return {

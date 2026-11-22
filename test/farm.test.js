@@ -134,6 +134,69 @@ test('the material farm is fixed to 2-4 and shares the same flow', () => {
   assert.match(ff, /farmCompassTaps: target\.compassTaps/, 'the dial count is passed to the sortie flow')
 })
 
+test('both resource maps force 単縦陣, whatever the ordinary plan says', () => {
+  const plan = require('../src/sortie-plan')
+  const sortieUi = require('../src/sortie-ui')
+  assert.strictEqual(sortieUi.FORMATIONS[1], '単縦陣')
+  assert.strictEqual(farmFlow.FARM_FORMATION, 1)
+  assert.strictEqual(farmFlow.resolveMap('spray').formation, 1)
+  assert.strictEqual(farmFlow.resolveMap('material').formation, 1)
+  assert.strictEqual(farmFlow.resolveMap({ world: 2, mapIndex: 1 }).formation, 1, 'custom farms too')
+  assert.strictEqual(
+    plan.formationForNode(
+      { nodes: [{ formation: 5 }], formation: 1, forceFormation: true },
+      1,
+    ),
+    1,
+    'the forced formation wins over the saved per-node plan',
+  )
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  assert.match(ff, /forceFormation: true/, 'the override is passed to the sortie flow')
+})
+
+test('resource runs use 25% bucket repair and allow 大破 advance', () => {
+  assert.strictEqual(farmFlow.FARM_REPAIR_BELOW, 25)
+  assert.strictEqual(farmFlow.FARM_USE_BUCKET, true, 'always use a bucket here')
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  const at = ff.indexOf('const ran = await sortieFlow.runSortie')
+  const body = ff.slice(at, ff.indexOf('// A retreat is a normal ending', at))
+  assert.match(body, /allowTaihaAdvance: true/, 'only this flow opts into 大破 advance')
+  assert.match(body, /repairBelow: FARM_REPAIR_BELOW/)
+  assert.match(body, /useBucket: FARM_USE_BUCKET/)
+  const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
+  assert.match(settings, /repairBelow: 50/, 'ordinary sorties keep their own threshold')
+})
+
+test('ordinary sorties keep the 大破 retreat rule', () => {
+  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  assert.match(sf, /allowTaihaAdvance = options\.allowTaihaAdvance === true/, 'only an explicit opt-in')
+  const at = sf.indexOf('const decision = sortiePlan.decideAfterBattle')
+  const body = sf.slice(at, at + 500)
+  assert.match(body, /guardTaiha: guardOn && !allowTaihaAdvance/, 'the guard is off only for resource runs')
+  assert.match(body, /action === 'retreat'/, 'and the normal retreat path stays')
+})
+
+test('a formation screen after 進撃 reloads at once', () => {
+  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  const waitAt = sf.indexOf('async function waitForFarmCompass')
+  const waitBody = sf.slice(waitAt, sf.indexOf('async function waitForSecondCompass', waitAt))
+  assert.match(waitBody, /watchFormation/, 'the farm watcher can see the formation screen')
+  assert.match(waitBody, /action: 'formation'/, 'and reports it as its own state')
+
+  const farmAt = sf.indexOf('if (options.farmStop)')
+  const farmBody = sf.slice(farmAt, farmAt + 2200)
+  assert.match(farmBody, /watchFormation: true/, 'resource runs turn that watcher on')
+  assert.match(farmBody, /dial\.action === 'formation'/, 'the state is handled')
+  assert.match(farmBody, /检测到阵型选择界面/, 'with the reason in the log')
+  assert.match(farmBody, /action: 'reload'/, 'without pressing a formation')
+
+  assert.match(
+    sf,
+    /进击后检测到阵型选择界面/,
+    'ordinary sorties name the same condition if 大破 is present after 進撃',
+  )
+})
+
 test('the engine picks the map from the proposal and counts material cycles', () => {
   const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
   assert.match(engine, /flow\.type === 'farmMaterials'/)

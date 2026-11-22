@@ -16,6 +16,7 @@ const plan = require('../src/sortie-plan')
 const sortieUi = require('../src/sortie-ui')
 const farmFlow = require('../src/farm-flow')
 const presets = require('../src/sortie-presets')
+const smokeScreen = require('../src/smoke-screen')
 
 const SRC = path.join(__dirname, '..', 'src')
 function read(file) {
@@ -33,6 +34,41 @@ console.log('拉烟坐标')
 test('the button is the measured (645,520) on the 1200x720 game screen', () => {
   assert.deepStrictEqual(sortieUi.SORTIE_UI.smoke, { gx: 645, gy: 520 })
   assert.deepStrictEqual(sortieUi.formationPoint(4), { gx: 773, gy: 515 }, 'formation 4 is a separate point')
+})
+
+console.log('拉烟激活检测')
+function frameWithPatch(patchColor) {
+  const width = 40
+  const height = 40
+  const data = Buffer.alloc(width * height * 4)
+  for (let y = 16; y <= 24; y += 1) {
+    for (let x = 16; x <= 24; x += 1) {
+      const i = (y * width + x) * 4
+      data[i] = patchColor[0]
+      data[i + 1] = patchColor[1]
+      data[i + 2] = patchColor[2]
+      data[i + 3] = 255
+    }
+  }
+  return { width, height, data }
+}
+
+test('the grey unlit icon is not mistaken for an active one', () => {
+  const state = smokeScreen.smokeActive(frameWithPatch([150, 150, 150]), { gx: 20, gy: 20 })
+  assert.strictEqual(state.active, false)
+  assert.strictEqual(state.count, 0)
+})
+
+test('the orange lit icon is detected from its pixels', () => {
+  const state = smokeScreen.smokeActive(frameWithPatch([255, 210, 80]), { gx: 20, gy: 20 })
+  assert.strictEqual(state.active, true)
+  assert.ok(state.count >= state.threshold, `${state.count} >= ${state.threshold}`)
+})
+
+test('a missing frame is reported instead of claiming the icon is lit', () => {
+  const state = smokeScreen.smokeActive(null, { gx: 645, gy: 520 })
+  assert.strictEqual(state.active, false)
+  assert.ok(state.reason)
 })
 
 console.log('拉烟判定')
@@ -56,12 +92,17 @@ test('拉烟 is pressed before the formation, on the same screen', () => {
   const at = sf.indexOf("if (next.state === 'formation')")
   const body = sf.slice(at, sf.indexOf('const settled = await settleBattle', at))
   assert.match(body, /smokeForNode\(options, nodeNumber\)/, 'the node decides')
-  const smokeAt = body.indexOf('await useSmoke()')
+  const smokeAt = body.indexOf('await useSmoke(')
   const formationAt = body.indexOf("await tap({ gx: spot.gx, gy: spot.gy }")
   assert.ok(smokeAt > 0 && formationAt > smokeAt, 'smoke first, formation second')
-  assert.match(sf, /async function useSmoke\(\)/, 'the click helper exists')
-  const helper = sf.slice(sf.indexOf('async function useSmoke()'), sf.indexOf('/**', sf.indexOf('async function useSmoke()') + 10))
+  assert.match(sf, /async function useSmoke\(frame\)/, 'the click helper exists')
+  const helper = sf.slice(sf.indexOf('async function useSmoke(frame)'), sf.indexOf('/**', sf.indexOf('async function useSmoke(frame)') + 10))
   assert.match(helper, /SORTIE_UI\.smoke/, 'it uses the measured point')
+  assert.match(helper, /smokeScreen\.smokeActive\(view, point\)/, 'it reads the icon state')
+  const activeAt = helper.indexOf('if (state.active)')
+  const clickAt = helper.indexOf('await tap(')
+  assert.ok(activeAt > 0 && clickAt > activeAt, 'an already-lit icon is not clicked')
+  assert.match(helper, /action: 'already-active'/, 'skipping is reported')
 })
 
 test('the two farm maps force smoke independently of the normal plan', () => {
@@ -70,6 +111,15 @@ test('the two farm maps force smoke independently of the normal plan', () => {
   const ff = read('farm-flow.js')
   assert.match(ff, /smoke: target\.smoke/, 'the override reaches runSortie')
   assert.match(ff, /smoke: input\.smoke === true/, 'custom maps default to no smoke')
+})
+
+test('the farm overrides reach playNode instead of dying in runSortie', () => {
+  const sf = read('sortie-flow.js')
+  const at = sf.indexOf('const battle = await playNode(deckId, {')
+  const body = sf.slice(at, sf.indexOf('trail.push(', at))
+  assert.match(body, /smoke: options\.smoke/, '2-4 always smokes')
+  assert.match(body, /forceFormation: options\.forceFormation/, 'the farm plan forces 単縦陣')
+  assert.match(body, /formation: options\.formation/, 'and carries the formation id')
 })
 
 console.log('设置与界面')
