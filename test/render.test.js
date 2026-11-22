@@ -106,7 +106,8 @@ async function main() {
   assert.ok(specialHtml.includes('偷资源（刷喷火）'), 'spray farming moved to the special page')
   assert.ok(specialHtml.includes('刷资材'), 'material farming is on the special page')
   assert.ok(specialHtml.includes('2-4（固定）'), 'the material map is fixed to 2-4')
-  assert.ok(specialHtml.includes('第二个罗盘'), 'both use the second-compass reload trick')
+  assert.ok(specialHtml.includes('第二个罗盘'), 'spray reloads on the second compass')
+  assert.ok(specialHtml.includes('第三个罗盘'), 'material farming reloads on the third compass')
 
   ns.pluginWillUnload()
   console.log('\nheadless smoke test passed')

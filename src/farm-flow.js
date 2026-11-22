@@ -13,12 +13,13 @@ const pacing = require('./pacing')
  *
  * One cycle:
  *
- *   出撃 2-1 / 2-4 → 第一场战斗 → 進撃 → 罗盘#1（点它，通往资源点）
- *     → 资源点（自动结算）→ 罗盘#2（**不点**）→ 重新载入游戏 → 等 10 秒 → 重新登录 → 下一轮
+ *   出撃 2-1 / 2-4 → 第一场战斗 → 進撃 → 罗盘#1…#N（点它，通往资源点）
+ *     → 资源点（自动结算）→ 罗盘#N+1（**不点**）→ 重新载入游戏 → 等 10 秒 → 重新登录 → 下一轮
  *
- * Why the second dial must not be tapped: tapping it advances to the next node and starts the battle
- * this whole exercise is avoiding.  `sortie-flow`'s normal wait taps every dial by design, so the
- * farming path has its own `waitForSecondCompass` that turns the first and only watches for the second.
+ * N is 1 on 2-1 and 2 on 2-4.  Why the last dial must not be tapped: tapping it advances to the next
+ * node and starts the battle this whole exercise is avoiding.  `sortie-flow`'s normal wait taps every
+ * dial by design, so the farming path has its own `waitForFarmCompass` that turns N and only watches
+ * for N+1.
  */
 
 /** 刷喷火：2-1。World 2, index 0 (the first map of world 2). */
@@ -27,8 +28,10 @@ const FARM_MAP = { world: 2, mapIndex: 0 }
 const MATERIAL_MAP = { world: 2, mapIndex: 3 }
 
 const FARM_MAPS = {
-  spray: { ...FARM_MAP, key: 'spray', id: '2-1', label: '刷喷火' },
-  material: { ...MATERIAL_MAP, key: 'material', id: '2-4', label: '刷资材' },
+  // 2-1: one road compass after 進撃, reload when the second appears.
+  spray: { ...FARM_MAP, key: 'spray', id: '2-1', label: '刷喷火', compassTaps: 1 },
+  // 2-4: two road compasses after 進撃, reload when the third appears.
+  material: { ...MATERIAL_MAP, key: 'material', id: '2-4', label: '刷资材', compassTaps: 2 },
 }
 
 /** Accept the task's short key, a raw map object, or nothing (the original 2-1 behaviour). */
@@ -36,7 +39,7 @@ function resolveMap(input) {
   if (!input) return FARM_MAPS.spray
   if (typeof input === 'string') return FARM_MAPS[input] || FARM_MAPS.spray
   if (typeof input === 'object' && Number.isFinite(Number(input.world))) {
-    return { ...input, key: input.key || 'custom', id: input.id || `${input.world}-${Number(input.mapIndex) + 1}`, label: input.label || '特殊出击' }
+    return { ...input, key: input.key || 'custom', id: input.id || `${input.world}-${Number(input.mapIndex) + 1}`, label: input.label || '特殊出击', compassTaps: Number(input.compassTaps) || 1 }
   }
   return FARM_MAPS.spray
 }
@@ -160,6 +163,8 @@ async function runOneCycle(map) {
     world: target.world,
     mapIndex: target.mapIndex,
     farmStop: true,
+    farmCompassTaps: target.compassTaps,
+    farmLabel: target.label,
     // The resupply and the 大破 checks stay on, exactly as on an ordinary sortie: the fleet still fights
     // the first node, and a damaged ship must not be dragged into another cycle.
     manual: false,
@@ -234,7 +239,7 @@ async function runFarm(options = {}) {
   stopRequested = false
   cycles = 0
   lastOutcome = null
-  log.info(`${target.label}开始：地图 ${target.id}，每轮打完第一场、过资源点后在第二个罗盘处重新载入游戏（最多 ${maxCycles === Infinity ? '不限' : maxCycles} 轮）`)
+  log.info(`${target.label}开始：地图 ${target.id}，每轮打完第一场后点掉 ${target.compassTaps} 个罗盘，在第 ${target.compassTaps + 1} 个罗盘处重新载入游戏（最多 ${maxCycles === Infinity ? '不限' : maxCycles} 轮）`)
 
   try {
     while (!stopRequested && cycles < maxCycles) {

@@ -990,48 +990,58 @@ async function waitForCompassAppearance(timeoutMs) {
 }
 
 /**
- * Turn the first compass of a farming run, then watch for the second without turning it.
+ * Turn `tapsBeforeReload` compasses of a farming run, then watch for the next one without turning it.
  *
- * The order matters and the player described it precisely: 進撃 leads through one compass *before* the
- * resource node, and a second one *after* it.  The loot is banked by the time the second dial appears —
- * that is the moment to reload, and turning that dial instead would start the battle the whole
- * exercise exists to avoid.
+ * The order matters and the player described it precisely.  On 2-1, 進撃 leads through one compass
+ * *before* the resource node and a second one *after* it.  On 2-4 there are two dials on the way and
+ * the third one is the signal to reload.  The loot is banked by the time that last dial appears —
+ * that is the moment to reload, and turning it instead would start the battle the whole exercise
+ * exists to avoid.
  *
- * So: first dial is turned (it is just the road to the node), second dial is left standing.
+ * So: turn the first N dials (they are just the road to the node), leave dial N+1 standing.
  *
+ * @param {number} [tapsBeforeReload] how many dials to press before the reload dial; default 1 (2-1)
  * @param {number} [timeoutMs] how long each appearance may take
- * @returns {Promise<{ok: boolean, score?: number, reason?: string, dials?: number}>}
+ * @returns {Promise<{ok: boolean, score?: number, reason?: string, dials?: number, tapped?: number}>}
  */
-async function waitForSecondCompass(timeoutMs = 45000) {
-  const first = await waitForCompassAppearance(timeoutMs)
-  if (!first.ok) return { ok: false, reason: '第一个罗盘没有出现' }
-  const point = first.at
-    ? { gx: Math.round(first.at.gx), gy: Math.round(first.at.gy) }
-    : compassTap()
-  await tap(point, '罗盘 1（资源点之前）')
+async function waitForFarmCompass(tapsBeforeReload = 1, timeoutMs = 45000) {
+  const total = Math.max(1, Math.min(9, Number(tapsBeforeReload) || 1))
+  for (let i = 1; i <= total; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const dial = await waitForCompassAppearance(timeoutMs)
+    if (!dial.ok) return { ok: false, reason: `第 ${i} 个罗盘没有出现` }
+    const point = dial.at
+      ? { gx: Math.round(dial.at.gx), gy: Math.round(dial.at.gy) }
+      : compassTap()
+    // eslint-disable-next-line no-await-in-loop
+    await tap(point, `罗盘 ${i}（资源点之前）`)
 
-  // Wait for the dial to actually leave before looking for the next one, or the same dial is read
-  // twice and taken for the second appearance.
-  const goneBy = Date.now() + 20000
-  while (Date.now() < goneBy) {
+    // Wait for the dial to actually leave before looking for the next one, or the same dial is read
+    // twice and taken for the next appearance.
+    const goneBy = Date.now() + 20000
+    while (Date.now() < goneBy) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(700)
+      // eslint-disable-next-line no-await-in-loop
+      const still = await compassShowing().catch(() => ({ ok: false }))
+      if (!still.ok) break
+    }
+
+    // A beat before looking for the next dial.  The client animates the move to the next node, and a
+    // reading taken in the middle of it finds nothing — the flow would then wait out the whole timeout
+    // for a dial that was there a moment later.  Five seconds is longer than the animation.
     // eslint-disable-next-line no-await-in-loop
-    await sleep(700)
-    // eslint-disable-next-line no-await-in-loop
-    const still = await compassShowing().catch(() => ({ ok: false }))
-    if (!still.ok) break
+    await sleep(5000)
   }
 
-  // A beat before looking for the second dial.
-  //
-  // The client animates the move to the resource node, and a reading taken in the middle of it finds
-  // nothing — the flow then waits out the whole timeout for a dial that was there a moment later.
-  // Five seconds is what the player asked for; it is also longer than the animation.
-  // eslint-disable-next-line no-await-in-loop
-  await sleep(5000)
+  const reloadDial = await waitForCompassAppearance(timeoutMs)
+  if (!reloadDial.ok) return { ok: false, reason: `第 ${total + 1} 个罗盘没有出现` }
+  return { ok: true, score: reloadDial.score, dials: total + 1, tapped: total }
+}
 
-  const second = await waitForCompassAppearance(timeoutMs)
-  if (!second.ok) return { ok: false, reason: '第二个罗盘没有出现' }
-  return { ok: true, score: second.score, dials: 2 }
+/** Backwards-compatible name: 2-1 turns one dial and reloads on the second. */
+async function waitForSecondCompass(timeoutMs = 45000) {
+  return waitForFarmCompass(1, timeoutMs)
 }
 
 /**
@@ -1473,26 +1483,27 @@ async function runSortie(options = {}) {
       // the next iteration recognises the dial by its ring template and taps it, which keeps the
       // "did it advance?" decision in one place instead of assuming a fixed pause was enough.
       //
-      // The exception is the resource-farming flow.  進撃 leads through one compass before the resource
-      // node and a second one after it; by the time the second dial is up the node's reward has already
-      // been credited, so reloading there keeps the loot and skips the next battle.  The first dial is
-      // turned (it is just the road to the node), the second is left standing, and the run reports
-      // `reload` so the caller can restart the client.
+      // The exception is the special-sortie resource flow.  進撃 leads through one compass before the
+      // resource node on 2-1 and two on 2-4; the next dial after that is the reload signal.  By then the
+      // node's reward is credited, so reloading there keeps the loot and skips the next battle.  The
+      // road dials are turned, the last one is left standing, and the run reports `reload` so the caller
+      // can restart the client.
       if (options.farmStop) {
-        const dial = await waitForSecondCompass(options.farmCompassTimeoutMs)
+        const dial = await waitForFarmCompass(options.farmCompassTaps, options.farmCompassTimeoutMs)
         if (dial.ok) {
-          log.info('已过资源点，第二个罗盘出现 —— 不点它，改用重新载入游戏收掉本次出击')
+          log.info(`已过资源点，第 ${dial.dials} 个罗盘出现 —— 不点它，改用重新载入游戏收掉本次出击`)
           return {
             ok: true,
             action: 'reload',
-            reason: '偷资源：资源点后的罗盘出现，重新载入游戏',
+            reason: `${options.farmLabel || '特殊出击'}：资源点后的罗盘出现，重新载入游戏`,
             nodes: node,
             trail,
             ships: battle.ships,
             compassScore: dial.score,
+            compassDials: dial.dials,
           }
         }
-        log.warn(`偷资源没有走到资源点（${dial.reason || '超时'}），按普通流程继续`)
+        log.warn(`${options.farmLabel || '特殊出击'}没有走到资源点（${dial.reason || '超时'}），按普通流程继续`)
       }
     }
 
@@ -1534,6 +1545,7 @@ module.exports = {
   playNode,
   waitForFormationOrBattle,
   waitForCompassAppearance,
+  waitForFarmCompass,
   waitForSecondCompass,
   runSortie,
   runOnce: runSortie,

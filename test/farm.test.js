@@ -15,19 +15,23 @@ function test(name, fn) {
 
 console.log('偷资源（刷喷火）')
 
-test('the first dial is turned and the second is left alone', () => {
-  // 進撃 leads through one compass before the resource node and another after it; the loot is banked by
-  // the time the second one appears, so that is the dial to stop at.
+test('the road dials are turned and the reload dial is left alone', () => {
+  // 進撃 leads through N compasses before the resource node and one after it; the loot is banked by
+  // the time that last one appears, so that is the dial to stop at.  N is 1 on 2-1 and 2 on 2-4.
   const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
-  const at = sf.indexOf('async function waitForSecondCompass')
-  assert.ok(at > 0, 'the two-dial variant exists')
-  const body = sf.slice(at, sf.indexOf('async function playNode', at))
+  const at = sf.indexOf('async function waitForFarmCompass')
+  assert.ok(at > 0, 'the configurable-dial variant exists')
+  const body = sf.slice(at, sf.indexOf('async function waitForSecondCompass', at))
   assert.match(body, /waitForCompassAppearance/, 'it watches for dials')
-  assert.match(body, /罗盘 1（资源点之前）/, 'it turns the first one')
-  assert.match(body, /dials: 2/, 'and expects two')
-  // exactly one tap in the whole function: the first dial
+  assert.match(body, /罗盘 \$\{i\}（资源点之前）/, 'it turns each road dial')
+  assert.match(body, /dials: total \+ 1/, 'and reports the reload dial')
+  assert.match(body, /tapped: total/, 'and how many were pressed')
+  // one tap expression in a loop: the same press is repeated for each road dial
   const taps = (body.match(/await tap\(/g) || []).length
-  assert.strictEqual(taps, 1, 'only the first dial is pressed')
+  assert.strictEqual(taps, 1, 'a single tap site, driven by the loop')
+  assert.match(sf, /return waitForFarmCompass\(1, timeoutMs\)/, 'the old 2-1 name still means one dial')
+  const call = sf.slice(sf.indexOf('if (options.farmStop)'), sf.indexOf('if (options.farmStop)') + 500)
+  assert.match(call, /waitForFarmCompass\(options\.farmCompassTaps/, 'the map decides how many dials to turn')
 })
 
 test('it reloads the game iframe, as poi\'s 重新载入游戏 does', () => {
@@ -48,7 +52,7 @@ test('the flow reloads the client instead of turning the compass', () => {
   const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
   assert.match(ff, /bridge\.reloadGame\(\)/, 'it reloads the client')
   assert.match(ff, /'reload'/, 'and only after the sortie reported the resource point')
-  assert.ok(!/compassTap/.test(ff), 'it never taps the dial itself')
+  assert.ok(!/compassTap\(\)/.test(ff), 'it never taps the dial itself')
 })
 
 test('a reload is followed by a login wait', () => {
@@ -121,10 +125,13 @@ test('the material farm is fixed to 2-4 and shares the same flow', () => {
     { world: 2, mapIndex: 3 },
   )
   assert.strictEqual(farmFlow.resolveMap('material').id, '2-4')
+  assert.strictEqual(farmFlow.resolveMap('material').compassTaps, 2, '2-4 turns two dials')
+  assert.strictEqual(farmFlow.resolveMap('spray').compassTaps, 1, '2-1 still turns one')
   assert.strictEqual(farmFlow.resolveMap('spray').id, '2-1')
   assert.strictEqual(farmFlow.resolveMap(), farmFlow.FARM_MAPS.spray, 'old callers keep 2-1')
   const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
   assert.match(ff, /world: target\.world[\s\S]{0,80}mapIndex: target\.mapIndex/, 'the proposal map is what gets sailed')
+  assert.match(ff, /farmCompassTaps: target\.compassTaps/, 'the dial count is passed to the sortie flow')
 })
 
 test('the engine picks the map from the proposal and counts material cycles', () => {
