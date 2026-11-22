@@ -682,6 +682,36 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     },
   },
 
+  /* -------------------------- 刷资材（2-4） -------------------------- */
+  {
+    id: 'farmMaterials',
+    title: '刷资材',
+    // Shares the farm-flow singleton with 刷喷火, so the two can never reload the client at once.
+    priority: 58,
+    evaluate(ctx) {
+      const cfg = ctx.settings.farmMaterials
+      if (!cfg || !cfg.enabled) return null
+      const farmFlow = require('./farm-flow')
+      if (farmFlow.isRunning()) return null
+      if (!ctx.sortieReady) return null
+
+      const runs = Number(cfg.maxCycles) || 0
+      if (runs > 0 && (ctx.counters.materialCycles || 0) >= runs) return null
+
+      return {
+        taskId: 'farmMaterials',
+        label: '刷资材（2-4 打完第一场后刷新页面）',
+        flow: {
+          type: 'farmMaterials',
+          map: 'material',
+          maxCycles: runs > 0 ? Math.max(1, runs - (ctx.counters.materialCycles || 0)) : 0,
+        },
+        cooldownMs: 15000,
+        meta: { map: '2-4' },
+      }
+    },
+  },
+
   /* ---------------------------- sortie ---------------------------- */
   {
     id: 'sortie',

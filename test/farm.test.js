@@ -2,6 +2,7 @@ const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
 
+const farmFlow = require('../src/farm-flow')
 const SRC = path.join(__dirname, '..', 'src')
 const ROOT = path.join(__dirname, '..')
 
@@ -95,7 +96,7 @@ test('the farm task outranks an ordinary sortie', () => {
 
 test('nothing else runs during a farm cycle', () => {
   const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
-  assert.match(engine, /\['偷资源', require\('\.\/farm-flow'\)\]/, 'it is in the busy list')
+  assert.match(engine, /\['特殊出击', require\('\.\/farm-flow'\)\]/, 'it is in the busy list')
   const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
   assert.match(ff, /function isBusy\(\)/, 'and offers the name the engine looks for')
 })
@@ -112,6 +113,35 @@ test('the setting exists and is off by default', () => {
 test('the map is 2-1', () => {
   const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
   assert.match(ff, /const FARM_MAP = \{ world: 2, mapIndex: 0 \}/)
+})
+
+test('the material farm is fixed to 2-4 and shares the same flow', () => {
+  assert.deepStrictEqual(
+    { world: farmFlow.MATERIAL_MAP.world, mapIndex: farmFlow.MATERIAL_MAP.mapIndex },
+    { world: 2, mapIndex: 3 },
+  )
+  assert.strictEqual(farmFlow.resolveMap('material').id, '2-4')
+  assert.strictEqual(farmFlow.resolveMap('spray').id, '2-1')
+  assert.strictEqual(farmFlow.resolveMap(), farmFlow.FARM_MAPS.spray, 'old callers keep 2-1')
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  assert.match(ff, /world: target\.world[\s\S]{0,80}mapIndex: target\.mapIndex/, 'the proposal map is what gets sailed')
+})
+
+test('the engine picks the map from the proposal and counts material cycles', () => {
+  const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+  assert.match(engine, /flow\.type === 'farmMaterials'/)
+  assert.match(engine, /map: flow\.type === 'farmMaterials' \? 'material' : 'spray'/)
+  assert.match(engine, /proposal\.taskId === 'farmMaterials'/)
+  assert.match(engine, /counters\.materialCycles \+= Number\(result\.cycles\)/)
+})
+
+test('material farming has its own settings and task', () => {
+  const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
+  assert.match(settings, /farmMaterials: \{[\s\S]{0,120}enabled: false/)
+  const tasks = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  assert.match(tasks, /id: 'farmMaterials'/)
+  assert.match(tasks, /map: 'material'/)
+  assert.match(tasks, /ctx\.counters\.materialCycles \|\| 0\) >= runs/)
 })
 
 test('a retreat is a normal ending, not a failure', () => {

@@ -4,16 +4,16 @@ const poi = require('./poi')
 const pacing = require('./pacing')
 
 /**
- * 偷资源（刷喷火）
+ * 特殊出击：刷喷火（2-1）与刷资材（2-4）
  *
- * The trick, as the player described it: on 2-1 the first node is fought, and 進撃 leads through one
- * compass *before* the resource node and a second one *after* it.  By the time that second dial is up
- * the node's reward has already been credited, so restarting the client right there keeps the loot and
+ * The trick, as the player described it: the first node is fought, and 進撃 leads through one compass
+ * *before* the resource node and a second one *after* it.  By the time that second dial is up the
+ * node's reward has already been credited, so restarting the client right there keeps the loot and
  * skips the battle that would follow.  The restart costs a fresh login, which the loop does itself.
  *
  * One cycle:
  *
- *   出撃 2-1 → 第一场战斗 → 進撃 → 罗盘#1（点它，通往资源点）
+ *   出撃 2-1 / 2-4 → 第一场战斗 → 進撃 → 罗盘#1（点它，通往资源点）
  *     → 资源点（自动结算）→ 罗盘#2（**不点**）→ 重新载入游戏 → 等 10 秒 → 重新登录 → 下一轮
  *
  * Why the second dial must not be tapped: tapping it advances to the next node and starts the battle
@@ -21,8 +21,25 @@ const pacing = require('./pacing')
  * farming path has its own `waitForSecondCompass` that turns the first and only watches for the second.
  */
 
-/** The map the player asked for: 2-1.  World 2, index 0 (2-1 is the first map of world 2). */
+/** 刷喷火：2-1。World 2, index 0 (the first map of world 2). */
 const FARM_MAP = { world: 2, mapIndex: 0 }
+/** 刷资材：2-4。World 2, index 3 (the fourth map of world 2). */
+const MATERIAL_MAP = { world: 2, mapIndex: 3 }
+
+const FARM_MAPS = {
+  spray: { ...FARM_MAP, key: 'spray', id: '2-1', label: '刷喷火' },
+  material: { ...MATERIAL_MAP, key: 'material', id: '2-4', label: '刷资材' },
+}
+
+/** Accept the task's short key, a raw map object, or nothing (the original 2-1 behaviour). */
+function resolveMap(input) {
+  if (!input) return FARM_MAPS.spray
+  if (typeof input === 'string') return FARM_MAPS[input] || FARM_MAPS.spray
+  if (typeof input === 'object' && Number.isFinite(Number(input.world))) {
+    return { ...input, key: input.key || 'custom', id: input.id || `${input.world}-${Number(input.mapIndex) + 1}`, label: input.label || '特殊出击' }
+  }
+  return FARM_MAPS.spray
+}
 
 /**
  * How long to let the client restart before looking for the login button.
@@ -50,6 +67,8 @@ let running = false
 let stopRequested = false
 let cycles = 0
 let lastOutcome = null
+/** Which map the current loop is on; used in logs and in the stop message. */
+let currentMap = FARM_MAPS.spray
 
 function isRunning() {
   return running
@@ -67,14 +86,14 @@ function isBusy() {
  * client on a reloaded page with nobody logged in is worse than taking ten more seconds.
  */
 function requestStop(reason) {
-  if (!running) return { ok: false, reason: '偷资源没有在运行' }
+  if (!running) return { ok: false, reason: '特殊出击没有在运行' }
   stopRequested = true
-  log.info(`偷资源将在本轮结束后停止${reason ? `（${reason}）` : ''}`)
+  log.info(`${currentMap.label}将在本轮结束后停止${reason ? `（${reason}）` : ''}`)
   return { ok: true }
 }
 
 function status() {
-  return { running, stopRequested, cycles, lastOutcome, map: FARM_MAP }
+  return { running, stopRequested, cycles, lastOutcome, map: currentMap }
 }
 
 /**
@@ -115,8 +134,9 @@ async function waitForLogin() {
  *
  * @returns {Promise<{ok: boolean, action?: string, reason?: string}>}
  */
-async function runOneCycle() {
+async function runOneCycle(map) {
   const sortieFlow = require('./sortie-flow')
+  const target = resolveMap(map)
 
   // The client has to be on the port before a sortie can begin; after a reload it is not.
   const expeditionFlow = require('./expedition-flow')
@@ -137,8 +157,8 @@ async function runOneCycle() {
   await expeditionFlow.clearPortOverlays({ knownCovered: true }).catch(() => {})
 
   const ran = await sortieFlow.runSortie({
-    world: FARM_MAP.world,
-    mapIndex: FARM_MAP.mapIndex,
+    world: target.world,
+    mapIndex: target.mapIndex,
     farmStop: true,
     // The resupply and the 大破 checks stay on, exactly as on an ordinary sortie: the fleet still fights
     // the first node, and a damaged ship must not be dragged into another cycle.
@@ -203,26 +223,28 @@ async function runOneCycle() {
  * @param {{maxCycles?: number}} [options]
  */
 async function runFarm(options = {}) {
-  if (running) return { ok: false, reason: '偷资源已在运行' }
+  if (running) return { ok: false, reason: '特殊出击已在运行' }
   const live = require('./settings').settings.get()
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
 
+  const target = resolveMap(options.map || options.mode)
   const maxCycles = Number(options.maxCycles) > 0 ? Number(options.maxCycles) : Infinity
   running = true
+  currentMap = target
   stopRequested = false
   cycles = 0
   lastOutcome = null
-  log.info(`偷资源开始：地图 2-1，每轮打完第一场、过资源点后在第二个罗盘处重新载入游戏（最多 ${maxCycles === Infinity ? '不限' : maxCycles} 轮）`)
+  log.info(`${target.label}开始：地图 ${target.id}，每轮打完第一场、过资源点后在第二个罗盘处重新载入游戏（最多 ${maxCycles === Infinity ? '不限' : maxCycles} 轮）`)
 
   try {
     while (!stopRequested && cycles < maxCycles) {
       cycles += 1
-      log.info(`偷资源第 ${cycles} 轮`)
+      log.info(`${target.label}第 ${cycles} 轮`)
       // eslint-disable-next-line no-await-in-loop
-      const outcome = await runOneCycle().catch(err => ({ ok: false, reason: err.message }))
+      const outcome = await runOneCycle(target).catch(err => ({ ok: false, reason: err.message }))
       lastOutcome = outcome
       if (!outcome.ok) {
-        log.warn(`偷资源第 ${cycles} 轮失败：${outcome.reason}`)
+        log.warn(`${target.label}第 ${cycles} 轮失败：${outcome.reason}`)
         return { ok: false, reason: outcome.reason, cycles }
       }
 
@@ -244,8 +266,8 @@ async function runFarm(options = {}) {
       // eslint-disable-next-line no-await-in-loop
       await pacing.pause(3000)
     }
-    log.info(`偷资源结束，共完成 ${cycles} 轮`)
-    return { ok: true, cycles }
+    log.info(`${target.label}结束，共完成 ${cycles} 轮`)
+    return { ok: true, cycles, map: target.key }
   } finally {
     running = false
     stopRequested = false
@@ -254,6 +276,9 @@ async function runFarm(options = {}) {
 
 module.exports = {
   FARM_MAP,
+  MATERIAL_MAP,
+  FARM_MAPS,
+  resolveMap,
   RELOAD_WAIT_MS,
   isRunning,
   isBusy,

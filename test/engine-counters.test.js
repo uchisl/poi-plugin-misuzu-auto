@@ -67,6 +67,8 @@ test('flow success also accounts sparkle and farm runs', () => {
   const body = flowSuccessPath()
   assert.match(body, /this\.counters\.sparkleRuns \+= Number\(result\.runs\)/)
   assert.match(body, /this\.counters\.farmCycles \+= Number\(result\.cycles\)/)
+  assert.match(body, /this\.counters\.materialCycles \+= Number\(result\.cycles\)/)
+  assert.match(engineSrc, /materialCycles: 0/, 'the material counter starts at zero')
 })
 
 test('a wanted drop switches sortie automation off', () => {

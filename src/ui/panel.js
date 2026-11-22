@@ -114,7 +114,7 @@ function OverviewTab({ status }) {
   const inventory = domain.inventory()
   const logs = useLogs().slice(-8).reverse()
 
-  // Only the everyday modules are mirrored here.  远征刷闪 / 刷闪 / 偷资源 stay on their own pages:
+  // Only the everyday modules are mirrored here.  远征刷闪 / 刷闪 / 特殊出击 stay on their own pages:
   // they are heavy or intrusive, and a single mis-click on an overview dashboard should not start
   // them.  Patching the dotted key keeps the two copies of each remaining switch the same setting.
   const modules = [
@@ -1078,8 +1078,6 @@ function rotationEntriesOf(sortie) {
 function SortieTab({ status }) {
   const { cfg, patch } = useSettings()
   const sortie = cfg.sortie
-  // 偷资源 lives on this tab because it is a sortie — the same fleet, the same map screen.
-  const farm = cfg.farm || { enabled: false, maxCycles: 0 }
   const fleets = poi.getFleets()
   // 已保存的编成方案，供每支轮换舰队挑选；在编成页保存后这里下一次渲染就能读到。
   const savedPresets = settings.readData('fleetPresets', {}) || {}
@@ -1765,35 +1763,6 @@ function SortieTab({ status }) {
           { small: true, intent: 'primary', onClick: importSortiePresets },
           '从文件导入',
         ),
-      ),
-    ),
-    h(
-      Section,
-      { title: '偷资源（刷喷火）' },
-      h(
-        Hint,
-        null,
-        '2-1 打完第一场后点「进击」：第一个罗盘照常点掉，通往资源点；过资源点后第二个罗盘出现时' +
-          '不点它，直接「重新载入游戏」——此时资源已经结算，重载可以跳过下一场战斗。' +
-          '代价是每次都要重新登录，插件会自己点「開始」。',
-      ),
-      h(Row, { label: '启用' }, h(Switch, { checked: Boolean(farm.enabled), onChange: value => patch('farm.enabled', value) })),
-      h(
-        Row,
-        { label: '循环次数' },
-        h(NumberField, {
-          value: farm.maxCycles,
-          min: 0,
-          max: 999,
-          onChange: value => patch('farm.maxCycles', value),
-        }),
-        h(Hint, null, '0 表示一直跑到手动停止'),
-      ),
-      h(
-        Row,
-        { label: '地图' },
-        h('span', { style: { color: C.dim, fontSize: 12 } }, '2-1（固定）'),
-        h(Hint, null, '重载与重新登录各需要约 10 秒，一轮下来 40 秒左右；仍受总开关控制'),
       ),
     ),
     h(
@@ -3427,6 +3396,64 @@ function SettingsTab({ status, onOpenTab = () => {} }) {
   )
 }
 
+/**
+ * 特殊出击：把会重新载入游戏的两种刷资源流程从普通出击页里独立出来。
+ * 两者共用 farm-flow（同一时刻只能跑一个），但开关和次数各自独立。
+ */
+function SpecialSortieTab() {
+  const { cfg, patch } = useSettings()
+  const spray = cfg.farm || { enabled: false, maxCycles: 0 }
+  const material = cfg.farmMaterials || { enabled: false, maxCycles: 0 }
+
+  const section = (title, hint, mapId, value, prefix) =>
+    h(
+      Section,
+      { title },
+      h(Hint, null, hint),
+      h(Row, { label: '启用' }, h(Switch, { checked: Boolean(value.enabled), onChange: v => patch(`${prefix}.enabled`, v) })),
+      h(
+        Row,
+        { label: '循环次数' },
+        h(NumberField, {
+          value: value.maxCycles,
+          min: 0,
+          max: 999,
+          onChange: v => patch(`${prefix}.maxCycles`, v),
+        }),
+        h(Hint, null, '0 表示一直跑到手动停止'),
+      ),
+      h(
+        Row,
+        { label: '地图' },
+        h('span', { style: { color: C.dim, fontSize: 12 } }, `${mapId}（固定）`),
+        h(Hint, null, '重载与重新登录各需要约 10 秒，一轮下来 40 秒左右；仍受总开关控制'),
+      ),
+    )
+
+  return h(
+    'div',
+    null,
+    section(
+      '偷资源（刷喷火）',
+      '2-1 打完第一场后点「进击」：第一个罗盘照常点掉，通往资源点；过资源点后第二个罗盘出现时' +
+        '不点它，直接「重新载入游戏」——此时资源已经结算，重载可以跳过下一场战斗。' +
+        '代价是每次都要重新登录，插件会自己点「開始」。',
+      '2-1',
+      spray,
+      'farm',
+    ),
+    section(
+      '刷资材',
+      '2-4 打完第一场后点「进击」：第一个罗盘照常点掉，通往资源点；过资源点后第二个罗盘出现时' +
+        '不点它，直接「重新载入游戏」——此时资材已经结算，重载可以跳过下一场战斗。' +
+        '地图固定 2-4，方法与刷喷火完全一致；代价是每次都要重新登录，插件会自己点「開始」。',
+      '2-4',
+      material,
+      'farmMaterials',
+    ),
+  )
+}
+
 /* ------------------------------------------------------------------ *
  * panel
  * ------------------------------------------------------------------ */
@@ -3437,6 +3464,7 @@ const TABS = [
   { id: 'fleet', label: '编队' },
   { id: 'repair', label: '修理' },
   { id: 'sortie', label: '出击' },
+  { id: 'special', label: '特殊出击' },
   { id: 'sparkle', label: '刷闪' },
   { id: 'quest', label: '任务' },
   { id: 'log', label: '日志' },
@@ -3868,15 +3896,17 @@ function Panel(props) {
               ? h(RepairTab)
               : tab === 'sortie'
                 ? h(SortieTab, { status })
-                : tab === 'sparkle'
-                  ? h(SparkleTab, { status })
-                : tab === 'quest'
-                  ? h(QuestTab)
-                  : tab === 'vision'
-                    ? toolView(h(VisionTab))
-                    : tab === 'log'
-                      ? h(LogTab)
-                      : h(SettingsTab, { status, onOpenTab: setTab })
+                : tab === 'special'
+                  ? h(SpecialSortieTab)
+                  : tab === 'sparkle'
+                    ? h(SparkleTab, { status })
+                    : tab === 'quest'
+                      ? h(QuestTab)
+                      : tab === 'vision'
+                        ? toolView(h(VisionTab))
+                        : tab === 'log'
+                          ? h(LogTab)
+                          : h(SettingsTab, { status, onOpenTab: setTab })
 
   const stateBadge = status.runningFlow
     ? h(Badge, { color: C.yellow }, '执行中')

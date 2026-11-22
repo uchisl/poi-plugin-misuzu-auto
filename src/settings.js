@@ -364,6 +364,17 @@ const DEFAULTS = {
     maxCycles: 0,
   },
   /**
+   * 刷资材（特殊出击）
+   *
+   * The same compass-reload trick as 刷喷火, but on the fixed 2-4 map: turn the first dial after the
+   * first fight, let the resource node settle, and reload when the second dial appears.  Kept as a
+   * separate switch and counter so the two special sorties can be configured independently.
+   */
+  farmMaterials: {
+    enabled: false,
+    maxCycles: 0,
+  },
+  /**
    * Standalone 刷闪: grind 1-1 to sparkle a fleet that is not going on an expedition — a map
    * fleet, say.  The expedition side has its own switch under `expedition.sparkle`, because the
    * two have different targets: this one sparkles a chosen deck completely, that one sparkles

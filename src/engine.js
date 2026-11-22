@@ -47,7 +47,7 @@ class Engine {
   constructor() {
     this.emitter = new Emitter()
     this.timer = null
-    this.counters = { sortieRuns: 0, sparkleRuns: 0, farmCycles: 0, actions: 0, errors: 0 }
+    this.counters = { sortieRuns: 0, sparkleRuns: 0, farmCycles: 0, materialCycles: 0, actions: 0, errors: 0 }
     /** When the port was last re-read, so a refresh is not repeated needlessly. */
     this.lastPortRefreshAt = 0
     /**
@@ -103,7 +103,7 @@ class Engine {
 
   /** Reset per-session counters (called when the user (re)starts automation). */
   resetCounters() {
-    this.counters = { sortieRuns: 0, sparkleRuns: 0, farmCycles: 0, actions: 0, errors: 0 }
+    this.counters = { sortieRuns: 0, sparkleRuns: 0, farmCycles: 0, materialCycles: 0, actions: 0, errors: 0 }
     bossWatch.reset()
     this.cooldowns = {}
     this.backoffUntil = 0
@@ -285,10 +285,10 @@ class Engine {
       // composition's next press dismissed it instead of pressing the button.  Its lock goes
       // stale after two minutes, so a flow that died cannot wedge the engine.
       ['远征', expeditionFlow],
-      // 偷资源 is the most intrusive flow there is — it reloads the whole game page — so nothing else may
-      // run while it does.  Its own cycles are long, and a quest or expedition opening a screen in the
-      // middle of one would fight the reload for the client.
-      ['偷资源', require('./farm-flow')],
+      // 特殊出击（刷喷火 / 刷资材）is the most intrusive flow there is — it reloads the whole game page —
+      // so nothing else may run while it does.  Both maps share the same flow singleton, so one label
+      // covers either one and a quest or expedition cannot fight the reload for the client.
+      ['特殊出击', require('./farm-flow')],
     ].find(entry => typeof entry[1].isBusy === 'function' && entry[1].isBusy())
     if (busyFlow) {
       this.lastProposal = { taskId: 'idle', label: `${busyFlow[0]}流程进行中，等待` }
@@ -414,8 +414,9 @@ class Engine {
       if (proposal.flow) {
         const flow = proposal.flow
         const result =
-          flow.type === 'farm'
+          flow.type === 'farm' || flow.type === 'farmMaterials'
             ? await require('./farm-flow').runFarm({
+                map: flow.type === 'farmMaterials' ? 'material' : 'spray',
                 // 0 means "keep going until stopped"; the task has already capped it by the setting
                 maxCycles: flow.maxCycles,
               })
@@ -513,6 +514,9 @@ class Engine {
         if (proposal.taskId === 'sortie') this.counters.sortieRuns += 1
         if (proposal.taskId === 'sparkle' && result && result.runs) this.counters.sparkleRuns += Number(result.runs) || 0
         if (proposal.taskId === 'farm' && result && result.cycles) this.counters.farmCycles += Number(result.cycles) || 0
+        if (proposal.taskId === 'farmMaterials' && result && result.cycles) {
+          this.counters.materialCycles += Number(result.cycles) || 0
+        }
         if (isSparkle) this.reportSparkle(proposal)
         // A wanted drop ends the sortie task.  The flow has already retreated and come home; leaving
         // the switch on made the very next tick propose another sortie, so the player kept farming

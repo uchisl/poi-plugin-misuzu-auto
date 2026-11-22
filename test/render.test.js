@@ -51,7 +51,7 @@ async function main() {
 
   // switch through every tab by rendering each one directly
   const panelModule = require('../src/ui/panel')
-  for (const tab of ['overview', 'expedition', 'fleet', 'repair', 'sortie', 'quest', 'record', 'vision', 'log', 'settings']) {
+  for (const tab of ['overview', 'expedition', 'fleet', 'repair', 'sortie', 'special', 'quest', 'record', 'vision', 'log', 'settings']) {
     const html2 = renderToString(React.createElement(panelModule.Panel, { initialTab: tab }))
     assert.ok(html2.includes('自动提督'))
     console.log(`tab ${tab}: ok (${html2.length} bytes)`)
@@ -99,6 +99,14 @@ async function main() {
     assert.ok(sortieHtml.includes(label), `sortie dropdown offers ${label}`)
   }
   assert.ok(sortieHtml.includes('次达成后停止'), 'sortie page shows the count')
+  assert.ok(!sortieHtml.includes('偷资源（刷喷火）'), 'the sortie page no longer carries the reload flows')
+
+  const specialHtml = renderToString(React.createElement(panelModule.Panel, { initialTab: 'special' }))
+  assert.match(tabsBlock[1], /id: 'special'/, 'the special sorties have their own tab')
+  assert.ok(specialHtml.includes('偷资源（刷喷火）'), 'spray farming moved to the special page')
+  assert.ok(specialHtml.includes('刷资材'), 'material farming is on the special page')
+  assert.ok(specialHtml.includes('2-4（固定）'), 'the material map is fixed to 2-4')
+  assert.ok(specialHtml.includes('第二个罗盘'), 'both use the second-compass reload trick')
 
   ns.pluginWillUnload()
   console.log('\nheadless smoke test passed')
