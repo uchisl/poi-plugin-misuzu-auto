@@ -199,6 +199,8 @@ async function runOneCycle(map) {
     // if the formation screen shows up after 進撃, so the exception cannot drag the fleet into a real
     // battle unnoticed.
     allowTaihaAdvance: true,
+    // Morale is not a gate for resource runs: the player wants them to sail at any 士气.
+    ignoreMorale: true,
     // Special-sortie repair rule: anything under 25% is fixed before leaving, always with a bucket.
     repairBelow: FARM_REPAIR_BELOW,
     useBucket: FARM_USE_BUCKET,

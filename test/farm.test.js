@@ -154,13 +154,14 @@ test('both resource maps force 単縦陣, whatever the ordinary plan says', () =
   assert.match(ff, /forceFormation: true/, 'the override is passed to the sortie flow')
 })
 
-test('resource runs use 25% bucket repair and allow 大破 advance', () => {
+test('resource runs use 25% bucket repair, allow 大破 advance and ignore morale', () => {
   assert.strictEqual(farmFlow.FARM_REPAIR_BELOW, 25)
   assert.strictEqual(farmFlow.FARM_USE_BUCKET, true, 'always use a bucket here')
   const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
   const at = ff.indexOf('const ran = await sortieFlow.runSortie')
   const body = ff.slice(at, ff.indexOf('// A retreat is a normal ending', at))
   assert.match(body, /allowTaihaAdvance: true/, 'only this flow opts into 大破 advance')
+  assert.match(body, /ignoreMorale: true/, 'and only this flow ignores the morale floor')
   assert.match(body, /repairBelow: FARM_REPAIR_BELOW/)
   assert.match(body, /useBucket: FARM_USE_BUCKET/)
   const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
@@ -174,6 +175,24 @@ test('ordinary sorties keep the 大破 retreat rule', () => {
   const body = sf.slice(at, at + 500)
   assert.match(body, /guardTaiha: guardOn && !allowTaihaAdvance/, 'the guard is off only for resource runs')
   assert.match(body, /action === 'retreat'/, 'and the normal retreat path stays')
+})
+
+test('a zero morale floor lets a tired fleet sail, while ordinary settings still refuse', () => {
+  const plan = require('../src/sortie-plan')
+  const ships = [{ name: '测试舰', hp: 10, maxHp: 10 }]
+  assert.strictEqual(
+    plan.decideBeforeSortie({ ships, minCond: 5, condFloor: 49 }).action,
+    'skip',
+    'ordinary sorties still honour moraleMin',
+  )
+  assert.strictEqual(
+    plan.decideBeforeSortie({ ships, minCond: 5, condFloor: 0 }).action,
+    'sortie',
+    'resource runs at any morale',
+  )
+  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  assert.match(sf, /const ignoreMorale = options\.ignoreMorale === true/)
+  assert.match(sf, /condFloor = ignoreMorale\s*\? 0/, 'the opt-in is what sets the floor to zero')
 })
 
 test('a formation screen after 進撃 reloads at once', () => {

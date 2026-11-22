@@ -1214,7 +1214,7 @@ async function playNode(deckId, options = {}) {
  *
  * @param {object} options
  *   `{mapIndex, fleetId, formationId, runsWanted, runsDone, nodeBudget, manual,
- *    allowTaihaAdvance, smoke, forceFormation, farmStop}`
+ *    allowTaihaAdvance, ignoreMorale, smoke, forceFormation, farmStop}`
  * @returns {Promise<object>} what happened, and the fleet's HP at the end
  */
 async function runSortie(options = {}) {
@@ -1241,11 +1241,15 @@ async function runSortie(options = {}) {
   // gets the player's configuration rather than a silent "no".
   const sortieCfg = live.sortie || {}
   // The morale floor is the player's setting, and a caller that does not carry it must not
-  // silently lose it: the rotation path used to pass `options.condFloor` straight through, so a
-  // flow that never supplied one (偷资源) judged every fleet as fit to sail.  Falling back to the
-  // setting here means the floor applies no matter how the run was started.
-  const condFloor =
-    options.condFloor === undefined ? Number(sortieCfg.moraleMin) || 0 : Number(options.condFloor) || 0
+  // silently lose it: rotation used to pass `options.condFloor` straight through, so a flow that
+  // never supplied one judged every fleet as fit to sail.  The one deliberate exception is the
+  // resource farming flow, which may sail at any morale and says so with `ignoreMorale`.
+  const ignoreMorale = options.ignoreMorale === true
+  const condFloor = ignoreMorale
+    ? 0
+    : options.condFloor === undefined
+      ? Number(sortieCfg.moraleMin) || 0
+      : Number(options.condFloor) || 0
   const runNodes = options.nodes || sortieCfg.nodes
   const runPolicy = options.policy || 'perNode'
 
