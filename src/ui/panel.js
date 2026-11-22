@@ -29,6 +29,7 @@ const questPlan = require('../quest-plan')
 const sortiePresetIO = require('../sortie-presets')
 const sortieLayout = require('../sortie-ui')
 const sortieFlow = require('../sortie-flow')
+const bossWatch = require('../boss-watch')
 const sparkleFlow = require('../sparkle-flow')
 const sparkleRun = require('../sparkle-run')
 const fleetRotation = require('../fleet-rotation')
@@ -1092,6 +1093,13 @@ function SortieTab({ status }) {
   const [rotX, setRotX] = React.useState(600)
   const [rotY, setRotY] = React.useState(640)
   const runsUsed = status.counters.sortieRuns
+  // Boss stop rule.  Normalise here so a preset written by an older build still shows a valid
+  // dropdown value, and read the accumulated count from the engine status.
+  const bossCfg = {
+    rank: bossWatch.normaliseRank(sortie.bossStop),
+    count: Math.max(1, Math.min(999, Number(sortie.bossStop && sortie.bossStop.count) || 1)),
+  }
+  const bossProgress = status.bossStop || bossCfg
   const [busy, setBusy] = React.useState(false)
   // Sortie presets: save / load the entire sortie settings block, so a player can keep
   // one configuration per map and switch with a single click.  Same pattern as fleet
@@ -1208,9 +1216,6 @@ function SortieTab({ status }) {
     if (busy) return
     setBusy(true)
     try {
-      const sortieFlow = require('../sortie-flow')
-const sparkleFlow = require('../sparkle-flow')
-const sparkleRun = require('../sparkle-run')
       const result = await sortieFlow.runSortie({
         fleetId: Number(sortie.fleet) || 1,
         mapIndex: Number(sortie.mapIndex) || 0,
@@ -1593,6 +1598,40 @@ const sparkleRun = require('../sparkle-run')
             ? `打完第 ${Number(sortie.retreatAfterNode)} 场就撤退回港（0 = 不撤退）`
             : '0 = 一直打到该图的结局',
         ),
+      ),
+      h(
+        Row,
+        { label: 'Boss 停止' },
+        h(Select, {
+          value: bossCfg.rank,
+          options: [
+            { value: 'off', label: '不检测' },
+            { value: 'arrive', label: '到达' },
+            { value: 'B', label: 'B胜' },
+            { value: 'A', label: 'A胜' },
+            { value: 'S', label: 'S胜' },
+          ],
+          onChange: value => patch('sortie.bossStop.rank', value),
+        }),
+        h(NumberField, {
+          value: bossCfg.count,
+          min: 1,
+          max: 999,
+          width: 64,
+          onChange: value =>
+            patch('sortie.bossStop.count', Math.max(1, Math.min(999, Number(value) || 1))),
+        }),
+        h(
+          'span',
+          { style: { color: C.dim, fontSize: 11 } },
+          `次达成后停止 · 已达成 ${Number(bossProgress.hits) || 0} / ${bossCfg.count}`,
+        ),
+      ),
+      h(
+        Hint,
+        null,
+        '只统计地图最后一场（Boss）的战斗结果，胜级来自游戏结算包。「到达」只要打到 Boss 就算；' +
+          '选择 B胜 / A胜 / S胜时按该评级计数。达成设定次数后自动关闭「出击」开关，重新打开会从 0 计数。',
       ),
       h(
         Row,

@@ -34,13 +34,18 @@ function describe(sortie) {
   const formationNames = ['', '単縦', '複縦', '輪形', '梯形', '単横']
   const dropTargets = sortie.dropTargets ? ` · 捞:${sortie.dropTargets}` : ''
   const retreat = Number(sortie.retreatAfterNode) > 0 ? ` · ${sortie.retreatAfterNode}场撤退` : ''
+  const boss = sortie.bossStop || {}
+  const bossRank = String(boss.rank || 'off').toLowerCase()
+  const bossLabel =
+    bossRank === 'arrive' ? '到达' : ['s', 'a', 'b'].includes(bossRank) ? `${bossRank.toUpperCase()}胜` : ''
+  const bossStop = bossLabel ? ` · Boss${bossLabel}×${Math.max(1, Number(boss.count) || 1)}` : ''
   const rotation = Array.isArray(sortie.rotation) && sortie.rotation.length
     ? ` · 轮换${sortie.rotation.length}条`
     : ''
   const branch = sortie.branch && sortie.branch.enabled ? ' · 能動分歧' : ''
   const farm = sortie.autoResupply === false ? '' : ' · 自动补给'
   return `${mapId} · 第${fleet}队 · ${formationNames[formation] || formation}` +
-    ` · ${runs || '∞'}次 · 士气≥${moraleMin}${dropTargets}${retreat}${rotation}${branch}${farm}`
+    ` · ${runs || '∞'}次 · 士气≥${moraleMin}${dropTargets}${retreat}${bossStop}${rotation}${branch}${farm}`
 }
 
 /**

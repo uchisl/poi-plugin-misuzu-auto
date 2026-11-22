@@ -12,6 +12,7 @@ const dockFlow = require('./dock-flow')
 const formationFlow = require('./formation-flow')
 const questFlow = require('./quest-flow')
 const sortieFlow = require('./sortie-flow')
+const bossWatch = require('./boss-watch')
 const sparkleFlow = require('./sparkle-flow')
 const resupplyFlow = require('./resupply-flow')
 const uiAnchors = require('./ui-anchors')
@@ -89,6 +90,7 @@ class Engine {
       scheduleActive: this.inScheduleWindow(),
       runningFlow: this.flowBusy,
       counters: { ...this.counters },
+      bossStop: bossWatch.snapshot(),
       backoffUntil: this.backoffUntil,
       backoffLeft: Math.max(0, this.backoffUntil - Date.now()),
       lastError: this.lastError,
@@ -102,6 +104,7 @@ class Engine {
   /** Reset per-session counters (called when the user (re)starts automation). */
   resetCounters() {
     this.counters = { sortieRuns: 0, sparkleRuns: 0, farmCycles: 0, actions: 0, errors: 0 }
+    bossWatch.reset()
     this.cooldowns = {}
     this.backoffUntil = 0
     this.lastError = ''
@@ -521,6 +524,17 @@ class Engine {
             ...current,
             sortie: { ...current.sortie, enabled: false },
           }))
+        }
+        // A reached Boss condition ends the sortie task the same way a wanted drop does.  Reset the
+        // progress here so turning the switch back on starts a fresh count instead of stopping
+        // again on the next tick with the already-satisfied total.
+        if (proposal.taskId === 'sortie' && result && result.action === 'bossStop') {
+          log.info(`${result.reason || 'Boss 停止条件已达成'}，已自动关闭出击开关`)
+          settings.update(current => ({
+            ...current,
+            sortie: { ...current.sortie, enabled: false },
+          }))
+          bossWatch.reset()
         }
         this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: true }
         this.cooldowns[proposal.taskId] = Date.now() + (proposal.cooldownMs || 3000)

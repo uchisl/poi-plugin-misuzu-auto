@@ -92,6 +92,14 @@ async function main() {
   const expeditionHtml = renderToString(React.createElement(panelModule.Panel, { initialTab: 'expedition' }))
   assert.ok(expeditionHtml.includes('远征推荐（资源感知）'), 'expedition page owns the recommendation')
 
+  // Boss stop rule: the sortie page carries the dropdown and the count input.
+  const sortieHtml = renderToString(React.createElement(panelModule.Panel, { initialTab: 'sortie' }))
+  assert.ok(sortieHtml.includes('Boss 停止'), 'sortie page exposes the Boss stop rule')
+  for (const label of ['不检测', '到达', 'B胜', 'A胜', 'S胜']) {
+    assert.ok(sortieHtml.includes(label), `sortie dropdown offers ${label}`)
+  }
+  assert.ok(sortieHtml.includes('次达成后停止'), 'sortie page shows the count')
+
   ns.pluginWillUnload()
   console.log('\nheadless smoke test passed')
 }

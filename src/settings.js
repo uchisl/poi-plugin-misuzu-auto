@@ -334,6 +334,17 @@ const DEFAULTS = {
      * `node` counts the fights already finished in this run, so 1 means "fight once, then home".
      */
     retreatAfterNode: 0,
+    /**
+     * Stop the sortie task after the boss has been reached or graded.
+     *
+     * `rank` is one of `off` (no check), `arrive` (the final fight of the map, any grade), `B`, `A`
+     * or `S`.  `count` is how many qualifying boss fights end the automation, so `S` + `2` means
+     * "keep sortieing until two boss S ranks have been scored, then switch the task off".
+     *
+     * Only the final fight of a run counts as the boss — the one after which the client returns to
+     * 母港.  The grade comes from the client's `battleresult` packet, not from the screen.
+     */
+    bossStop: { rank: 'off', count: 1 },
   },
   /**
    * 偷资源（刷喷火）

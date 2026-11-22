@@ -37,6 +37,7 @@ const nightScreen = require('./night-screen')
 const sortieScreen = require('./sortie-screen')
 const sortieAreas = require('./data/sortie-areas')
 const dropWatch = require('./drop-watch')
+const bossWatch = require('./boss-watch')
 const fs = require('fs')
 const path = require('path')
 const png = require('./vision/png')
@@ -652,14 +653,20 @@ async function settleBattle(deckId, options = {}) {
   // the fleet had not finished one fight.  Numbers can be checked against the log; opinions
   // cannot.
   const packets = { battle: 0, result: 0 }
+  // The victory grade is announced in the result packet, not drawn on the screen.  Keep the last
+  // one seen: a combined fleet can send more than one result for a single node, and the final
+  // grade is the one the player judges the boss fight by.
+  let rank = ''
 
   // Watch the battle responses as they arrive, so the HP the guard sees is the HP after
   // *this* fight rather than whatever poi's port snapshot last said.
   const stopWatching = poi.onResponse(detail => {
     const path = String((detail && detail.path) || '')
     if (!isBattlePath(path)) return
-    if (RESULT_PATHS.some(suffix => path.endsWith(suffix))) packets.result += 1
-    else packets.battle += 1
+    if (RESULT_PATHS.some(suffix => path.endsWith(suffix))) {
+      packets.result += 1
+      rank = bossWatch.readRank(detail.body) || rank
+    } else packets.battle += 1
     rememberBattle(deckId, detail.body)
   })
 
@@ -745,6 +752,7 @@ async function settleBattle(deckId, options = {}) {
       ok: false,
       outcome: 'no-battle',
       packets,
+      rank,
       reason: `没有收到 battleresult（战斗包 ${packets.battle} 个），未点击结算页`,
       ships: fleetShips(deckId),
       taiha: guard.findTaiha(fleetShips(deckId)).taiha,
@@ -803,6 +811,7 @@ async function settleBattle(deckId, options = {}) {
     ok: sawBattle,
     outcome,
     packets,
+    rank,
     reachedChoice: outcome === 'choice',
     taiha: check.taiha,
     ships,
@@ -1132,6 +1141,17 @@ async function runSortie(options = {}) {
   dropWatch.install()
   dropWatch.setTargets(wantedNames || '')
   dropWatch.clearHit()
+
+  // Arm the Boss stop rule for this run.  The setting is re-read every time so editing it in the
+  // panel takes effect on the next sortie without a reload; a caller may override it explicitly.
+  // Progress lives in `boss-watch`, so several runs can add up towards the player's target.
+  const bossState = bossWatch.configure(
+    options.bossStop !== undefined ? options.bossStop : sortieCfg.bossStop,
+  )
+  if (bossState.rank !== 'off') {
+    log.info(`Boss 停止条件：${bossState.label} × ${bossState.count}（已达成 ${bossState.hits}）`)
+  }
+
   // A map is at most a handful of nodes; the cap exists so a mis-detected screen cannot make
   // the loop click forever.
   const nodeBudget = Number(options.nodeBudget) || sortiePlan.MAX_BATTLE_NODES
@@ -1289,6 +1309,19 @@ async function runSortie(options = {}) {
         // refresh, a resupply — presses port buttons.  Measured: the refresh pressed 出撃 in the same
         // second as this log line and landed on the still-moving screen.
         await require('./expedition-flow').settleAtPort().catch(() => {})
+
+        // The client only takes the fleet home after the map's final fight, so this is the boss
+        // node on the maps the rule is meant for.  Counting it here — rather than on every A rank
+        // on the way — is what makes "stop after one S rank" mean the boss S rank.
+        const boss = bossWatch.record({ rank: battle.rank, boss: true })
+        if (bossState.rank !== 'off') {
+          log.info(`Boss 判定：${boss.rank || '未知评级'} · ${boss.label} ${boss.hits}/${boss.count}`)
+        }
+        if (boss.satisfied) {
+          const reason = `${boss.label}达成 ${boss.hits}/${boss.count} 次`
+          log.info(`Boss ${reason}，已自动关闭出击开关`)
+          return { ok: true, action: 'bossStop', reason, boss, nodes: node, trail, ships: battle.ships }
+        }
         return { ok: true, action: 'port', nodes: node, trail, ships: battle.ships }
       }
       if (battle.outcome !== 'choice') {
