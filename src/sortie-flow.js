@@ -1322,7 +1322,7 @@ async function runSortie(options = {}) {
         bossResult = bossWatch.record({ rank: battle.rank, boss: true })
         if (bossState.rank !== 'off') {
           log.info(
-            `Boss 判定：第 ${node} 点 · ${bossResult.rank || '未知评级'} · ` +
+            `Boss 判定：第 ${node} 点 · ${bossResult.rank || '未知评级'}${bossResult.counted ? '' : '（不计入）'} · ` +
               `${bossResult.label} ${bossResult.hits}/${bossResult.count}`,
           )
         }

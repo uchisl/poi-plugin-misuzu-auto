@@ -126,6 +126,22 @@ test('a grade rule only counts that grade and stops at the requested count', () 
   assert.strictEqual(boss.hit().label, 'S胜')
 })
 
+test('a grade rule is exact: S never counts towards A (or B)', () => {
+  boss.configure({ rank: 'A', count: 5 })
+  for (let i = 0; i < 10; i += 1) {
+    const result = boss.record({ rank: 'S', boss: true })
+    assert.strictEqual(result.counted, false, 'an S rank is not an A rank')
+    assert.strictEqual(result.hits, 0, 'the A counter stays empty')
+  }
+  assert.strictEqual(boss.record({ rank: 'B', boss: true }).counted, false)
+  assert.strictEqual(boss.hit(), null, 'ten S ranks must not stop an A×5 farm')
+  assert.strictEqual(boss.record({ rank: 'A', boss: true }).hits, 1)
+  for (let i = 0; i < 4; i += 1) boss.record({ rank: 'A', boss: true })
+  assert.strictEqual(boss.snapshot().hits, 5)
+  assert.strictEqual(boss.hit().hits, 5, 'only the fifth A rank satisfies A×5')
+  boss.reset()
+})
+
 test('changing the rule starts fresh; changing it back does not reuse progress', () => {
   boss.configure({ rank: 'S', count: 3 })
   boss.record({ rank: 'S', boss: true })
@@ -169,6 +185,7 @@ test('the boss flag, not the last fight, decides what is counted', () => {
   const body = sortieSrc.slice(recordAt - 300, recordAt + 200)
   assert.match(body, /battle\.boss &&/, 'only a cell the client marked as boss')
   assert.doesNotMatch(sortieSrc, /bossWatch\.record\([\s\S]{0,120}boss: false/, 'never counts a normal node')
+  assert.match(sortieSrc, /bossResult\.counted \? '' : '（不计入）'/, 'non-matching grades are marked in the log')
 })
 
 test('a satisfied rule reports bossStop and retreats only if a choice is still offered', () => {
@@ -196,6 +213,7 @@ test('the panel exposes the four conditions and a count', () => {
     assert.ok(panelSrc.includes(`label: '${label}'`), `dropdown has ${label}`)
   }
   assert.match(panelSrc, /已达成 \$\{Number\(bossProgress\.hits\)/)
+  assert.ok(panelSrc.includes('S胜不会计入A胜'), 'the panel spells out exact rank matching')
 })
 
 test('the saved-preset summary mentions the rule', () => {
