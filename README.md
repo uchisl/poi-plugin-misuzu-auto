@@ -256,8 +256,8 @@ Esc×3 回母港
 
 「出击」页可以设置 Boss 停止条件：下拉选择 **不检测 / 到达 / B胜 / A胜 / S胜**，右边填达成次数。
 
-- 只统计**地图最后一场**（结算后直接回母港的那一场，也就是常规地图的 Boss 战），路上拿到的 A/S 不会计数。
-- 胜级来自游戏自己的 `api_req_sortie/battleresult` 包（`api_winrank`），不靠截图猜。「到达」只要打到 Boss 就算，不看胜级。
+- Boss 由游戏地图数据判定：`api_req_map/start|next` 包里的 `api_event_id === 5` 才是 Boss 节点（与 poi 自带 battle-detail 的判定一致）。地图终点不一定是 Boss，道中撤退也不会把最后一场普通战斗算成 Boss。
+- 胜级来自游戏自己的 `api_req_sortie/battleresult` 包（`api_win_rank`），不靠截图猜。「到达」只要打到 Boss 就算，不看胜级。
 - 达成设定次数后自动关闭「出击」开关；重新打开开关会从 0 重新计数（重置计数按钮也会清零）。
 - 这个条件随出击方案一起保存、读取、导出和导入。
 

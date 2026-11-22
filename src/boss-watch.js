@@ -6,16 +6,24 @@
  * The player wants to stop farming after the boss has been reached or after a particular victory
  * grade has been scored — e.g. "stop after two S ranks".  Two questions have to be kept apart:
  *
- *   1. *Was this the boss fight?*  The sortie flow knows: a node whose result screens lead straight
- *      back to 母港 is the map's final fight (the boss on ordinary farming maps).  Deciding that in
- *      the flow avoids guessing at cell event ids, which change between maps and client versions.
+ *   1. *Was this the boss fight?*  The client says so in every `api_req_map/start` and
+ *      `api_req_map/next` packet: `api_event_id === 5` marks the boss cell.  This is the same test
+ *      poi's own battle-detail plugin uses to label a fight `Boss`, verified against fights on this
+ *      client.  A run can end in the middle of a map, and not every map's last cell is a boss — so
+ *      "where the fleet ended up" is not a substitute for the client's own flag.
  *
  *   2. *What grade did it get?*  The client announces it in `api_req_sortie/battleresult` as
- *      `api_winrank` — S/A/B/C/D/E.  That is read from the packet, never from the screen.
+ *      `api_win_rank` (also `api_winrank`) — S/A/B/C/D/E.  That is read from the packet, never from
+ *      the screen.
  *
  * The module keeps the progress for the current farming session.  Changing the rule resets it, and
  * so does turning the master switch on or resetting counters — a new session starts at zero.
  */
+
+const poi = require('./poi')
+
+/** `api_event_id` the client sends for a boss cell (and that battle-detail labels `Boss`). */
+const BOSS_EVENT_ID = 5
 
 /** Fields that carry the victory grade, in the order they are tried. */
 const RANK_KEYS = ['api_winrank', 'api_win_rank', 'api_result_rank', 'api_rank']
@@ -35,6 +43,55 @@ let rule = { rank: 'off', count: 1 }
 let hits = 0
 let satisfied = false
 let last = null
+/** The cell the client last moved the fleet to, with its boss flag. */
+let position = null
+let subscribed = false
+
+/**
+ * Record the cell announced by a map packet, and whether the client calls it a boss cell.
+ *
+ * Exported so the packet contract is pinned by a test.  The map packet arrives *before* the fight,
+ * so this must be called as the response comes in, not after the result screens.
+ *
+ * @param {object} detail a `game.response` detail
+ * @returns {{cell: number, boss: boolean, at: number}|null}
+ */
+function noteMap(detail) {
+  const path = String((detail && detail.path) || '')
+  if (!/api_req_map\/(start|next)$/.test(path)) return null
+  const body = (detail && detail.body) || {}
+  const cellData = body.api_cell_data || body.api_cell || null
+  const cell = Number(
+    cellData && cellData.api_cell_id !== undefined ? cellData.api_cell_id : body.api_no,
+  )
+  const eventId = Number(
+    cellData && cellData.api_event_id !== undefined ? cellData.api_event_id : body.api_event_id,
+  )
+  if (!Number.isFinite(cell) || cell <= 0) return position
+  position = { cell, boss: eventId === BOSS_EVENT_ID, at: Date.now() }
+  return position
+}
+
+/** Was the cell the fleet just moved to marked as the boss by the client? */
+function bossHere() {
+  return Boolean(position && position.boss)
+}
+
+/** Forget the previous run's cell before pressing 出撃. */
+function resetPosition() {
+  position = null
+}
+
+/** Subscribe once to the response bus, so map packets are seen from the first cell onwards. */
+function install() {
+  if (subscribed) return
+  try {
+    poi.onResponse(noteMap)
+    subscribed = true
+  } catch (err) {
+    subscribed = false
+  }
+}
 
 /**
  * Read the victory grade out of one `battleresult` body.
@@ -157,8 +214,13 @@ function reset() {
 }
 
 module.exports = {
+  BOSS_EVENT_ID,
   RANK_OPTIONS,
   LABELS,
+  noteMap,
+  bossHere,
+  resetPosition,
+  install,
   readRank,
   normaliseRank,
   configure,

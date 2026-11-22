@@ -657,6 +657,9 @@ async function settleBattle(deckId, options = {}) {
   // one seen: a combined fleet can send more than one result for a single node, and the final
   // grade is the one the player judges the boss fight by.
   let rank = ''
+  // Captured when the result arrives, while the map packet for this cell is still the latest one.
+  // Reading it at the end of the result screens would risk seeing the *next* cell's packet.
+  let boss = false
 
   // Watch the battle responses as they arrive, so the HP the guard sees is the HP after
   // *this* fight rather than whatever poi's port snapshot last said.
@@ -666,6 +669,7 @@ async function settleBattle(deckId, options = {}) {
     if (RESULT_PATHS.some(suffix => path.endsWith(suffix))) {
       packets.result += 1
       rank = bossWatch.readRank(detail.body) || rank
+      boss = bossWatch.bossHere() || boss
     } else packets.battle += 1
     rememberBattle(deckId, detail.body)
   })
@@ -753,6 +757,7 @@ async function settleBattle(deckId, options = {}) {
       outcome: 'no-battle',
       packets,
       rank,
+      boss,
       reason: `没有收到 battleresult（战斗包 ${packets.battle} 个），未点击结算页`,
       ships: fleetShips(deckId),
       taiha: guard.findTaiha(fleetShips(deckId)).taiha,
@@ -812,6 +817,7 @@ async function settleBattle(deckId, options = {}) {
     outcome,
     packets,
     rank,
+    boss,
     reachedChoice: outcome === 'choice',
     taiha: check.taiha,
     ships,
@@ -1142,6 +1148,11 @@ async function runSortie(options = {}) {
   dropWatch.setTargets(wantedNames || '')
   dropWatch.clearHit()
 
+  // Listen for the map packets that say which cell is the boss, and start this run with no cell
+  // remembered — a stale flag from the previous run would make a 道中 fight count as a boss.
+  bossWatch.install()
+  bossWatch.resetPosition()
+
   // Arm the Boss stop rule for this run.  The setting is re-read every time so editing it in the
   // panel takes effect on the next sortie without a reload; a caller may override it explicitly.
   // Progress lives in `boss-watch`, so several runs can add up towards the player's target.
@@ -1302,6 +1313,41 @@ async function runSortie(options = {}) {
         `第 ${node} 点：进入方式 ${battle.entry} · 战斗包 ${battle.packets.battle} 个 · 结算包 ${battle.packets.result} 个 · 结果 ${battle.outcome}`,
       )
 
+      // Boss result.  The client marks the boss cell in the map packet with `api_event_id: 5`;
+      // `battle.boss` carries that flag through from the response watcher.  Counting here instead
+      // of at 回港 matters: some maps end on an ordinary cell, and a 道中 retreat would otherwise
+      // turn the last ordinary fight into a false "boss result".
+      let bossResult = null
+      if (battle.boss && (battle.packets.result > 0)) {
+        bossResult = bossWatch.record({ rank: battle.rank, boss: true })
+        if (bossState.rank !== 'off') {
+          log.info(
+            `Boss 判定：第 ${node} 点 · ${bossResult.rank || '未知评级'} · ` +
+              `${bossResult.label} ${bossResult.hits}/${bossResult.count}`,
+          )
+        }
+      }
+      if (bossResult && bossResult.satisfied) {
+        const reason = `${bossResult.label}达成 ${bossResult.hits}/${bossResult.count} 次`
+        log.info(`Boss ${reason}，已停止出击`)
+        // A boss fight normally ends the map and the client is already heading home.  If it still
+        // offers a choice, retreat properly instead of pressing 進撃 into another node.
+        if (battle.outcome === 'choice') {
+          await tap(sortieUi.SORTIE_UI.retreat, '「撤退」')
+          await pacing.pause(1500)
+          await tapUntil(sortieUi.SORTIE_UI.battleTap, portIsShowing, { maxTaps: 10, label: '返回母港' })
+        }
+        return {
+          ok: true,
+          action: 'bossStop',
+          reason,
+          boss: bossResult,
+          nodes: node,
+          trail,
+          ships: battle.ships,
+        }
+      }
+
       if (battle.outcome === 'port') {
         log.info(`第 ${node} 点后回到母港，本次出击结束`)
         // Let the port finish appearing before this returns.  The battle report sequence is still
@@ -1309,19 +1355,6 @@ async function runSortie(options = {}) {
         // refresh, a resupply — presses port buttons.  Measured: the refresh pressed 出撃 in the same
         // second as this log line and landed on the still-moving screen.
         await require('./expedition-flow').settleAtPort().catch(() => {})
-
-        // The client only takes the fleet home after the map's final fight, so this is the boss
-        // node on the maps the rule is meant for.  Counting it here — rather than on every A rank
-        // on the way — is what makes "stop after one S rank" mean the boss S rank.
-        const boss = bossWatch.record({ rank: battle.rank, boss: true })
-        if (bossState.rank !== 'off') {
-          log.info(`Boss 判定：${boss.rank || '未知评级'} · ${boss.label} ${boss.hits}/${boss.count}`)
-        }
-        if (boss.satisfied) {
-          const reason = `${boss.label}达成 ${boss.hits}/${boss.count} 次`
-          log.info(`Boss ${reason}，已自动关闭出击开关`)
-          return { ok: true, action: 'bossStop', reason, boss, nodes: node, trail, ships: battle.ships }
-        }
         return { ok: true, action: 'port', nodes: node, trail, ships: battle.ships }
       }
       if (battle.outcome !== 'choice') {

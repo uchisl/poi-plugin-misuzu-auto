@@ -4,9 +4,9 @@
  * Boss-result stop rule.
  *
  * Two halves are pinned here: the pure rule (which grades count, how many are needed) and the
- * wiring (the grade comes from battleresult, only the final fight is counted, and reaching the
- * target switches the sortie task off).  A regression in either half would either stop the farm
- * too early or never stop it at all.
+ * wiring (the boss cell comes from the client's map packet, the grade from battleresult, and
+ * reaching the target switches the sortie task off).  A regression in either half would either
+ * stop the farm too early or never stop it at all.
  */
 
 const assert = require('assert')
@@ -52,6 +52,39 @@ test('a missing grade is empty, not a false match', () => {
   assert.strictEqual(boss.readRank({}), '')
   assert.strictEqual(boss.readRank({ api_winrank: null }), '')
   assert.strictEqual(boss.readRank(null), '')
+})
+
+console.log('Boss 结果停止：Boss 节点识别')
+
+test('the client marks a boss cell with api_event_id 5 on map packets', () => {
+  assert.strictEqual(boss.BOSS_EVENT_ID, 5)
+  const at = boss.noteMap({
+    path: '/kcsapi/api_req_map/next',
+    body: { api_no: 12, api_event_id: 5 },
+  })
+  assert.deepStrictEqual({ cell: at.cell, boss: at.boss }, { cell: 12, boss: true })
+  assert.strictEqual(boss.bossHere(), true)
+})
+
+test('ordinary cells clear the flag, so a 道中 fight is never counted', () => {
+  boss.noteMap({ path: '/kcsapi/api_req_map/start', body: { api_no: 2, api_event_id: 3 } })
+  assert.strictEqual(boss.bossHere(), false)
+  boss.noteMap({ path: '/kcsapi/api_req_map/next', body: { api_no: 6, api_event_id: 0 } })
+  assert.strictEqual(boss.bossHere(), false)
+  // cell data is the other shape the client uses
+  boss.noteMap({
+    path: '/kcsapi/api_req_map/next',
+    body: { api_cell_data: { api_cell_id: 9, api_event_id: 5 } },
+  })
+  assert.strictEqual(boss.bossHere(), true)
+})
+
+test('unrelated packets leave the last cell alone; reset clears it for a new run', () => {
+  boss.noteMap({ path: '/kcsapi/api_req_map/next', body: { api_no: 12, api_event_id: 5 } })
+  assert.strictEqual(boss.noteMap({ path: '/kcsapi/api_req_sortie/battle', body: {} }), null)
+  assert.strictEqual(boss.bossHere(), true)
+  boss.resetPosition()
+  assert.strictEqual(boss.bossHere(), false)
 })
 
 console.log('Boss 结果停止：条件与次数')
@@ -119,25 +152,32 @@ test('the setting defaults to off', () => {
   assert.match(settingsSrc, /bossStop: \{ rank: 'off', count: 1 \}/)
 })
 
-test('the flow reads the rule and the grade from battleresult', () => {
+test('the flow reads the rule, subscribes to map packets and reads the grade from battleresult', () => {
   assert.match(sortieSrc, /bossWatch\.configure\(/)
-  assert.match(sortieSrc, /if \(RESULT_PATHS\.some[\s\S]{0,200}rank = bossWatch\.readRank\(detail\.body\)/)
-  assert.match(sortieSrc, /return \{ \.\.\.settled, entry: next\.state \}/, 'the grade reaches the node result')
+  assert.match(sortieSrc, /bossWatch\.install\(\)/)
+  assert.match(sortieSrc, /bossWatch\.resetPosition\(\)/)
+  assert.match(sortieSrc, /if \(RESULT_PATHS\.some[\s\S]{0,260}rank = bossWatch\.readRank\(detail\.body\)/)
+  assert.match(sortieSrc, /boss = bossWatch\.bossHere\(\) \|\| boss/)
+  assert.match(sortieSrc, /return \{ \.\.\.settled, entry: next\.state \}/, 'the flags reach the node result')
 })
 
-test('only the final fight of a run is counted', () => {
-  const portAt = sortieSrc.indexOf("if (battle.outcome === 'port')")
+test('the boss flag, not the last fight, decides what is counted', () => {
   const recordAt = sortieSrc.indexOf('bossWatch.record(')
-  const choiceAt = sortieSrc.indexOf("if (battle.outcome !== 'choice')")
-  assert.ok(portAt > 0 && recordAt > portAt && choiceAt > recordAt, 'recorded inside the port branch')
+  const portAt = sortieSrc.indexOf("if (battle.outcome === 'port')")
+  const dropAt = sortieSrc.indexOf('dropWatch.dropHit()')
+  assert.ok(recordAt > 0 && recordAt < portAt && recordAt < dropAt, 'decided before the run ends')
+  const body = sortieSrc.slice(recordAt - 300, recordAt + 200)
+  assert.match(body, /battle\.boss &&/, 'only a cell the client marked as boss')
   assert.doesNotMatch(sortieSrc, /bossWatch\.record\([\s\S]{0,120}boss: false/, 'never counts a normal node')
 })
 
-test('a satisfied rule reports bossStop instead of a plain port', () => {
+test('a satisfied rule reports bossStop and retreats only if a choice is still offered', () => {
   const at = sortieSrc.indexOf('bossWatch.record(')
-  const body = sortieSrc.slice(at, at + 900)
-  assert.match(body, /boss\.satisfied/, 'the decision uses the accumulated count')
+  const body = sortieSrc.slice(at, at + 1500)
+  assert.match(body, /bossResult\.satisfied/, 'the decision uses the accumulated count')
   assert.match(body, /action: 'bossStop'/, 'and reports the special action')
+  assert.match(body, /battle\.outcome === 'choice'/, 'retreat when 進撃/撤退 is still up')
+  assert.match(body, /SORTIE_UI\.retreat/, 'using the ordinary retreat button')
 })
 
 test('the engine switches the task off and clears progress', () => {
