@@ -44,8 +44,12 @@ function describe(sortie) {
     : ''
   const branch = sortie.branch && sortie.branch.enabled ? ' · 能動分歧' : ''
   const farm = sortie.autoResupply === false ? '' : ' · 自动补给'
+  const smokeNodes = (Array.isArray(sortie.nodes) ? sortie.nodes : [])
+    .map((entry, index) => (entry && entry.smoke === true ? index + 1 : 0))
+    .filter(Boolean)
+  const smoke = smokeNodes.length ? ` · 拉烟${smokeNodes.join('/')}` : ''
   return `${mapId} · 第${fleet}队 · ${formationNames[formation] || formation}` +
-    ` · ${runs || '∞'}次 · 士气≥${moraleMin}${dropTargets}${retreat}${bossStop}${rotation}${branch}${farm}`
+    ` · ${runs || '∞'}次 · 士气≥${moraleMin}${dropTargets}${retreat}${bossStop}${rotation}${branch}${farm}${smoke}`
 }
 
 /**

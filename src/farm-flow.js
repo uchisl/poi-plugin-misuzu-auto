@@ -29,9 +29,9 @@ const MATERIAL_MAP = { world: 2, mapIndex: 3 }
 
 const FARM_MAPS = {
   // 2-1: one road compass after 進撃, reload when the second appears.
-  spray: { ...FARM_MAP, key: 'spray', id: '2-1', label: '刷喷火', compassTaps: 1 },
-  // 2-4: two road compasses after 進撃, reload when the third appears.
-  material: { ...MATERIAL_MAP, key: 'material', id: '2-4', label: '刷资材', compassTaps: 2 },
+  spray: { ...FARM_MAP, key: 'spray', id: '2-1', label: '刷喷火', compassTaps: 1, smoke: false },
+  // 2-4: two road compasses after 進撃, reload when the third appears.  Smoke is always on here.
+  material: { ...MATERIAL_MAP, key: 'material', id: '2-4', label: '刷资材', compassTaps: 2, smoke: true },
 }
 
 /** Accept the task's short key, a raw map object, or nothing (the original 2-1 behaviour). */
@@ -39,7 +39,7 @@ function resolveMap(input) {
   if (!input) return FARM_MAPS.spray
   if (typeof input === 'string') return FARM_MAPS[input] || FARM_MAPS.spray
   if (typeof input === 'object' && Number.isFinite(Number(input.world))) {
-    return { ...input, key: input.key || 'custom', id: input.id || `${input.world}-${Number(input.mapIndex) + 1}`, label: input.label || '特殊出击', compassTaps: Number(input.compassTaps) || 1 }
+    return { ...input, key: input.key || 'custom', id: input.id || `${input.world}-${Number(input.mapIndex) + 1}`, label: input.label || '特殊出击', compassTaps: Number(input.compassTaps) || 1, smoke: input.smoke === true }
   }
   return FARM_MAPS.spray
 }
@@ -165,6 +165,8 @@ async function runOneCycle(map) {
     farmStop: true,
     farmCompassTaps: target.compassTaps,
     farmLabel: target.label,
+    // 2-4 always smokes; 2-1 explicitly stays smoke-free even if the ordinary sortie plan has ticks.
+    smoke: target.smoke,
     // The resupply and the 大破 checks stay on, exactly as on an ordinary sortie: the fleet still fights
     // the first node, and a damaged ship must not be dragged into another cycle.
     manual: false,

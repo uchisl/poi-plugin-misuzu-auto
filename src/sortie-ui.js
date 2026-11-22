@@ -62,6 +62,12 @@ const SORTIE_UI = {
   },
 
   /**
+   * 拉烟 button on the formation screen, to the left of 梯形阵.  Press it before the formation
+   * when the node calls for smoke; the client lights it up to confirm.
+   */
+  smoke: P(645, 520),
+
+  /**
    * The safe spot used to page through battle results.
    *
    * After a battle the client wants a few taps to walk through the result screens (the
@@ -200,7 +206,7 @@ function formationPoint(formationId) {
 /** Every key the flow needs before it will run a sortie at all. */
 function missing() {
   const out = []
-  for (const key of ['portSortie', 'sortie', 'mapDecide', 'start', 'advance', 'retreat', 'battleTap']) {
+  for (const key of ['portSortie', 'sortie', 'mapDecide', 'start', 'advance', 'retreat', 'battleTap', 'smoke']) {
     if (!SORTIE_UI[key]) out.push(key)
   }
   if (!SORTIE_UI.mapGrid.every(Boolean)) out.push('mapGrid')

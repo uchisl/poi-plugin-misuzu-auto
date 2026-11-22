@@ -173,6 +173,24 @@ function formationForNode(options = {}, node) {
   if (entry && Number(entry.formation) >= 1) return Number(entry.formation)
   return Number(options.formation) || 1
 }
+
+/**
+ * Should 拉烟 be pressed before the formation at this node?
+ *
+ * Normal sorties use the per-node tick (`sortie.nodes[n-1].smoke`).  A caller can force it on
+ * (2-4 刷资材 always smokes) or force it off (2-1 刷喷火 keeps its old no-smoke behaviour) with an
+ * explicit `options.smoke`; that override wins over the saved plan.
+ *
+ * @param {{nodes?: Array, smoke?: boolean}} options
+ * @param {number} node 1-based battle node
+ * @returns {boolean}
+ */
+function smokeForNode(options = {}, node) {
+  if (options.smoke === true) return true
+  if (options.smoke === false) return false
+  const entry = (options.nodes || [])[Number(node) - 1]
+  return !!(entry && entry.smoke === true)
+}
 /**
  * Should the sortie be started at all?
  *
@@ -206,4 +224,4 @@ function decideBeforeSortie(input = {}) {
   return { action: 'sortie', reason: '条件满足，出击' }
 }
 
-module.exports = { BATTLE, MAX_BATTLE_NODES, NIGHT_POLICY, decideAfterBattle, decideNightFight, decideBeforeSortie, formationForNode }
+module.exports = { BATTLE, MAX_BATTLE_NODES, NIGHT_POLICY, decideAfterBattle, decideNightFight, decideBeforeSortie, formationForNode, smokeForNode }

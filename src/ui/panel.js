@@ -1249,7 +1249,7 @@ function SortieTab({ status }) {
   const NODE_ROWS = 6
   const nodePlan = Array.from({ length: NODE_ROWS }, (_, index) => {
     const entry = (sortie.nodes || [])[index] || {}
-    return { formation: Number(entry.formation) || 1, night: entry.night === true }
+    return { formation: Number(entry.formation) || 1, night: entry.night === true, smoke: entry.smoke === true }
   })
   /** Patch one node, copying the other five through unchanged. */
   function setNode(index, changes) {
@@ -1771,8 +1771,8 @@ function SortieTab({ status }) {
       h(
         Hint,
         null,
-        '每个战斗节点单独选择阵型和是否进夜战。夜战默认不勾选——要不要打由地图决定，' +
-          '猜错不是浪费弹药就是漏掉击杀，所以这里不做预设。大破时无论勾选与否都不会进夜战。',
+        '每个战斗节点单独选择阵型、是否进夜战和是否拉烟。勾选拉烟时，插件会先点阵型界面上的' +
+          '拉烟按钮（645,520）再点阵型；夜战和拉烟默认都不勾选，要不要用由地图决定。',
       ),
       h('table', { style: { width: '100%', fontSize: 12, borderCollapse: 'collapse', marginTop: 6 } },
         h(
@@ -1784,6 +1784,7 @@ function SortieTab({ status }) {
             h('th', { style: { textAlign: 'left', padding: '2px 4px' } }, '节点'),
             h('th', { style: { textAlign: 'left', padding: '2px 4px' } }, '阵型'),
             h('th', { style: { textAlign: 'center', padding: '2px 4px' } }, '夜战'),
+            h('th', { style: { textAlign: 'center', padding: '2px 4px' } }, '拉烟'),
           ),
         ),
         h(
@@ -1806,6 +1807,12 @@ function SortieTab({ status }) {
                 h(Switch, {
                   checked: entry.night === true,
                   onChange: value => setNode(index, { night: value }),
+                }),
+              ),
+              h('td', { style: { padding: '2px 4px', textAlign: 'center' } },
+                h(Switch, {
+                  checked: entry.smoke === true,
+                  onChange: value => setNode(index, { smoke: value }),
                 }),
               ),
             ),

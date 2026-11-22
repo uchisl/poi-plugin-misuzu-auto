@@ -635,6 +635,23 @@ async function chooseFormation(formationId, options = {}) {
 }
 
 /**
+ * Press 拉烟 on the formation screen, then give the client a moment to light it up.
+ *
+ * It has to happen before the formation is chosen: pressing a formation closes this screen, and the
+ * button is only offered while it is up.  The click is deliberately a plain fixed coordinate — the
+ * button does not move, and the player measured it at (645,520) in the 1200x720 game space.
+ */
+async function useSmoke() {
+  const point = sortieUi.SORTIE_UI.smoke
+  if (!point) return { ok: false, reason: '缺少拉烟坐标' }
+  await tap({ gx: point.gx, gy: point.gy }, '拉烟')
+  // The smoke icon animates on.  A short beat keeps the following formation press from landing in the
+  // middle of that animation.
+  await pacing.pause(600)
+  return { ok: true }
+}
+
+/**
  * Walk through the battle-result screens until 進撃/撤退 is offered.
  *
  * The result sequence is entered by tapping a harmless spot any number of times; what
@@ -1086,9 +1103,16 @@ async function playNode(deckId, options = {}) {
       // The formation is chosen per node: the first node of a map is usually cleared with 単縦,
       // while a boss node may want something else, so reading it from the plan is what lets one
       // run use different formations at different points.
-      const formationId = sortiePlan.formationForNode(options, Number(options.node) || 1)
+      const nodeNumber = Number(options.node) || 1
+      const formationId = sortiePlan.formationForNode(options, nodeNumber)
       const spot = sortieUi.SORTIE_UI.formations[formationId] || sortieUi.SORTIE_UI.formations[1]
       const name = (sortieUi.FORMATION_NAMES && sortieUi.FORMATION_NAMES[formationId]) || `阵型 ${formationId}`
+      // 拉烟 is only offered on this screen, so it has to be pressed before the formation closes it.
+      if (sortiePlan.smokeForNode(options, nodeNumber)) {
+        // eslint-disable-next-line no-await-in-loop
+        const smoke = await useSmoke()
+        if (!smoke.ok) log.warn(`第 ${nodeNumber} 点拉烟失败：${smoke.reason || '未知原因'}，继续选择阵型`)
+      }
       // eslint-disable-next-line no-await-in-loop
       await tap({ gx: spot.gx, gy: spot.gy }, `阵型「${name}」`)
       // eslint-disable-next-line no-await-in-loop
@@ -1541,6 +1565,7 @@ module.exports = {
   formationPrompt,
   FORMATION_PROMPT_SCORE,
   chooseFormation,
+  useSmoke,
   settleBattle,
   playNode,
   waitForFormationOrBattle,

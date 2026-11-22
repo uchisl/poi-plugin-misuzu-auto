@@ -279,22 +279,22 @@ const DEFAULTS = {
     /**
      * Per-node plan, one entry per battle node, in visit order.
      *
-     * Each node carries its own formation and its own night-battle switch, because the right
+     * Each node carries its own formation, night-battle switch and 拉烟 switch, because the right
      * answer changes as a run goes on: the first node is worth leaving cheaply, the boss node is
      * worth a night battle and the best formation for it.  Six entries covers ordinary maps —
      * measured assumption, not a rule: almost nothing runs past six fights.
      *
-     * `night` is deliberately not defaulted to `true` anywhere.  Whether to take a night battle
-     * depends on the map and on what the run is for, and a wrong guess either wastes ammunition or
-     * skips a kill, so it is the player's call every time.
+     * `night` and `smoke` are deliberately not defaulted to `true` anywhere.  Whether to take a
+     * night battle or burn smoke depends on the map and on what the run is for, and a wrong guess
+     * either wastes ammunition or skips a kill, so it is the player's call every time.
      */
     nodes: [
-      { formation: 1, night: false },
-      { formation: 1, night: false },
-      { formation: 1, night: false },
-      { formation: 1, night: false },
-      { formation: 1, night: false },
-      { formation: 1, night: false },
+      { formation: 1, night: false, smoke: false },
+      { formation: 1, night: false, smoke: false },
+      { formation: 1, night: false, smoke: false },
+      { formation: 1, night: false, smoke: false },
+      { formation: 1, night: false, smoke: false },
+      { formation: 1, night: false, smoke: false },
     ],
     /** how many of the six entries are actually used before the run stops */
     nodeBudget: 6,
