@@ -126,19 +126,24 @@ test('a grade rule only counts that grade and stops at the requested count', () 
   assert.strictEqual(boss.hit().label, 'S胜')
 })
 
-test('a grade rule is exact: S never counts towards A (or B)', () => {
+test('grades are inclusive: S counts towards A and B, A towards B', () => {
   boss.configure({ rank: 'A', count: 5 })
-  for (let i = 0; i < 10; i += 1) {
-    const result = boss.record({ rank: 'S', boss: true })
-    assert.strictEqual(result.counted, false, 'an S rank is not an A rank')
-    assert.strictEqual(result.hits, 0, 'the A counter stays empty')
-  }
-  assert.strictEqual(boss.record({ rank: 'B', boss: true }).counted, false)
-  assert.strictEqual(boss.hit(), null, 'ten S ranks must not stop an A×5 farm')
-  assert.strictEqual(boss.record({ rank: 'A', boss: true }).hits, 1)
-  for (let i = 0; i < 4; i += 1) boss.record({ rank: 'A', boss: true })
+  assert.strictEqual(boss.record({ rank: 'S', boss: true }).counted, true, 'S satisfies A胜')
+  assert.strictEqual(boss.record({ rank: 'A', boss: true }).hits, 2, 'both grades share one counter')
+  assert.strictEqual(boss.record({ rank: 'B', boss: true }).counted, false, 'B is below A')
+  assert.strictEqual(boss.record({ rank: 'C', boss: true }).counted, false)
+  for (let i = 0; i < 3; i += 1) boss.record({ rank: 'S', boss: true })
   assert.strictEqual(boss.snapshot().hits, 5)
-  assert.strictEqual(boss.hit().hits, 5, 'only the fifth A rank satisfies A×5')
+  assert.strictEqual(boss.hit().hits, 5, 'five A-or-better victories stop the farm')
+  boss.configure({ rank: 'B', count: 1 })
+  for (const grade of ['B', 'A', 'S']) {
+    boss.reset()
+    assert.strictEqual(boss.record({ rank: grade, boss: true }).counted, true, `${grade} satisfies B胜`)
+  }
+  boss.reset()
+  boss.configure({ rank: 'S', count: 1 })
+  assert.strictEqual(boss.record({ rank: 'A', boss: true }).counted, false, 'S胜 is strict')
+  assert.strictEqual(boss.record({ rank: 'S', boss: true }).counted, true)
   boss.reset()
 })
 
@@ -213,7 +218,7 @@ test('the panel exposes the four conditions and a count', () => {
     assert.ok(panelSrc.includes(`label: '${label}'`), `dropdown has ${label}`)
   }
   assert.match(panelSrc, /已达成 \$\{Number\(bossProgress\.hits\)/)
-  assert.ok(panelSrc.includes('S胜不会计入A胜'), 'the panel spells out exact rank matching')
+  assert.ok(panelSrc.includes('B胜含B/A/S，A胜含A/S，S胜只算S'), 'the panel spells out inclusive ranks')
 })
 
 test('the saved-preset summary mentions the rule', () => {

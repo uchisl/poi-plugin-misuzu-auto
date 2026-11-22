@@ -157,11 +157,20 @@ function configure(cfg) {
   return snapshot()
 }
 
-/** Does one grade satisfy the configured condition? */
+/**
+ * Does one grade satisfy the configured condition?
+ *
+ * Grades are inclusive: S counts towards A and B, A towards B.  Asking for "A胜×5" means five
+ * *at least A* victories, so an S victory is progress too.  Only "S胜" is a strict test, and
+ * "到达" ignores the grade entirely.
+ */
+const RANK_ORDER = ['E', 'D', 'C', 'B', 'A', 'S']
 function matches(rank) {
   if (rule.rank === 'off') return false
   if (rule.rank === 'arrive') return true
-  return String(rank || '').toUpperCase() === rule.rank
+  const got = RANK_ORDER.indexOf(String(rank || '').toUpperCase())
+  const need = RANK_ORDER.indexOf(rule.rank)
+  return got >= 0 && got >= need
 }
 
 /**
