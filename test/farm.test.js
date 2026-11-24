@@ -216,6 +216,17 @@ test('a formation screen after 進撃 reloads at once', () => {
   )
 })
 
+test('a compass timeout reloads instead of falling back to the ordinary sortie', () => {
+  const sf = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  const at = sf.indexOf('if (options.farmStop)')
+  const body = sf.slice(at, at + 3000)
+  assert.match(body, /if \(dial\.ok\)/, 'the happy path is still here')
+  assert.match(body, /等待罗盘超时/, 'the timeout is reported')
+  assert.match(body, /action: 'reload'/, 'and it asks the engine to reload')
+  assert.match(body, /compassTimeout: true/, 'marked as a timeout, not a banked resource point')
+  assert.ok(!/按普通流程继续/.test(body), 'it no longer taps its way through an unreadable screen')
+})
+
 test('a farm cycle clears a covering expedition report before looking at the port', () => {
   const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
   const at = ff.indexOf('async function runOneCycle')

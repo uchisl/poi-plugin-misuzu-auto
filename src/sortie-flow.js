@@ -1644,7 +1644,21 @@ async function runSortie(options = {}) {
             compassDials: dial.dials,
           }
         }
-        log.warn(`${options.farmLabel || '特殊出击'}没有走到资源点（${dial.reason || '超时'}），按普通流程继续`)
+        // A long wait with no dial means the run is off the expected road — the client is parked on a
+        // screen this flow cannot read, or it walked into a fight.  Continuing the ordinary sortie from
+        // here used to tap 進撃 / 撤退 at whatever was underneath, which is exactly the state a reload
+        // is meant to escape.  The reward may not have been banked, but reloading still takes the fleet
+        // home safely and the next cycle starts clean.
+        log.warn(`${options.farmLabel || '特殊出击'}等待罗盘超时（${dial.reason || '超时'}），直接重新载入游戏`)
+        return {
+          ok: true,
+          action: 'reload',
+          reason: `${options.farmLabel || '特殊出击'}：${dial.reason || '长时间没有检测到罗盘'}，重新载入游戏`,
+          nodes: node,
+          trail,
+          ships: battle.ships,
+          compassTimeout: true,
+        }
       }
     }
 
