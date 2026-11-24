@@ -158,6 +158,27 @@ async function waitForLogin() {
 }
 
 /**
+ * Give the pending expedition work the time between two farm cycles.
+ *
+ * This flow owns the engine's single-action lock for a whole run, so an expedition returning mid-cycle
+ * used to wait until the player stopped farming — and its report page stayed over the port, swallowing
+ * the next 補給 press.  The engine already knows how to refresh, collect and dispatch; ask it to run just
+ * those three tasks here instead of duplicating their rules.  The farm flow is still `running`, so no
+ * scheduler tick can start another sortie in the middle of the window.
+ */
+async function yieldToExpedition() {
+  const engine = require('./engine').engine
+  const result = await engine
+    .runExpeditionGap()
+    .catch(err => ({ ran: [], reason: err && err.message ? err.message : String(err) }))
+  if (result && result.reason) log.debug(`远征间隙未处理：${result.reason}`)
+  if (result && result.ran && result.ran.length) {
+    log.info(`特殊出击间隙已处理远征：${result.ran.join('、')}`)
+  }
+  return result
+}
+
+/**
  * Run one cycle: sortie, stop at the compass, reload, log back in.
  *
  * @returns {Promise<{ok: boolean, action?: string, reason?: string}>}
@@ -168,21 +189,20 @@ async function runOneCycle(map) {
 
   // The client has to be on the port before a sortie can begin; after a reload it is not.
   const expeditionFlow = require('./expedition-flow')
+
+  // Clear whatever the port is wearing *before* asking whether it is showing.
+  //
+  // A fleet that came home during the previous cycle leaves its full-screen report over the port, and
+  // `portIsShowing()` cannot see through it — measured: the flow called 母港 at a report page, failed to
+  // recognise the port, and stayed stuck there while the next retry did the same.  Asking a template
+  // first is no help either: the result-page patch only knows one expedition's artwork.  So tap the
+  // harmless blank spot unconditionally, then let the navigation see a clean port.
+  await expeditionFlow.clearPortOverlays({ knownCovered: true, tries: 6 }).catch(() => {})
+
   if (!(await expeditionFlow.portIsShowing().catch(() => false))) {
     const home = await expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err.message }))
     if (!home.ok) return { ok: false, reason: `回到母港失败：${home.reason || ''}` }
   }
-
-  // Clear whatever the port is wearing before aiming at its buttons.
-  //
-  // A fleet that came home during the reload leaves its report on the port, and the report swallows the
-  // next press aimed at 補給 — which is exactly how a cycle died at 22:09: "点击「補給」后仍停在母港".
-  // The task's own priority means the expedition flows will collect that report, but they are held off
-  // while this flow is busy, so the report is still there when the cycle resumes.
-  //
-  // Passing `knownCovered` skips the "is anything there?" question, which no template can answer for an
-  // expedition whose artwork it was not cut from.
-  await expeditionFlow.clearPortOverlays({ knownCovered: true }).catch(() => {})
 
   const ran = await sortieFlow.runSortie({
     world: target.world,
@@ -294,15 +314,18 @@ async function runFarm(options = {}) {
         return { ok: false, reason: outcome.reason, cycles }
       }
 
+      // The port is free for a moment: let the engine's expedition refresh / recall / dispatch tasks
+      // run here.  Otherwise a fleet returning during the cycle sits with its report over the port and
+      // is never sent out again until the player stops farming.
+      // eslint-disable-next-line no-await-in-loop
+      await yieldToExpedition()
+
       if (outcome.action === 'retreat') {
-        // The fleet is home but damaged, and this flow holds the client for the whole of its cycle — so
-        // the engine's `sortie-repair` task is held off too.  Without a pause here the next cycle starts
-        // immediately, `runSortie` refuses on the same damage, and the two spin against each other.
-        //
-        // The wait is what gives the repair a chance to happen between cycles: this flow stops calling
-        // itself busy, the engine's next tick picks up `sortie-repair` (priority 12, above this one), and
-        // the cycle after that sails with a whole fleet.
-        log.info('撤退后交给修理流程处理，等待后继续')
+        // The fleet is home but damaged, and this flow still holds the engine's lock between cycles.
+        // Without a pause here the next cycle starts immediately, `runSortie` refuses on the same
+        // damage, and the two spin against each other.  The wait gives the game time to repair; if the
+        // ship is still unfit, the next cycle's own pre-sortie repair rule handles it.
+        log.info('撤退后等待修复，再继续下一轮')
         // eslint-disable-next-line no-await-in-loop
         await pacing.pause(RETREAT_HOLD_MS)
         continue
@@ -334,6 +357,7 @@ module.exports = {
   requestStop,
   status,
   waitForLogin,
+  yieldToExpedition,
   runOneCycle,
   runFarm,
 }

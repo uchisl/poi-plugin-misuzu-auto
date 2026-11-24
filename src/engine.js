@@ -297,40 +297,7 @@ class Engine {
     }
 
 
-    const now = Date.now()
-    // The login check needs a screenshot, so it is resolved *before* the (purely
-    // synchronous) task evaluation and handed in as a plain boolean.  Leaving it as
-    // an async getter would make `!ctx.gameNotStarted()` test a Promise — always
-    // truthy — and the game-start task would fire forever.
-    const notStarted = await expeditionFlow.gameNotStarted().catch(() => false)
-    const proposals = evaluateAll({
-      settings: cfg,
-      counters: this.counters,
-      now,
-      state: { sparkleBusy: Boolean(this.sparkleActive) || sparkleFlow.isBusy() },
-      // tasks can ask whether the anchors their flow needs are calibrated, so they
-      // only propose an anchor-driven action when it can actually run
-      anchorsReady: name => uiAnchors.ready(name),
-      gameNotStarted: notStarted,
-      // The formation flow needs no calibrated anchors: every position it uses was
-      // measured from the client, and it verifies each placement against poi's data.
-      // The flag exists so the old "write a draft and let the player apply it"
-      // behaviour still applies if the flow is ever disabled.
-      formationReady: true,
-      // Same idea for quests: the quest screen's layout is fixed and measured, and what
-      // each row holds is read from the client rather than off the screen, so no anchors
-      // have to be calibrated for it either.
-      questReady: true,
-      // The sortie flow uses measured coordinates too, and refuses to run if any are
-      // missing, so it needs no calibration of its own.
-      sortieReady: true,
-      // 刷闪 drives 1-1 through the same sortie flow, so it needs no calibration either.
-      sparkleReady: true,
-      // "already told the user about this" sets, so a permanently failing deck does
-      // not repeat the same warning every tick
-      warned: this.warned,
-      composeWarned: this.composeWarned,
-    }).filter(proposal => (this.cooldowns[proposal.taskId] || 0) <= now)
+    const { proposals } = await this.collectProposals()
 
     this.lastProposal = proposals[0] || null
     this.notify()
@@ -367,6 +334,82 @@ class Engine {
 
     const proposal = proposals[0]
     await this.runProposal(proposal)
+  }
+
+  /**
+   * Evaluate the task list once, with the same context for the normal tick and for the expedition
+   * window a farm cycle hands over.  The login check needs a screenshot, so it is resolved *before*
+   * the (purely synchronous) evaluation and handed in as a plain boolean.
+   */
+  async collectProposals() {
+    const cfg = settings.get()
+    const now = Date.now()
+    const notStarted = await expeditionFlow.gameNotStarted().catch(() => false)
+    const proposals = evaluateAll({
+      settings: cfg,
+      counters: this.counters,
+      now,
+      state: { sparkleBusy: Boolean(this.sparkleActive) || sparkleFlow.isBusy() },
+      // tasks can ask whether the anchors their flow needs are calibrated, so they
+      // only propose an anchor-driven action when it can actually run
+      anchorsReady: name => uiAnchors.ready(name),
+      gameNotStarted: notStarted,
+      // The formation flow needs no calibrated anchors: every position it uses was
+      // measured from the client, and it verifies each placement against poi's data.
+      // The flag exists so the old "write a draft and let the player apply it"
+      // behaviour still applies if the flow is ever disabled.
+      formationReady: true,
+      // Same idea for quests: the quest screen's layout is fixed and measured, and what
+      // each row holds is read from the client rather than off the screen, so no anchors
+      // have to be calibrated for it either.
+      questReady: true,
+      // The sortie flow uses measured coordinates too, and refuses to run if any are
+      // missing, so it needs no calibration of its own.
+      sortieReady: true,
+      // 刷闪 drives 1-1 through the same sortie flow, so it needs no calibration either.
+      sparkleReady: true,
+      // "already told the user about this" sets, so a permanently failing deck does
+      // not repeat the same warning every tick
+      warned: this.warned,
+      composeWarned: this.composeWarned,
+    }).filter(proposal => (this.cooldowns[proposal.taskId] || 0) <= now)
+    return { proposals, notStarted }
+  }
+
+  /**
+   * The short window between two 特殊出击 cycles.
+   *
+   * A farm loop reloads the client and can run for hours; while it owns the engine's single-action
+   * lock, an expedition that comes home just sits there with its report covering the port.  The farm
+   * flow calls this after every cycle, while it has paused but not released its own lock, so the
+   * ordinary expedition tasks get to refresh, collect and dispatch before the next sortie starts.
+   * Everything goes through `runProposalInner` — the same flow, cooldowns and error handling as a
+   * normal tick — but the engine's `flowBusy` gate stays held by the farm flow, so no tick can slip in
+   * and start a second action.  刷闪, 编队 and other port-driving tasks are deliberately excluded.
+   */
+  async runExpeditionGap() {
+    if (!settings.get().master) return { ran: [], reason: '总开关已关闭' }
+    if (sortieFlow.isBusy() || sortieFlow.currentSortieDeck()) {
+      return { ran: [], reason: '舰队出击中' }
+    }
+    if (expeditionFlow.isBusy()) return { ran: [], reason: '远征流程进行中' }
+
+    const { proposals, notStarted } = await this.collectProposals()
+    if (notStarted) return { ran: [], reason: '游戏尚未进入' }
+
+    const gapTasks = new Set(['expedition-refresh', 'expedition-recall', 'expedition-dispatch'])
+    const todo = proposals.filter(proposal => gapTasks.has(proposal.taskId))
+    const ran = []
+    for (const proposal of todo) {
+      // each flow reads the live settings too, so a switch flipped mid-window stops the rest
+      if (!settings.get().master) break
+      if (Date.now() < this.backoffUntil) break
+      if (expeditionFlow.isBusy()) break
+      // eslint-disable-next-line no-await-in-loop
+      await this.runProposalInner(proposal)
+      ran.push(proposal.taskId)
+    }
+    return { ran }
   }
 
   async runProposal(proposal) {

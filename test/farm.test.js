@@ -216,6 +216,46 @@ test('a formation screen after 進撃 reloads at once', () => {
   )
 })
 
+test('a farm cycle clears a covering expedition report before looking at the port', () => {
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  const at = ff.indexOf('async function runOneCycle')
+  const body = ff.slice(at, ff.indexOf('async function runFarm', at))
+  const clearAt = body.indexOf('clearPortOverlays(')
+  const portAt = body.indexOf('await expeditionFlow.portIsShowing()')
+  assert.ok(clearAt > 0 && portAt > clearAt, 'the taps happen before the port test')
+  assert.match(body.slice(clearAt, clearAt + 160), /knownCovered: true/, 'blind taps, for artwork no template knows')
+  assert.match(body.slice(clearAt, clearAt + 160), /tries: 6/, 'enough taps for a full-screen report')
+})
+
+test('the engine has an expedition-only window for the farm gap', () => {
+  const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+  const at = engine.indexOf('async runExpeditionGap()')
+  assert.ok(at > 0, 'the window exists')
+  const body = engine.slice(at, engine.indexOf('async runProposal(proposal)', at))
+  assert.match(body, /collectProposals\(\)/, 'it uses the same task evaluation as a normal tick')
+  assert.match(body, /'expedition-refresh'/, 'refresh is included')
+  assert.match(body, /'expedition-recall'/, 'report collection is included')
+  assert.match(body, /'expedition-dispatch'/, 'dispatch is included')
+  assert.ok(!/expedition-sparkle/.test(body), 'sparkling never hijacks the gap')
+  assert.match(body, /runProposalInner\(proposal\)/, 'the normal flow and cooldowns are reused')
+  assert.ok(!/flowBusy = false/.test(body), 'the farm flow keeps its exclusive lock')
+  assert.match(body, /Date\.now\(\) < this\.backoffUntil/, 'an error stops the rest of the window')
+})
+
+test('the farm loop hands every between-cycle gap to the expedition tasks', () => {
+  const ff = fs.readFileSync(path.join(SRC, 'farm-flow.js'), 'utf8')
+  const helperAt = ff.indexOf('async function yieldToExpedition()')
+  assert.ok(helperAt > 0, 'the helper exists')
+  const helper = ff.slice(helperAt, ff.indexOf('async function runOneCycle', helperAt))
+  assert.match(helper, /engine\s*\.runExpeditionGap\(\)/, 'it calls the engine window')
+  const loopAt = ff.indexOf('async function runFarm')
+  const loop = ff.slice(loopAt, ff.indexOf('module.exports', loopAt))
+  const yieldAt = loop.indexOf('await yieldToExpedition()')
+  assert.ok(yieldAt > 0, 'the loop yields')
+  assert.ok(loop.indexOf('lastOutcome = outcome') < yieldAt, 'only after a successful cycle')
+  assert.ok(yieldAt < loop.indexOf("outcome.action === 'retreat'"), 'including after a retreat')
+})
+
 test('the engine picks the map from the proposal and counts material cycles', () => {
   const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
   assert.match(engine, /flow\.type === 'farmMaterials'/)
