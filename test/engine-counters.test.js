@@ -77,6 +77,23 @@ test('a wanted drop switches sortie automation off', () => {
   assert.match(body, /enabled:\s*false/)
 })
 
+test('a reached run budget switches sortie and both special sorties off', () => {
+  const body = flowSuccessPath()
+  assert.match(body, /disableIfFinished\('sortie', this\.counters\.sortieRuns/)
+  assert.match(body, /disableIfFinished\(\s*'farm',\s*this\.counters\.farmCycles/)
+  assert.match(body, /disableIfFinished\(\s*'farmMaterials',\s*this\.counters\.materialCycles/)
+  assert.match(body, /liveCfg\.sortie\.runs/)
+  assert.match(body, /liveCfg\.farm\.maxCycles/)
+  assert.match(body, /liveCfg\.farmMaterials\.maxCycles/)
+
+  const helperAt = engineSrc.indexOf('disableIfFinished(taskId, done, wanted, label)')
+  assert.ok(helperAt > 0, 'one shared helper closes a finished task')
+  const helper = engineSrc.slice(helperAt, engineSrc.indexOf('Log what one sparkle run achieved', helperAt))
+  assert.match(helper, /wanted > 0/, 'an unlimited budget keeps running')
+  assert.match(helper, /done < wanted/, 'and an unfinished budget keeps running')
+  assert.match(helper, /\[taskId\]: \{ \.\.\.current\[taskId\], enabled: false \}/, 'it clears the right switch')
+})
+
 test('the sortie task reads the run limit from the counter the engine bumps', () => {
   assert.match(tasksSrc, /ctx\.counters\.sortieRuns >= runs/)
   assert.match(tasksSrc, /counters\.sortieRuns \+ 1/)

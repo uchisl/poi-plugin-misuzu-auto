@@ -561,6 +561,29 @@ class Engine {
           this.counters.materialCycles += Number(result.cycles) || 0
         }
         if (isSparkle) this.reportSparkle(proposal)
+        // A configured run budget is a goal, not a pause.  The task stops proposing when the counter
+        // reaches it, but the switch stayed on and the panel kept showing 启用 — turning the switch off
+        // here makes the completion visible and matches what the drop and Boss rules already do.
+        const liveCfg = settings.get()
+        if (proposal.taskId === 'sortie') {
+          this.disableIfFinished('sortie', this.counters.sortieRuns, Number(liveCfg.sortie.runs) || 0, '周回出击')
+        }
+        if (proposal.taskId === 'farm') {
+          this.disableIfFinished(
+            'farm',
+            this.counters.farmCycles,
+            Number(liveCfg.farm && liveCfg.farm.maxCycles) || 0,
+            '刷喷火',
+          )
+        }
+        if (proposal.taskId === 'farmMaterials') {
+          this.disableIfFinished(
+            'farmMaterials',
+            this.counters.materialCycles,
+            Number(liveCfg.farmMaterials && liveCfg.farmMaterials.maxCycles) || 0,
+            '刷资材',
+          )
+        }
         // A wanted drop ends the sortie task.  The flow has already retreated and come home; leaving
         // the switch on made the very next tick propose another sortie, so the player kept farming
         // long after the ship was in the dock.  Switch automation off and say why in the log.
@@ -626,6 +649,29 @@ class Engine {
       if (isSparkle) this.sparkleActive = false
     }
     this.notify()
+  }
+
+  /**
+   * Switch a task off once its configured run budget has been reached.
+   *
+   * The task itself declines to propose more work at that point, which stops the clicks but leaves the
+   * panel's 启用 switch lit.  Clearing it here makes "done" unambiguous and stops a later cooldown from
+   * appearing to restart a finished task.
+   *
+   * @param {string} taskId settings key to clear
+   * @param {number} done what the engine counted
+   * @param {number} wanted 0 means unlimited
+   * @param {string} label log label
+   * @returns {boolean}
+   */
+  disableIfFinished(taskId, done, wanted, label) {
+    if (!(wanted > 0) || done < wanted) return false
+    log.info(`${label}已完成 ${done} 次，已自动关闭开关`)
+    settings.update(current => ({
+      ...current,
+      [taskId]: { ...current[taskId], enabled: false },
+    }))
+    return true
   }
 
   /**
