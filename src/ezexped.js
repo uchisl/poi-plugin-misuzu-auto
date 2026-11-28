@@ -58,8 +58,22 @@ const STYPE_BY_ABBR = {
   AS: [20],
   AR: [19],
 }
-/** `DDorDE` is a pseudo type used by the game's own requirement text. */
-const COMPOSITE = { DDorDE: [2, 1], DDorCL: [2, 3], CVorCVL: [11, 7, 18] }
+/**
+ * Pseudo types ezexped defines in `estype.es` beyond a single api_stype.
+ *
+ * `CVLike` / `SSLike` are the ones that bit expedition 35 (`CVLike:2, CA:1,
+ * DD:1`): with `CVLike` unresolved the solver had no eligible carrier, so it
+ * dropped the composition option and filled all six slots with destroyers.
+ * Keep every member here in api_stype terms — the same numbers `stypes.json`
+ * uses — so both the requirement check and the solver accept them.
+ */
+const COMPOSITE = {
+  DDorDE: [2, 1],
+  DDorCL: [2, 3],
+  CVorCVL: [11, 7, 18],
+  CVLike: [11, 7, 16, 18], // CV, CVL, AV, CVB — ezexped's CVLike
+  SSLike: [13, 14], // SS, SSV — ezexped's SSLike
+}
 
 let cache = null
 let failure = null

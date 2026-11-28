@@ -25,12 +25,16 @@ const STYPE_ABBR = {}
 for (const key of Object.keys(STYPE)) STYPE_ABBR[STYPE[key]] = key
 const daihatsuShips = require('./data/daihatsu-ships')
 
-/** Types that satisfy a combined requirement like `DDorDE`. */
-const COMPOSITE_MEMBERS = {
-  DDorDE: [2, 1],
-  DDorCL: [2, 3],
-  CVorCVL: [11, 7, 18],
-}
+/**
+ * Types that satisfy a combined/pseudo requirement like `DDorDE` or `CVLike`.
+ *
+ * Single source of truth is `ezexped.COMPOSITE`: it is the same table the
+ * requirement check uses, so the solver can no longer disagree with validation
+ * about which ships are eligible.  The old local copy omitted `CVLike`, so
+ * expedition 35 (`CVLike:2, CA:1, DD:1`) had no eligible carrier and was filled
+ * with six destroyers.
+ */
+const COMPOSITE_MEMBERS = require('./ezexped').COMPOSITE
 
 /** Preferred order when filling spare slots. */
 const FILLER_PREFERENCE = [STYPE.DD, STYPE.DE, STYPE.CL, STYPE.CT, STYPE.CAV, STYPE.CA, STYPE.CVL, STYPE.CV, STYPE.BB, STYPE.AV, STYPE.LHA, STYPE.SS]
