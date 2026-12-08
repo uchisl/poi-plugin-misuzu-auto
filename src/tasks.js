@@ -487,6 +487,11 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     evaluate(ctx) {
       const cfg = ctx.settings.quest
       if (!cfg.enabled) return null
+      // While the 開發/建造 chain runs it owns the quest screen: it accepts Fd1–Fd5 itself and has to
+      // get those rows first, so the general pass stands aside rather than taking other dailies ahead
+      // of it.
+      const craft = ctx.settings.dailyCraft
+      if (craft && craft.enabled) return null
       if (!ctx.questReady) return null
 
       const quests = questData.known()

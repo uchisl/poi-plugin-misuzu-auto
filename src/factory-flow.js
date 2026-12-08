@@ -120,6 +120,8 @@ async function goToFactory() {
 async function develop(options = {}) {
   const concentrated = options.concentrated === true
   const timeoutMs = Number(options.timeoutMs) || 20000
+  const entered = await goToFactory()
+  if (!entered.ok) return entered
   await tap(UI.hub.develop, '「開発」')
   await pacing.pause(1500)
   if (concentrated) {
@@ -146,6 +148,8 @@ async function construct(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 20000
   const free = freeDockIndex()
   if (free < 0) return { ok: false, reason: '没有空闲建造渠' }
+  const entered = await goToFactory()
+  if (!entered.ok) return entered
   const point = UI.docks[free] || UI.docks[0]
   await tap(point, `建造渠 ${free + 1}「選択」`)
   await pacing.pause(1500)
@@ -173,6 +177,8 @@ async function construct(options = {}) {
 async function scrapNewest(count, options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 20000
   const n = Math.max(1, Math.min(10, Number(count) || 2))
+  const entered = await goToFactory()
+  if (!entered.ok) return entered
   await tap(UI.hub.scrapShips, '「解体」')
   await pacing.pause(1800)
   // Re-assert the 新着順 order; pressing the header is idempotent when it is already NEW.
@@ -212,18 +218,45 @@ function questByNo(no) {
 /** Accept one quest by number, then leave the quest screen. */
 async function acceptByNo(no) {
   const questFlow = require('./quest-flow')
+  const questData = require('./quest-data')
   const fresh = await questFlow.refreshQuestList()
   if (!fresh.ok) return { ok: false, reason: fresh.reason }
   const quest = questByNo(no)
   if (!quest) return { ok: false, reason: `未知任务 #${no}` }
+  // State first: pressing a row that is already in progress (or gone) is how the flow used to
+  // accept an unrelated quest — the old code fell back to row 0 when the index was missing.
+  const found = fresh.quests.find(item => Number(item.no) === Number(no))
+  if (!found) {
+    await questFlow.leaveQuestScreen()
+    return { ok: false, reason: `任务列表里没有 #${no}` }
+  }
+  const state = Number(found.state)
+  if (state === questData.STATE.IN_PROGRESS) {
+    await questFlow.leaveQuestScreen()
+    return { ok: true, skipped: 'in-progress' }
+  }
+  if (state === questData.STATE.COMPLETED) {
+    await questFlow.leaveQuestScreen()
+    return { ok: true, skipped: 'completed' }
+  }
   const spot = questFlow.locate(fresh.quests, quest)
-  if (!spot) return { ok: false, reason: `任务列表里没有 #${no}` }
+  if (!spot) {
+    await questFlow.leaveQuestScreen()
+    return { ok: false, reason: `任务列表里没有 #${no}` }
+  }
   const tabRead = await questFlow.readTab(spot.tab)
-  if (!tabRead.ok) return { ok: false, reason: tabRead.reason }
+  if (!tabRead.ok) {
+    await questFlow.leaveQuestScreen()
+    return { ok: false, reason: tabRead.reason }
+  }
   const local = tabRead.quests
     .filter(item => Number(item.type) === Number(quest.type))
     .findIndex(item => Number(item.no) === Number(no))
-  const result = await questFlow.acceptQuest(quest, local < 0 ? 0 : local)
+  if (local < 0) {
+    await questFlow.leaveQuestScreen()
+    return { ok: false, reason: `「${spot.tab}」分类里找不到 #${no}` }
+  }
+  const result = await questFlow.acceptQuest(quest, local)
   await questFlow.leaveQuestScreen()
   return result
 }
@@ -231,18 +264,39 @@ async function acceptByNo(no) {
 /** Claim one quest's reward by number, then leave the quest screen. */
 async function claimByNo(no) {
   const questFlow = require('./quest-flow')
+  const questData = require('./quest-data')
   const fresh = await questFlow.refreshQuestList()
   if (!fresh.ok) return { ok: false, reason: fresh.reason }
   const quest = questByNo(no)
   if (!quest) return { ok: false, reason: `未知任务 #${no}` }
+  const found = fresh.quests.find(item => Number(item.no) === Number(no))
+  if (!found) {
+    // Gone from the board means it was already collected — that is success, not failure.
+    await questFlow.leaveQuestScreen()
+    return { ok: true, skipped: 'already-collected' }
+  }
+  if (Number(found.state) !== questData.STATE.COMPLETED) {
+    await questFlow.leaveQuestScreen()
+    return { ok: false, reason: `#${no} 还没有完成（状态 ${found.state}）` }
+  }
   const spot = questFlow.locate(fresh.quests, quest)
-  if (!spot) return { ok: false, reason: `任务列表里没有 #${no}` }
+  if (!spot) {
+    await questFlow.leaveQuestScreen()
+    return { ok: false, reason: `任务列表里没有 #${no}` }
+  }
   const tabRead = await questFlow.readTab(spot.tab)
-  if (!tabRead.ok) return { ok: false, reason: tabRead.reason }
+  if (!tabRead.ok) {
+    await questFlow.leaveQuestScreen()
+    return { ok: false, reason: tabRead.reason }
+  }
   const local = tabRead.quests
     .filter(item => Number(item.type) === Number(quest.type))
     .findIndex(item => Number(item.no) === Number(no))
-  const result = await questFlow.claimReward(quest, local < 0 ? 0 : local)
+  if (local < 0) {
+    await questFlow.leaveQuestScreen()
+    return { ok: false, reason: `「${spot.tab}」分类里找不到 #${no}` }
+  }
+  const result = await questFlow.claimReward(quest, local)
   await questFlow.leaveQuestScreen()
   return result
 }
@@ -284,6 +338,36 @@ const CHAIN = [
 
 let stepIndex = 0
 
+/**
+ * What each quest step must have achieved before the chain may move on.
+ *
+ * This is the hard guarantee the player asked for: Fd1 must really be 進行中 before the flow
+ * goes anywhere near 工廠.  `acceptQuest` already waits for the state change, but a row that
+ * was already in progress (or a press that did nothing) used to advance anyway; the guard
+ * re-reads the live state and refuses to move on if it is not what the step claims.
+ */
+const STEP_GUARDS = {
+  'fd1-accept': { no: 605, want: 'in-progress' },
+  'fd2-accept': { no: 606, want: 'in-progress' },
+  'fd3-accept': { no: 607, want: 'in-progress' },
+  'fd4-accept': { no: 608, want: 'in-progress' },
+  'fd5-accept': { no: 609, want: 'in-progress' },
+  'fd1-claim': { no: 605, want: 'collected' },
+  'fd2-claim': { no: 606, want: 'collected' },
+  'fd3-claim': { no: 607, want: 'collected' },
+  'fd4-claim': { no: 608, want: 'collected' },
+  'fd5-claim': { no: 609, want: 'collected' },
+}
+
+function guardSatisfied(guard) {
+  const questData = require('./quest-data')
+  const quest = questData.known().find(item => Number(item.no) === Number(guard.no))
+  const state = quest ? Number(quest.state) : null
+  if (guard.want === 'in-progress') return state === questData.STATE.IN_PROGRESS
+  // collected: gone from the board, or no longer flagged complete
+  return state !== questData.STATE.COMPLETED
+}
+
 function progress() {
   return { index: stepIndex, total: CHAIN.length, step: CHAIN[stepIndex] ? CHAIN[stepIndex].key : null, done: stepIndex >= CHAIN.length }
 }
@@ -306,8 +390,9 @@ async function runStep(options = {}) {
   manualRun = Boolean(options.manual)
   try {
     const step = CHAIN[stepIndex]
-    const entered = await goToFactory()
-    if (!entered.ok) return { ok: false, step: step.key, reason: entered.reason }
+    // Quest steps navigate to 任務 themselves; only the factory actions enter 工廠, and they do it
+    // inside `develop` / `construct` / `scrapNewest`.  Navigating here for every step is what sent the
+    // flow into 工廠 before Fd1 was even accepted.
     const result = await step.run()
     if (result && result.waiting) {
       log.info(`工廠日常：${step.label}（${result.reason || '等待中'}）`)
@@ -316,6 +401,12 @@ async function runStep(options = {}) {
     if (!result || !result.ok) {
       log.warn(`工廠日常：${step.label} 失败 —— ${(result && result.reason) || '未知原因'}`)
       return { ok: false, step: step.key, reason: (result && result.reason) || '未知原因' }
+    }
+    // Never advance into the factory on an accept that did not actually take.
+    const guard = STEP_GUARDS[step.key]
+    if (guard && !guardSatisfied(guard)) {
+      log.warn(`工廠日常：${step.label} 后 #${guard.no} 状态不符，停在本步`)
+      return { ok: false, step: step.key, reason: `#${guard.no} 状态未达到预期，未进入下一步` }
     }
     log.info(`工廠日常：${step.label} 完成`)
     stepIndex += 1

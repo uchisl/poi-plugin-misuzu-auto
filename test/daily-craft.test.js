@@ -153,4 +153,42 @@ test('the panel exposes the switch', () => {
   assert.match(src, /dailyCraft\.enabled/)
 })
 
+test('accept/claim never fall back to row 0', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  // The old fallback `local < 0 ? 0 : local` pressed row 0 when the quest was not in the tab,
+  // which accepted whatever daily happened to be first.
+  assert.doesNotMatch(src, /local < 0 \? 0 : local/)
+  assert.match(src, /分类里找不到/)
+  assert.match(src, /skipped: 'in-progress'/)
+  assert.match(src, /skipped: 'already-collected'/)
+})
+
+test('the general quest pass stands aside while the chain runs', () => {
+  const src = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const questBlock = src.slice(src.indexOf("id: 'quest'"), src.indexOf("id: 'quest'") + 900)
+  assert.match(questBlock, /dailyCraft/)
+  assert.match(questBlock, /return null/)
+})
+
+test('the chain task outranks the general quest pass', () => {
+  const src = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const craftPriority = Number(src.slice(src.indexOf("id: 'dailyCraft'")).match(/priority:\s*(\d+)/)[1])
+  const questPriority = Number(src.slice(src.indexOf("id: 'quest'")).match(/priority:\s*(\d+)/)[1])
+  assert.ok(craftPriority > questPriority, `${craftPriority} should outrank ${questPriority}`)
+})
+
+test('an accept must really be 進行中 before the chain advances', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  assert.match(src, /STEP_GUARDS/)
+  assert.match(src, /guardSatisfied/)
+  assert.match(src, /未进入下一步/)
+})
+
+test('runStep does not enter the factory on its own', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const runStepSrc = src.slice(src.indexOf('async function runStep'), src.indexOf('module.exports'))
+  // The factory entry belongs to the factory actions, not to the step runner.
+  assert.doesNotMatch(runStepSrc, /await goToFactory\(\)/)
+})
+
 console.log(`\n${passed} tests passed`)
