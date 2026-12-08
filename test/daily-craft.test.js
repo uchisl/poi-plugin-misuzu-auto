@@ -202,4 +202,13 @@ test('quest-flow exports every helper the chain calls', () => {
   }
 })
 
+test('the factory popup is dismissed at the player-given point, not blind ground', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  // (900,430) is empty ground on 工廠 and could land on a build dock; the player's dismiss
+  // point for the result popup is (300,180).
+  assert.doesNotMatch(src, /900,\s*gy:\s*430/)
+  assert.match(src, /300,\s*gy:\s*180/)
+  assert.match(src, /顶部「任務」/)
+})
+
 console.log(`\n${passed} tests passed`)

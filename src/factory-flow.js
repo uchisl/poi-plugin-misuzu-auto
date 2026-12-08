@@ -117,23 +117,25 @@ async function goToFactory() {
 }
 
 /**
- * Leave whatever 工廠 screen is open and get back to the port.
+ * Leave the 工廠 screens and get back to the port.
  *
- * The recipe/result screens do not honour the port's 母港 button, so `returnToPort` alone
- * leaves the flow stuck on them ("没能确认回到母港" in the log).  Tap the result overlay away,
- * try the normal exit, and if that fails step back to the 工廠 hub first and try again.
+ * 工廠 is a *port tab*, not a sub-screen: it has no 母港 button of its own, which is why
+ * `returnToPort` reported "没能确认回到母港" and the chain stalled right after 開発.  The
+ * 任務 tab does have one, and it is reachable from every port tab, so the exit is
+ * 任務 → 任务页「母港」 → port.  Nothing here taps blind coordinates on the factory page:
+ * an earlier version pressed (900,430), which is empty ground there and could land on a
+ * build dock.
  */
 async function leaveFactory() {
   const expeditionFlow = require('./expedition-flow')
-  // A 開発/建造 result overlay sits on top of the screen; this tap is harmless when none is up.
-  await tap({ gx: 900, gy: 430 }, '清除工廠结果').catch(() => {})
-  await pacing.pause(900)
-  const first = await expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err && err.message }))
-  if (first.ok) return first
-  // Back to the 工廠 hub, which does have a working exit.
-  await tap({ gx: 33, gy: 575 }, '「工廠」').catch(() => {})
-  await pacing.pause(1300)
-  return expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err && err.message }))
+  if (await expeditionFlow.portIsShowing().catch(() => false)) return { ok: true, via: 'already-port' }
+  // A 開発/建造 result popup covers the screen first; the player's dismiss point is (300,180).
+  await tap({ gx: 300, gy: 180 }, '关闭工廠弹窗').catch(() => {})
+  await pacing.pause(800)
+  await tap({ gx: 755, gy: 74 }, '顶部「任務」').catch(() => {})
+  await pacing.pause(1800)
+  const home = await expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err && err.message }))
+  return home
 }
 
 /** 開発 once (or three at once with 集中開発). */
