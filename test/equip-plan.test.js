@@ -187,7 +187,7 @@ test('flags useUnsetAll when removing or replacing multiple slots', () => {
 })
 
 console.log('pickerRowsForShip & self-correction')
-test('stacks identical unequipped items and sorts by sortNo, masterId, level', () => {
+test('stacks identical unequipped items, ordered by equip type then sortNo', () => {
   const kasumi = makeShip(10, '霞改二', [-1, -1, -1])
   const inv = [
     makeInv(1, 75, 'ドラム缶', 30, { sortNo: 75, level: 0, holder: 0 }),
@@ -205,6 +205,27 @@ test('stacks identical unequipped items and sorts by sortNo, masterId, level', (
   )
   assert.strictEqual(equipPlan.findPickerTarget(rows, { masterId: 75 }), 2)
   assert.strictEqual(equipPlan.findObservedRowIndex(rows, { masterId: 68, level: 0, alv: 0 }), 1)
+})
+
+test('flat rows mirror the picker: one row per instance, equip type before sortNo', () => {
+  // Measured against the live 改装 screen: page 1 is ten identical 12cm単装砲 (so the
+  // list does NOT stack), and the anti-air guns (type 4) sit on page 4 while the
+  // small guns (type 1) continue on page 6 — i.e. type is the primary key, not sortNo.
+  // A landing craft (type 24, sortNo 68) therefore comes after a small gun with a
+  // larger sortNo (5inch Mk.30, type 1, sortNo 284).
+  const ship = makeShip(11, '満潮改二', [-1, -1, -1], {
+    equipType: { 1: 1, 5: 1, 12: 1, 14: 1, 21: 1, 24: 1, 30: 1 },
+  })
+  const inv = [
+    makeInv(101, 68, '大発動艇', 24, { sortNo: 68, holder: 0 }),
+    makeInv(102, 68, '大発動艇', 24, { sortNo: 68, holder: 0 }),
+    makeInv(103, 284, '5inch単装砲 Mk.30', 1, { sortNo: 284, holder: 0 }),
+  ]
+  const rows = equipPlan.pickerRowsForShip(ship, inv, { stack: false })
+  assert.deepStrictEqual(rows.map(r => r.masterId), [284, 68, 68])
+  assert.strictEqual(rows.filter(r => r.masterId === 68).length, 2, 'two 大发 are two rows')
+  // first 大发 row is index 1 (page 1, row 2 of the flat list), not a merged row
+  assert.strictEqual(equipPlan.findPickerTarget(rows, { masterId: 68 }), 1)
 })
 
 console.log(`\n${passed} tests passed`)

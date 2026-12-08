@@ -317,8 +317,10 @@ function planDeckLoadout(input) {
  * Predict the 改装 equipment picker rows for one ship.
  *
  * KanColle Phase 2 stacks identical unequipped items `(masterId, level, alv)` into
- * one row, ordered by master sort index (`api_sortno`) / type, then `masterId`, then
- * improvement level descending.
+ * one row.  The order mirrors the 改装 picker: equip type (`api_type[2]`) first, then
+ * the catalogue index (`api_sortno`), then `masterId`, then improvement level
+ * descending.  `stack: false` yields one row per physical instance, which is what the
+ * game actually draws; the default groups identical items for the plan preview.
  */
 function pickerRowsForShip(ship, inventory, options = {}) {
   const includeEquipped = Boolean(options.includeEquipped)
@@ -331,12 +333,17 @@ function pickerRowsForShip(ship, inventory, options = {}) {
   })
 
   if (!stack) {
+    // The 改装 picker lists **one row per equipment instance** (ten identical
+    // 12cm単装砲 occupy ten rows), ordered by equip type first, then by the
+    // catalogue index, then by instance.  Getting the type first is what makes
+    // the row numbers line up: a pure `api_sortno` sort interleaves types, so
+    // page 4 held torpedoes where the game shows anti-air guns.
     return mountable
       .slice()
       .sort(
         (a, b) =>
-          (a.sortNo || 0) - (b.sortNo || 0) ||
           (a.equipType || 0) - (b.equipType || 0) ||
+          (a.sortNo || 0) - (b.sortNo || 0) ||
           a.masterId - b.masterId ||
           (b.level || 0) - (a.level || 0) ||
           (b.alv || 0) - (a.alv || 0) ||
@@ -381,8 +388,8 @@ function pickerRowsForShip(ship, inventory, options = {}) {
 
   return Array.from(groups.values()).sort(
     (a, b) =>
-      (a.sortNo || 0) - (b.sortNo || 0) ||
       (a.equipType || 0) - (b.equipType || 0) ||
+      (a.sortNo || 0) - (b.sortNo || 0) ||
       a.masterId - b.masterId ||
       (b.level || 0) - (a.level || 0) ||
       (b.alv || 0) - (a.alv || 0) ||

@@ -186,7 +186,9 @@ async function goToEquipPage(page) {
     return { ok: false, reason: `装备位于第 ${page} 页，但未校准 remodel.pager1 / remodel.pager5` }
   }
   const pager = require('./formation-pager')
-  for (let guard = 0; guard < 6; guard += 1) {
+  // A landing craft can sit 30+ pages in (type 24 comes late), and each pass advances
+  // at most one screenful, so the old limit of six passes could never reach it.
+  for (let guard = 0; guard < 40; guard += 1) {
     const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
     if (!frame) {
       if (page === 1) return { ok: true, assumed: 'page1' }
@@ -318,7 +320,9 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
   }
 
   const inv = equipment.inventory({ forDeck: 0 })
-  const rows = equipPlan.pickerRowsForShip(ship, inv, { includeEquipped: useDeprive })
+  // One row per physical instance, matching the picker: it does not group identical
+  // equipment, so a stacked model shifted every target row.
+  const rows = equipPlan.pickerRowsForShip(ship, inv, { includeEquipped: useDeprive, stack: false })
   const target = equipPlan.findPickerTarget(rows, slotPlan)
   if (target < 0) {
     return { ok: false, reason: `在可用装备列表里找不到「${slotPlan.name || `#${slotPlan.masterId}`}」` }
