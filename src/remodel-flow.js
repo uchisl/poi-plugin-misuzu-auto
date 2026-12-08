@@ -398,34 +398,39 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     return { ok: waited.ok, observed: waited.observed }
   }
 
-  const first = await attempt(target)
-  if (first.reason) return { ok: false, reason: first.reason }
-  if (first.ok && first.observed && first.observed.masterId === slotPlan.masterId) {
-    return { ok: true, row: target }
-  }
-
-  const observed = first.observed
-  const actualIndex = observed && observed.masterId ? equipPlan.findObservedRowIndex(rows, observed) : -1
-  if (actualIndex < 0) {
-    return {
-      ok: false,
-      reason: `第 ${slotIndex + 1} 槽未装入预期装备（目标 #${slotPlan.masterId}，实际 #${(observed && observed.masterId) || 0}）`,
+  // Click, read back, and correct from the instance that actually landed.  The picker
+  // order can differ from the model by a few rows (data snapshot, mountability gaps), so
+  // one correction is not always enough; iterate a bounded number of times, and treat
+  // "no progress" as a failure instead of looping.
+  let targetIndex = target
+  let observed = null
+  for (let round = 0; round < 3; round += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const res = await attempt(targetIndex)
+    if (res.reason) return { ok: false, reason: res.reason }
+    observed = res.observed
+    if (res.ok && observed && observed.masterId === slotPlan.masterId) {
+      return { ok: true, row: targetIndex }
     }
-  }
-  const offset = actualIndex - target
-  const corrected = target - offset
-  if (corrected < 0 || corrected >= rows.length) {
-    return { ok: false, reason: `装备列表顺序偏移过大（${offset}），无法定位` }
-  }
-  log.info(`改装：装备列表顺序偏移 ${offset}，改用第 ${corrected + 1} 项重试`)
-  const second = await attempt(corrected)
-  if (second.reason) return { ok: false, reason: second.reason }
-  if (second.ok && second.observed && second.observed.masterId === slotPlan.masterId) {
-    return { ok: true, row: corrected }
+    // The equipped instance id is unique, so it pins the row the game actually used even
+    // when several rows share a name (the old name+level lookup returned the first copy
+    // and produced a wrong offset).
+    const actualIndex =
+      observed && observed.instanceId
+        ? rows.findIndex(row => row.instanceIds && row.instanceIds.includes(Number(observed.instanceId)))
+        : observed && observed.masterId
+          ? equipPlan.findObservedRowIndex(rows, observed)
+          : -1
+    if (actualIndex < 0) break
+    const offset = actualIndex - targetIndex
+    const next = targetIndex - offset
+    if (next === targetIndex || next < 0 || next >= rows.length) break
+    log.info(`改装：装备列表顺序偏移 ${offset}，改用第 ${next + 1} 项重试`)
+    targetIndex = next
   }
   return {
     ok: false,
-    reason: `第 ${slotIndex + 1} 槽换装失败（预期 #${slotPlan.masterId}，实际 #${(second.observed && second.observed.masterId) || 0}）`,
+    reason: `第 ${slotIndex + 1} 槽换装失败（预期 #${slotPlan.masterId}，实际 #${(observed && observed.masterId) || 0}）`,
   }
 }
 
