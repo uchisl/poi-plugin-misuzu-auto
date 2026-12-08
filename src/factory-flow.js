@@ -125,13 +125,13 @@ function anyBuilding() {
 async function goToFactory() {
   const expeditionFlow = require('./expedition-flow')
   if (!(await expeditionFlow.portIsShowing().catch(() => false))) {
-    // Direct 母港 press rather than returnToPort: that path taps (900,430) to clear battle
-    // reports, which is empty ground on the factory screens and must not be clicked here.
-    await tap({ gx: 100, gy: 695 }, '母港').catch(() => {})
-    await pacing.pause(1500)
-    if (!(await expeditionFlow.portIsShowing().catch(() => false))) {
-      return { ok: false, reason: '没能回到母港' }
-    }
+    // We can be left on the 工廠 tab when a previous step failed before its leaveFactory()
+    // (e.g. a speedup that timed out).  工廠 is a port tab with no 母港 of its own, so tapping
+    // (100,695) here does nothing and the step dies with "没能回到母港" on every retry.
+    // leaveFactory() is idempotent: it is the correct 工廠 → 任務 → 母港 exit, and a no-op when
+    // we are already at the port.
+    const home = await leaveFactory()
+    if (!home.ok) return { ok: false, reason: home.reason || '没能回到母港' }
   }
   // The port menu is hidden behind 表示; pressing it when already shown lands on empty space.
   await tap(UI.portShow, '母港「表示」')
