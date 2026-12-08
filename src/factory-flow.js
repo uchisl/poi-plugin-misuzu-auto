@@ -427,8 +427,14 @@ let started = false
  */
 function detectStage() {
   const questData = require('./quest-data')
+  const board = questData.known()
+  // After a client reload the quest board is empty until the 任務 screen is opened once.
+  // Reading that as "every quest collected" is what made the chain announce 全部完成 and switch
+  // itself off the moment it was enabled; start from the top instead and let the accept step
+  // refresh the list and skip what is already done.
+  if (!board || !board.length) return 0
   const stateOf = no => {
-    const quest = questData.known().find(item => Number(item.no) === Number(no))
+    const quest = board.find(item => Number(item.no) === Number(no))
     return quest ? Number(quest.state) : 0
   }
   const indexOf = key => CHAIN.findIndex(step => step.key === key)

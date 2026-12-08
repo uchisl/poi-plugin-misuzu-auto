@@ -168,8 +168,15 @@ test('Fd4 in progress with a dock building resumes at the speedup', () => {
   kdock = []
 })
 
-test('everything collected reports done', () => {
+test('an empty quest board is not read as "all done"', () => {
+  // After a client reload the board is empty until 任務 is opened; that must start from Fd1,
+  // not switch the chain off.
   global.__quests = []
+  assert.strictEqual(factory.detectStage(), 0)
+})
+
+test('a populated board with every Fd collected reports done', () => {
+  global.__quests = [{ no: 999, state: 2 }]
   assert.strictEqual(factory.detectStage(), factory.CHAIN.length)
 })
 
