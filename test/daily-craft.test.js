@@ -228,6 +228,14 @@ test('an accept must really be 進行中 before the chain advances', () => {
   assert.match(src, /未进入下一步/)
 })
 
+test('claims are not guarded on the possibly-stale store state', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const guards = src.slice(src.indexOf('const STEP_GUARDS'), src.indexOf('}', src.indexOf('const STEP_GUARDS')))
+  assert.doesNotMatch(guards, /claim/)
+  // a successful collect must advance even if known() still reports COMPLETED for a moment
+  assert.match(src, /Claims are deliberately not guarded/)
+})
+
 test('runStep does not enter the factory on its own', () => {
   const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
   const runStepSrc = src.slice(src.indexOf('async function runStep'), src.indexOf('module.exports'))

@@ -463,12 +463,16 @@ function resume() {
 }
 
 /**
- * What each quest step must have achieved before the chain may move on.
+ * What each accept step must have achieved before the chain may move on.
  *
  * This is the hard guarantee the player asked for: Fd1 must really be 進行中 before the flow
  * goes anywhere near 工廠.  `acceptQuest` already waits for the state change, but a row that
  * was already in progress (or a press that did nothing) used to advance anyway; the guard
  * re-reads the live state and refuses to move on if it is not what the step claims.
+ *
+ * Claims are deliberately not guarded: `claimReward` already waits for the quest to leave the
+ * board, and `questData.known()` can still report the old COMPLETED state for a moment after a
+ * successful collect — guarding on that stale copy failed a claim that had in fact worked.
  */
 const STEP_GUARDS = {
   'fd1-accept': { no: 605, want: 'in-progress' },
@@ -476,11 +480,6 @@ const STEP_GUARDS = {
   'fd3-accept': { no: 607, want: 'in-progress' },
   'fd4-accept': { no: 608, want: 'in-progress' },
   'fd5-accept': { no: 609, want: 'in-progress' },
-  'fd1-claim': { no: 605, want: 'collected' },
-  'fd2-claim': { no: 606, want: 'collected' },
-  'fd3-claim': { no: 607, want: 'collected' },
-  'fd4-claim': { no: 608, want: 'collected' },
-  'fd5-claim': { no: 609, want: 'collected' },
 }
 
 function guardSatisfied(guard) {
