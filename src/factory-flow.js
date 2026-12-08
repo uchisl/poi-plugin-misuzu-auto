@@ -300,7 +300,7 @@ function questByNo(no) {
 }
 
 /** Accept one quest by number, then leave the quest screen. */
-async function acceptByNo(no, depth = 0) {
+async function acceptByNo(no) {
   const questFlow = require('./quest-flow')
   const questData = require('./quest-data')
   const fresh = await questFlow.refreshQuestList()
@@ -320,13 +320,12 @@ async function acceptByNo(no, depth = 0) {
     return { ok: true, state: 'in-progress', skipped: 'in-progress' }
   }
   if (state === questData.STATE.COMPLETED) {
-    // Already finished but never submitted: collect it here, then accept it again.  Advancing to
-    // the action step instead would repeat a development the quest no longer needs.
+    // Already finished but never submitted: submit it and report `collected`.  Re-accepting it
+    // (an earlier version did) put a finished quest back into 進行中 and blocked the next one.
     await questFlow.leaveQuestScreen()
-    if (depth > 0) return { ok: false, reason: `#${no} 提交后仍处于完成状态` }
     const claimed = await claimByNo(no)
     if (!claimed.ok) return claimed
-    return acceptByNo(no, depth + 1)
+    return { ok: true, state: 'collected' }
   }
   const spot = questFlow.locate(fresh.quests, quest)
   if (!spot) {
@@ -510,6 +509,8 @@ async function resume() {
  * board, and `questData.known()` can still report the old COMPLETED state for a moment after a
  * successful collect — guarding on that stale copy failed a claim that had in fact worked.
  */
+const CLAIM_OF = { 605: 'fd1-claim', 606: 'fd2-claim', 607: 'fd3-claim', 608: 'fd4-claim', 609: 'fd5-claim' }
+
 const STEP_GUARDS = {
   'fd1-accept': { no: 605, want: 'in-progress' },
   'fd2-accept': { no: 606, want: 'in-progress' },
@@ -560,9 +561,20 @@ async function runStep(options = {}) {
     // Never advance into the factory on an accept that did not actually take.  The accept step
     // reports the state it verified against the freshly read list; re-reading the cached board
     // here failed accepts that had in fact succeeded (the cache lags behind the client).
-    if (STEP_GUARDS[step.key] && result.state !== 'in-progress') {
-      log.warn(`工廠日常：${step.label} 后仍未确认为進行中，停在本步`)
-      return { ok: false, step: step.key, reason: '接取后未确认为進行中，未进入下一步' }
+    if (STEP_GUARDS[step.key]) {
+      if (result.state === 'collected') {
+        // It was finished and is now submitted — skip this quest's action and claim steps and go
+        // straight to the next quest's accept.
+        const claimKey = CLAIM_OF[STEP_GUARDS[step.key].no]
+        const claimAt = CHAIN.findIndex(item => item.key === claimKey)
+        stepIndex = claimAt >= 0 ? claimAt + 1 : stepIndex + 1
+        log.info(`工廠日常：${step.label} 时该任务已完成并提交，跳到第 ${Math.min(stepIndex + 1, CHAIN.length)} 步`)
+        return { ok: true, step: step.key, skipped: 'collected', done: stepIndex >= CHAIN.length }
+      }
+      if (result.state !== 'in-progress') {
+        log.warn(`工廠日常：${step.label} 后仍未确认为進行中，停在本步`)
+        return { ok: false, step: step.key, reason: '接取后未确认为進行中，未进入下一步' }
+      }
     }
     log.info(`工廠日常：${step.label} 完成`)
     stepIndex += 1

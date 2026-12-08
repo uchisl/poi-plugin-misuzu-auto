@@ -40,19 +40,59 @@ stub('quest-data.js', {
   known: () => global.__quests,
   label: q => `#${q.no}`,
 })
+stub('settings.js', { settings: { get: () => ({ master: false }) } })
+let refreshCalls = 0
+stub('quest-flow.js', {
+  refreshQuestList: async () => {
+    refreshCalls += 1
+    if (refreshCalls === 1) {
+      // resume(): Fd3 still unaccepted so detection lands on fd3-accept.
+      return { ok: true, quests: [{ no: 607, state: 1, type: 3 }] }
+    }
+    // acceptByNo / claimByNo: Fd3 達成, Fd4 available.
+    return {
+      ok: true,
+      quests: [
+        { no: 607, state: 3, type: 3 },
+        { no: 608, state: 1, type: 3 },
+      ],
+    }
+  },
+  leaveQuestScreen: async () => {},
+  locate: () => ({ tab: 'daily' }),
+  readTab: async () => ({
+    ok: true,
+    quests: [
+      { no: 607, state: 3, type: 3 },
+      { no: 608, state: 1, type: 3 },
+    ],
+  }),
+  acceptQuest: async () => ({ ok: true }),
+  claimReward: async () => ({ ok: true }),
+})
 
 const factory = require('../src/factory-flow')
 
 let passed = 0
+const pending = []
 function test(name, fn) {
-  try {
-    fn()
-    passed += 1
-    console.log(`  ok  ${name}`)
-  } catch (err) {
-    console.error(`FAIL  ${name}`)
-    throw err
+  const result = fn()
+  if (result && typeof result.then === 'function') {
+    pending.push(
+      result
+        .then(() => {
+          passed += 1
+          console.log(`  ok  ${name}`)
+        })
+        .catch(err => {
+          console.error(`FAIL  ${name}`)
+          throw err
+        }),
+    )
+    return
   }
+  passed += 1
+  console.log(`  ok  ${name}`)
 }
 
 console.log('the chain order')
@@ -276,4 +316,38 @@ test('the factory popup is dismissed at the player-given point, not blind ground
   assert.match(src, /顶部「任務」/)
 })
 
-console.log(`\n${passed} tests passed`)
+console.log('collected-at-accept jump')
+test('an already-completed Fd is submitted at its accept step and the chain jumps to the next Fd', async () => {
+  // The player's case: the chain reaches fd3-accept while Fd3 is already 達成.  The accept step
+  // must submit it and go straight to fd4-accept — never re-accept Fd3 and never run 集中開発.
+  global.__quests = [
+    { no: 607, state: 1, type: 3 },
+    { no: 608, state: 1, type: 3 },
+  ]
+  refreshCalls = 0
+  factory.reset()
+
+  const first = await factory.runStep({ manual: true })
+  assert.strictEqual(first.ok, true, first.reason)
+  assert.strictEqual(first.step, 'fd3-accept')
+  assert.strictEqual(first.skipped, 'collected')
+  assert.strictEqual(first.done, false)
+  // fd3-claim is index 8; the next step must be fd4-accept (index 9), not fd3-develop3.
+  assert.strictEqual(factory.progress().index, 9)
+  assert.strictEqual(factory.progress().step, 'fd4-accept')
+
+  // The following tick must accept Fd4 rather than loop back to Fd3.
+  const second = await factory.runStep({ manual: true })
+  assert.strictEqual(second.ok, true, second.reason)
+  assert.strictEqual(second.step, 'fd4-accept')
+  assert.strictEqual(factory.progress().step, 'fd4-build1')
+})
+
+Promise.all(pending)
+  .then(() => {
+    console.log(`\n${passed} tests passed`)
+  })
+  .catch(err => {
+    console.error(err)
+    process.exitCode = 1
+  })
