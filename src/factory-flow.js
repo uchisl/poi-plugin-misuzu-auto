@@ -53,7 +53,8 @@ const UI = {
   /** 集中開発 / 高速建造 dropdown, bottom-centre. */
   toggle: { gx: 689, gy: 577 },
   scrap: {
-    sortNew: { gx: 861, gy: 163 },
+    /** sort header (▽Lv / 艦種 / NEW), cycles on each press. */
+    sort: { gx: 870, gy: 154 },
     selectAll: { gx: 278, gy: 163 },
     rowX: 278,
     rowYs: [163, 211, 260, 309, 358, 406, 455, 504, 553, 601],
@@ -285,10 +286,57 @@ async function receiveCompleted(options = {}) {
 }
 
 /**
+ * Is the 解体 list currently in 新着順 (NEW) order?
+ *
+ * The sort header cycles through several states (Lv, 艦種 icons, NEW).  A template of the NEW
+ * button face (`scrap.new`, saved from a verified live frame) tells us which one is showing:
+ * match → already NEW, no press needed.  This is what makes the flow press only when needed —
+ * pressing while already NEW is what used to re-sort the list and pick the wrong ships.
+ */
+async function newSortIsActive() {
+  try {
+    const capture = require('./vision/capture')
+    const match = require('./vision/match')
+    const template = capture.loadTemplate('scrap.new')
+    if (!template) return null // no template captured: state unknown
+    const frame = await capture.capture(bridge.getGameWebContents())
+    const hits = match.match(frame.image, template, { threshold: 0.78, maxResults: 1 })
+    return hits.length > 0
+  } catch (_) {
+    return null
+  }
+}
+
+/**
+ * Ensure the 解体 list is in 新着順 before selecting rows.
+ *
+ * The sort button cycles Lv → 艦種 → … → NEW (4 states on the live client).  With a NEW
+ * template we detect the state and press at most 4 times to land on NEW, stopping as soon as it
+ * matches — so an already-NEW list is left untouched.  If no template was captured we fall
+ * back to a single press (the old behaviour), since a wrong ship is worse than a re-sort.
+ */
+async function ensureNewSort() {
+  const active = await newSortIsActive()
+  if (active === true) return { ok: true, already: true }
+  const maxPresses = active === false ? 4 : 1
+  for (let i = 0; i < maxPresses; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await tap(UI.scrap.sort, `切换解体排序（第 ${i + 1} 次）`)
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(900)
+    // eslint-disable-next-line no-await-in-loop
+    const now = await newSortIsActive()
+    if (now === true) return { ok: true, presses: i + 1 }
+  }
+  return { ok: false, reason: '无法切回新着順（NEW 排序）' }
+}
+
+/**
  * 解体 the newest `count` ships.
  *
- * The 解体 list is sorted by 新着順 (the NEW column); the newest ships are the first rows,
- * which are the ones just built.
+ * The newest ships are the first rows only when the list is in 新着順 (NEW).  ensureNewSort()
+ * checks the sort header first and presses it only if the list is in some other order, so an
+ * already-NEW list is never re-sorted.
  */
 async function scrapNewest(count, options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 20000
@@ -297,9 +345,10 @@ async function scrapNewest(count, options = {}) {
   if (!entered.ok) return entered
   await tap(UI.hub.scrapShips, '「解体」')
   await pacing.pause(1800)
-  // Re-assert the 新着順 order; pressing the header is idempotent when it is already NEW.
-  await tap(UI.scrap.sortNew, '按新着排序')
-  await pacing.pause(800)
+  // Only re-sort when the list is NOT already in 新着順.
+  const sort = await ensureNewSort()
+  if (!sort.ok) return sort
+  await pacing.pause(500)
   for (let i = 0; i < n; i += 1) {
     // eslint-disable-next-line no-await-in-loop
     await tap({ gx: UI.scrap.rowX, gy: UI.scrap.rowYs[i] }, `选择第 ${i + 1} 行`)
@@ -696,6 +745,8 @@ module.exports = {
   construct,
   receiveCompleted,
   speedupDocks,
+  newSortIsActive,
+  ensureNewSort,
   scrapNewest,
   acceptByNo,
   claimByNo,

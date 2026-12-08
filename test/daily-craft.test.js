@@ -27,13 +27,34 @@ stub('poi.js', {
 })
 stub('bridge.js', {
   assertNotStopped() {},
-  clickGameDirect: async () => {},
+  clickGameDirect: async (gx, gy) => {
+    if (gx === 870 && gy === 154) global.__sortPresses += 1
+  },
   hoverAway: async () => {},
   getGameWebContents: () => null,
 })
 stub('pacing.js', { pause: async () => {} })
 stub('log.js', { log: { info() {}, warn() {}, error() {}, debug() {} } })
 stub('util.js', { sleep: async () => {} })
+// vision stubs: __newSortActive=null → no template (unknown), true → NEW matched,
+// false → not NEW. __sortPresses counts clicks made by ensureNewSort.
+global.__newSortActive = null
+global.__sortPresses = 0
+stub(path.join('vision', 'capture.js'), {
+  loadTemplate: () => (global.__newSortActive === null ? null : {}),
+  capture: async () => ({ image: {} }),
+  getGameWebContents: () => null,
+})
+stub(path.join('vision', 'match.js'), {
+  match: () => {
+    if (global.__newSortActive === true) return [{ x: 850, y: 148, score: 0.99 }]
+    // simulate the sort reaching NEW after N presses
+    if (global.__newSortActive === 'after-press' && global.__sortPresses >= global.__newSortAfterPresses) {
+      return [{ x: 850, y: 148, score: 0.99 }]
+    }
+    return []
+  },
+})
 global.__quests = []
 stub('quest-data.js', {
   STATE: { UNSELECTED: 1, IN_PROGRESS: 2, COMPLETED: 3 },
@@ -380,6 +401,39 @@ test('the quest screen returns to port via the measured 戻る button (60,685)',
   assert.match(fn, /tap\(UI\.questReturn, '任务页「戻る」'\)/)
   // no longer relies on the flaky (100,695) edge point
   assert.doesNotMatch(fn, /gx: 100, gy: 695/)
+})
+
+console.log('scrap sort calibration')
+// These async cases share mock globals, so they must run strictly in sequence.
+test('ensureNewSort: leave an already-NEW list untouched, cycle a non-NEW list, give up after 4', async () => {
+  // already NEW → no press
+  global.__newSortActive = true
+  global.__sortPresses = 0
+  let r = await factory.ensureNewSort()
+  assert.strictEqual(r.ok, true)
+  assert.strictEqual(r.already, true)
+  assert.strictEqual(global.__sortPresses, 0, 'must not re-sort an already-NEW list')
+
+  // non-NEW → press until NEW matches, then stop
+  global.__newSortActive = 'after-press'
+  global.__newSortAfterPresses = 3
+  global.__sortPresses = 0
+  r = await factory.ensureNewSort()
+  assert.strictEqual(r.ok, true)
+  assert.strictEqual(r.presses, 3)
+  assert.strictEqual(global.__sortPresses, 3, 'stops as soon as NEW matches')
+
+  // never NEW → give up after 4 presses
+  global.__newSortActive = false
+  global.__sortPresses = 0
+  r = await factory.ensureNewSort()
+  assert.strictEqual(r.ok, false)
+  assert.strictEqual(global.__sortPresses, 4)
+  global.__newSortActive = null
+})
+
+test('the sort header uses the measured NEW-cycle point (870,154)', () => {
+  assert.deepStrictEqual(factory.UI.scrap.sort, { gx: 870, gy: 154 })
 })
 
 console.log('receive calibration')
