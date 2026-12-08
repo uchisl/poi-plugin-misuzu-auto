@@ -39,6 +39,16 @@ const REQUIRED_BASE = [
 
 let busyUntil = 0
 let manualRun = false
+/**
+ * Whether the picker is currently in 「他艦装備中」 mode.
+ *
+ * That button is a filter toggle, not an extra list: off shows only free equipment,
+ * on shows only equipment held by other ships.  Pressing it when it is already in the
+ * wanted state flips it the wrong way, which is what broke the deprive path — a retry
+ * inside one slot toggled it back to the free list, so the equipped-only row model no
+ * longer described the screen.  Track it and only press when the state must change.
+ */
+let showEquipped = false
 
 function isBusy() {
   return Date.now() < busyUntil
@@ -82,6 +92,16 @@ async function pressAnchor(name, label, options = {}) {
     }
   }
   return tap(target, label || name)
+}
+
+/**
+ * Put the picker into the wanted 「他艦装備中」 state, pressing only when it differs.
+ */
+async function setShowEquipped(on) {
+  if (showEquipped === Boolean(on)) return
+  await pressAnchor('remodel.showEquipped', on ? '切换显示他艦装備' : '关闭他艦装備')
+  await pacing.pause(900)
+  showEquipped = Boolean(on)
 }
 
 /** Check which required / optional `remodel.*` anchors are calibrated. */
@@ -339,9 +359,10 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     await pressAnchor(`remodel.slot${slotIndex + 1}`, `改装：打开第 ${slotIndex + 1} 装备槽`)
     await pacing.pause(1200)
 
+    // A freshly opened picker starts in the free-equipment mode.
+    showEquipped = false
     if (useDeprive) {
-      await pressAnchor('remodel.showEquipped', '切换显示他艦装備')
-      await pacing.pause(900)
+      await setShowEquipped(true)
     }
 
     const paged = await goToEquipPage(page)

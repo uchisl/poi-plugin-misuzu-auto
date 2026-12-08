@@ -327,7 +327,11 @@ function pickerRowsForShip(ship, inventory, options = {}) {
   const stack = options.stack !== false
   const mountable = (inventory || []).filter(item => {
     if (!item) return false
-    if (!includeEquipped && Number(item.holder) > 0) return false
+    // The picker is either/or, not additive: with 他艦装備中 off it lists only free
+    // equipment, and with it on it lists only equipment held by other ships.  Mixing
+    // the two (as this used to) made every row index wrong in the deprive path.
+    const held = Number(item.holder) > 0
+    if (includeEquipped ? !held : held) return false
     if (!canMountItem(ship, item)) return false
     return true
   })

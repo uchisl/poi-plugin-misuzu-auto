@@ -228,4 +228,20 @@ test('flat rows mirror the picker: one row per instance, equip type before sortN
   assert.strictEqual(equipPlan.findPickerTarget(rows, { masterId: 68 }), 1)
 })
 
+test('includeEquipped is a filter, not an addition: equipped-only vs free-only', () => {
+  // The picker's 「他艦装備中」 toggle swaps the list; it never shows both at once.
+  const ship = makeShip(12, '満潮改二', [-1, -1, -1], {
+    equipType: { 1: 1, 5: 1, 12: 1, 14: 1, 21: 1, 24: 1, 30: 1 },
+  })
+  const inv = [
+    makeInv(201, 68, '大発動艇', 24, { sortNo: 68, holder: 0 }), // free
+    makeInv(202, 68, '大発動艇', 24, { sortNo: 68, holder: 55 }), // on another ship
+    makeInv(203, 68, '大発動艇', 24, { sortNo: 68, holder: 77 }), // on another ship
+  ]
+  const freeRows = equipPlan.pickerRowsForShip(ship, inv, { stack: false })
+  const heldRows = equipPlan.pickerRowsForShip(ship, inv, { stack: false, includeEquipped: true })
+  assert.deepStrictEqual(freeRows.map(r => r.instanceIds[0]), [201])
+  assert.deepStrictEqual(heldRows.map(r => r.instanceIds[0]).sort((a, b) => a - b), [202, 203])
+})
+
 console.log(`\n${passed} tests passed`)
