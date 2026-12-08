@@ -137,7 +137,7 @@ async function leaveFactory() {
   // A 開発/建造 result popup covers the screen first; the player's dismiss point is (300,180).
   await tap({ gx: 300, gy: 180 }, '关闭工廠弹窗').catch(() => {})
   await pacing.pause(800)
-  await tap({ gx: 755, gy: 74 }, '顶部「任務」').catch(() => {})
+  await tap({ gx: 835, gy: 70 }, '顶部「任務」').catch(() => {})
   await pacing.pause(1800)
   const home = await expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err && err.message }))
   return home
