@@ -143,28 +143,37 @@ test('Fd4 waits between the first build and the next two', () => {
 })
 
 console.log('dock state')
+// kdock api_state verified against the live client 2026-12-08:
+//   -1/0 = 未登録, 2 = 開発中 (building), 3 = 建造完了 (complete).
 test('empty / building / complete are told apart', () => {
   kdock = [
     { api_id: 1, api_state: 0, api_complete_time: 0 },
-    { api_id: 2, api_state: 0, api_complete_time: 1796000000000 },
-    { api_id: 3, api_state: 2, api_complete_time: 1796000000000 },
+    { api_id: 2, api_state: 2, api_complete_time: 1796000000000 },
+    { api_id: 3, api_state: 3, api_complete_time: 0 },
     { api_id: 4, api_state: -1, api_complete_time: 0 },
   ]
   assert.deepStrictEqual(factory.dockStates(), ['empty', 'building', 'complete', 'empty'])
 })
 
+test('api_state 2 is building, not complete (the FD4 speedup bug)', () => {
+  // The old code read 2 as complete, so speedupDocks saw no building dock and skipped.
+  kdock = [{ api_id: 1, api_state: 2, api_complete_time: 1796000000000 }]
+  assert.strictEqual(factory.dockStates()[0], 'building')
+  assert.strictEqual(factory.anyBuilding(), true)
+})
+
 test('freeDockIndex picks the first 未登録 dock', () => {
   kdock = [
-    { api_id: 1, api_state: 0, api_complete_time: 1 },
+    { api_id: 1, api_state: 2, api_complete_time: 1 },
     { api_id: 2, api_state: 0, api_complete_time: 0 },
   ]
   assert.strictEqual(factory.freeDockIndex(), 1)
 })
 
-test('anyBuilding is true while a completion time is pending', () => {
-  kdock = [{ api_id: 1, api_state: 0, api_complete_time: 1 }]
-  assert.strictEqual(factory.anyBuilding(), true)
+test('anyBuilding is true for a building dock, false once it is complete', () => {
   kdock = [{ api_id: 1, api_state: 2, api_complete_time: 1 }]
+  assert.strictEqual(factory.anyBuilding(), true)
+  kdock = [{ api_id: 1, api_state: 3, api_complete_time: 0 }]
   assert.strictEqual(factory.anyBuilding(), false)
 })
 
@@ -314,6 +323,25 @@ test('the factory popup is dismissed at the player-given point, not blind ground
   assert.doesNotMatch(src, /900,\s*gy:\s*430/)
   assert.match(src, /300,\s*gy:\s*180/)
   assert.match(src, /顶部「任務」/)
+})
+
+console.log('speedup calibration')
+test('the speedup confirm button uses the measured 「はい」 position (719,583)', () => {
+  assert.deepStrictEqual(factory.UI.speedupConfirm, { gx: 719, gy: 583 })
+  // the old blind (600,600) confirm point must be gone
+  assert.doesNotMatch(
+    fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8'),
+    /确认高速建造'\).catch\(\(\) => \{\}\)/,
+  )
+})
+
+test('speedup presses the confirm dialog and verifies the dock completed', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const fn = src.slice(src.indexOf('async function speedupDocks'), src.indexOf('/** Locate a quest'))
+  assert.match(fn, /tap\(UI\.speedupConfirm, '高速建造确认「はい」'\)/)
+  assert.match(fn, /dockStates\(\)\[index\] === 'building'/)
+  // no longer silently skips without clicking when there is a dock in state 2
+  assert.match(fn, /states\[i\] === 'building'/)
 })
 
 console.log('collected-at-accept jump')

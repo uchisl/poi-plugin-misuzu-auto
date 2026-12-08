@@ -37,6 +37,8 @@ const UI = {
     { gx: 1106, gy: 266 },
     { gx: 1106, gy: 385 },
   ],
+  /** 「はい」 on the 高速建造 confirmation dialog (使用する 高速建造材 N→N-1). */
+  speedupConfirm: { gx: 719, gy: 583 },
   /** 開発開始 / 建造開始, bottom-right of both screens. */
   start: { gx: 1044, gy: 650 },
   /** 集中開発 / 高速建造 dropdown, bottom-centre. */
@@ -83,15 +85,21 @@ function kdock() {
 /**
  * Build-dock state.
  *
- * - `empty`: 未登録 — `api_state` 0 and no completion time
- * - `building`: a completion time is set and the dock is not flagged complete
- * - `complete`: `api_state` 2 (a finished ship waiting to be received)
+ * Verified against the live client on 2026-12-08 (kdock api_state):
+ *   - `empty`:    未登録 — `api_state` -1/0, no completion time
+ *   - `building`: 開発中 — `api_state` 2, `api_complete_time` in the future
+ *   - `complete`: 建造完了 — `api_state` 3, waiting to be received
+ *
+ * The old code read `api_state === 2` as complete.  That is backwards: 2 is the
+ * in-progress state, so `anyBuilding()` returned false and the FD4 speedup step
+ * skipped every dock without making a single click ("没有使用高速建造").
  */
 function dockStates() {
   return kdock().map(dock => {
     const state = Number(dock.api_state)
     const completeAt = Number(dock.api_complete_time) || 0
-    if (state === 2) return 'complete'
+    if (state === 3) return 'complete'
+    if (state === 2) return 'building'
     if (completeAt > 0) return 'building'
     return 'empty'
   })
@@ -253,8 +261,10 @@ async function scrapNewest(count, options = {}) {
  * 高速建造 every dock that is still building.
  *
  * An occupied dock's 選択 button becomes 高速建造 in the same place, so the dock points are
- * reused.  The click is verified against the dock state: if it did not complete, the caller
- * sees `ok: false` and can fall back to waiting instead of assuming it worked.
+ * reused.  Pressing it raises the confirmation dialog 「以下の内容で開始します。よろしいですか？」
+ * with 使用する / 高速建造材 N→N-1; 「はい」 must be pressed at UI.speedupConfirm before the API
+ * request is actually sent.  Each dock is verified by its state flipping 2 → 3, so a dialog that
+ * was not confirmed is reported as a failure rather than silently counted as done.
  */
 async function speedupDocks(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 15000
@@ -276,10 +286,10 @@ async function speedupDocks(options = {}) {
     // eslint-disable-next-line no-await-in-loop
     await tap(UI.speedups[index] || UI.speedups[0], `高速建造（渠 ${index + 1}）`)
     // eslint-disable-next-line no-await-in-loop
-    await pacing.pause(900)
-    // the material confirmation, if the client raises one
+    await pacing.pause(700)
+    // Confirm 「はい」 on the 高速建造材 dialog — without this the request is never sent.
     // eslint-disable-next-line no-await-in-loop
-    await tap({ gx: 600, gy: 600 }, '确认高速建造').catch(() => {})
+    await tap(UI.speedupConfirm, '高速建造确认「はい」')
     try {
       // eslint-disable-next-line no-await-in-loop
       await response
@@ -288,6 +298,12 @@ async function speedupDocks(options = {}) {
     }
     // eslint-disable-next-line no-await-in-loop
     await pacing.pause(800)
+    // Verify the dock actually completed (api_state 2 → 3); a dialog dismissed by mistake
+    // must not be counted as a successful speedup.
+    // eslint-disable-next-line no-await-in-loop
+    if (dockStates()[index] === 'building') {
+      return { ok: false, reason: `渠 ${index + 1} 高速建造后仍处于開発中` }
+    }
   }
   log.info(`已对 ${targets.length} 个建造渠使用高速建造`)
   return { ok: true, count: targets.length }
