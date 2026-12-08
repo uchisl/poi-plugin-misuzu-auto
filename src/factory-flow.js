@@ -116,6 +116,26 @@ async function goToFactory() {
   return { ok: true }
 }
 
+/**
+ * Leave whatever 工廠 screen is open and get back to the port.
+ *
+ * The recipe/result screens do not honour the port's 母港 button, so `returnToPort` alone
+ * leaves the flow stuck on them ("没能确认回到母港" in the log).  Tap the result overlay away,
+ * try the normal exit, and if that fails step back to the 工廠 hub first and try again.
+ */
+async function leaveFactory() {
+  const expeditionFlow = require('./expedition-flow')
+  // A 開発/建造 result overlay sits on top of the screen; this tap is harmless when none is up.
+  await tap({ gx: 900, gy: 430 }, '清除工廠结果').catch(() => {})
+  await pacing.pause(900)
+  const first = await expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err && err.message }))
+  if (first.ok) return first
+  // Back to the 工廠 hub, which does have a working exit.
+  await tap({ gx: 33, gy: 575 }, '「工廠」').catch(() => {})
+  await pacing.pause(1300)
+  return expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err && err.message }))
+}
+
 /** 開発 once (or three at once with 集中開発). */
 async function develop(options = {}) {
   const concentrated = options.concentrated === true
@@ -137,7 +157,8 @@ async function develop(options = {}) {
   try {
     await response
     log.info(concentrated ? '集中開発（3 次）已执行' : '開発 1 次已执行')
-    return { ok: true }
+    const home = await leaveFactory()
+    return { ok: true, home }
   } catch (_) {
     return { ok: false, reason: '没有收到開発响应（api_req_kousyou/createitem）' }
   }
@@ -162,7 +183,8 @@ async function construct(options = {}) {
   try {
     await response
     log.info(`建造已开始（渠 ${free + 1}）`)
-    return { ok: true }
+    const home = await leaveFactory()
+    return { ok: true, home }
   } catch (_) {
     return { ok: false, reason: '没有收到建造响应（api_req_kousyou/createship）' }
   }
@@ -203,7 +225,8 @@ async function scrapNewest(count, options = {}) {
   try {
     await response
     log.info(`已解体最新 ${n} 艘`)
-    return { ok: true, count: n }
+    const home = await leaveFactory()
+    return { ok: true, count: n, home }
   } catch (_) {
     return { ok: false, reason: '没有收到解体响应（api_req_kousyou/destroyship）' }
   }
