@@ -66,6 +66,9 @@ const SCREEN_BY_API = [
   // combination used to be read as "an expedition report is covering the port" — so the
   // navigator tapped the middle of the screen three times and lost its place.
   ['api_get_member/questlist', 'quest'],
+  // Opening 改装 or switching ships / equipment picker requests ship3 and unsetslot.
+  ['api_get_member/ship3', 'remodel'],
+  ['api_get_member/unsetslot', 'remodel'],
 ]
 
 poi.onResponse(detail => {
@@ -323,7 +326,7 @@ async function detectScreen() {
   //     their own — 任務 and 編成 look like an empty port by the "no 出撃" test — so the
   //     API signature is the only way to tell the navigator it is somewhere real and
   //     should not be tapped blindly.
-  if (api.screen === 'quest' || api.screen === 'dock' || api.screen === 'formation') {
+  if (api.screen === 'quest' || api.screen === 'dock' || api.screen === 'formation' || api.screen === 'remodel') {
     return { screen: api.screen, scores: seen, via: api.path || 'api' }
   }
 

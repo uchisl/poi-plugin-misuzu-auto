@@ -35,15 +35,25 @@ const fleetRotation = require('./fleet-rotation')
 function compositionFromPlan(plan) {
   const ships = []
   const equips = []
+  const equipPlanItems = []
   for (let i = 0; i < 6; i += 1) {
     const pick = (plan.picks || [])[i]
     ships.push(pick ? Number(pick.shipId) || 0 : 0)
-    const slotEquips = ((pick && pick.equipment) || [])
-      .map(item => (item && item.instanceId ? Number(item.instanceId) : 0))
+    const raw = (pick && pick.equipment) || []
+    const slotEquips = raw
+      .map(item => (item && item.masterId && item.type !== 'empty' && item.type !== 'missing' ? Number(item.masterId) : 0))
       .filter(Boolean)
     equips.push(slotEquips)
+    // Preserve full slot items (masterId + instanceId) for remodel-flow, keeping empty slots as 0
+    equipPlanItems.push(
+      raw.map(item =>
+        item && item.masterId && item.type !== 'empty' && item.type !== 'missing'
+          ? { masterId: Number(item.masterId), instanceId: Number(item.instanceId) || 0 }
+          : 0,
+      ),
+    )
   }
-  return { ships, equips, source: `远征 ${plan.missionId} 方案` }
+  return { ships, equips, equipPlanItems, source: `远征 ${plan.missionId} 方案` }
 }
 
 /**
@@ -405,7 +415,12 @@ const TASKS = [  /* ---------------------------- repair ------------------------
                   return {
                     taskId: 'expedition-compose',
                     label: `自动编成：${deck.name} → 远征 ${missionId}`,
-                    flow: { type: 'compose', deckId: deck.deckId, shipIds },
+                    flow: {
+                      type: 'compose',
+                      deckId: deck.deckId,
+                      shipIds,
+                      equips: composition.equipPlanItems,
+                    },
                     cooldownMs: 120000,
                     meta: { deckId: deck.deckId, missionId },
                   }

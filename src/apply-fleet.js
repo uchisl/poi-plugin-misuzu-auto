@@ -92,4 +92,71 @@ function clearBackups() {
   settings.writeData(BACKUP_KEY, {})
 }
 
-module.exports = { apply, nameOf, hasBackup, saveBackup, takeBackup, peekBackup, clearBackups, BACKUP_KEY }
+/**
+ * Apply a composition (ships + optional equipment) to a deck through the UI flows.
+ *
+ * Places ships on the 編成 screen first, then mounts equipment on the 改装 screen
+ * whenever `composition.equips` has managed slots and `remodel.*` anchors are ready.
+ *
+ * @param {number} deckId target deck
+ * @param {object} composition `{ ships: number[], equips?: Array<Array<number|object>|null>, source?: string }`
+ * @param {object} [options] `{ manual?, clearFirst?, applyEquips?, byInstance?, ignoreEmptyWithoutRemove?, equipOptional? }`
+ */
+async function applyComposition(deckId, composition, options = {}) {
+  const id = Number(deckId)
+  if (!id) return { ok: false, deckId: 0, reason: '无效舰队' }
+  const ships = (composition && Array.isArray(composition.ships) ? composition.ships : []).slice(0, 6)
+  const equips = composition && Array.isArray(composition.equips) ? composition.equips : null
+
+  const formationFlow = require('./formation-flow')
+  const shipRes = await formationFlow.applyDeck(id, ships, {
+    manual: Boolean(options.manual),
+    clearFirst: Boolean(options.clearFirst),
+  })
+  if (!shipRes.ok) return { ...shipRes, deckId: id, stage: 'formation' }
+
+  const equipPlan = require('./equip-plan')
+  if (options.applyEquips === false || !equipPlan.hasManagedEquips(equips)) {
+    return { ...shipRes, deckId: id, equipChanged: 0 }
+  }
+
+  const remodelFlow = require('./remodel-flow')
+  const equipRes = await remodelFlow.applyDeckEquipment(id, equips, {
+    manual: Boolean(options.manual),
+    byInstance: Boolean(options.byInstance),
+    ignoreEmptyWithoutRemove: Boolean(options.ignoreEmptyWithoutRemove),
+  })
+  if (!equipRes.ok) {
+    if (options.equipOptional) {
+      log.warn(`[一键应用配队] 第 ${id} 舰队舰娘已编成，但自动换装跳过：${equipRes.reason}`)
+      return {
+        ...shipRes,
+        deckId: id,
+        equipChanged: 0,
+        equipSkipped: true,
+        equipReason: equipRes.reason,
+      }
+    }
+    return { ...equipRes, deckId: id, placed: shipRes.placed, stage: 'remodel' }
+  }
+  return {
+    ok: true,
+    deckId: id,
+    placed: shipRes.placed,
+    equipChanged: equipRes.changed || 0,
+    warnings: equipRes.warnings || [],
+    home: equipRes.home && !equipRes.skipped ? equipRes.home : shipRes.home,
+  }
+}
+
+module.exports = {
+  apply,
+  applyComposition,
+  nameOf,
+  hasBackup,
+  saveBackup,
+  takeBackup,
+  peekBackup,
+  clearBackups,
+  BACKUP_KEY,
+}

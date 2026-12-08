@@ -167,6 +167,16 @@ async function checkFleet(deckId, options = {}) {
   return { ok: true, minCond }
 }
 
+/** Apply a preset's equipment if it specifies any non-empty slots. */
+async function applyPresetEquips(deckId, preset, options = {}) {
+  if (!Array.isArray(preset.equips) || !preset.equips.some(l => Array.isArray(l) && l.some(id => Number(id) > 0))) return
+  const res = await require('./remodel-flow')
+    .applyDeckEquipment(deckId, preset.equips, { manual: Boolean(options.manual), ignoreEmptyWithoutRemove: true })
+    .catch(err => ({ ok: false, reason: err.message }))
+  if (!res.ok) log.warn(`第 ${deckId} 舰队换装失败：${res.reason}`)
+  else if (res.changed > 0) log.info(`第 ${deckId} 舰队已按方案换装（${res.changed} 槽）`)
+}
+
 /**
  * Find a fleet that can sail, walking the rotation entries in order.
  *
@@ -200,6 +210,8 @@ async function pickFleet(sortieCfg = {}, options = {}) {
           .applyDeck(deckId, preset.ships, { manual: Boolean(options.manual) })
           .catch(err => ({ ok: false, reason: err.message }))
         if (!composed.ok) log.warn(`第 ${deckId} 舰队编成失败：${composed.reason}`)
+        // eslint-disable-next-line no-await-in-loop
+        else await applyPresetEquips(deckId, preset, options)
       } else {
         log.warn(`方案「${entry.preset}」不存在，第 ${deckId} 舰队按当前编成出击`)
       }

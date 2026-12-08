@@ -1,0 +1,435 @@
+'use strict'
+
+/**
+ * Equipment loadout planner & 改装 (remodel) picker list model.
+ *
+ * Pure logic: compares a deck's desired equipment (`masterId`s or `compose` picks
+ * or `instanceId`s) against the live roster and inventory, allocates physical
+ * equipment instances without double-claiming, and predicts the 改装 equipment
+ * picker's list order so the flow can target rows and self-correct from `poi`.
+ */
+
+const equipment = require('./equipment')
+const daihatsu = require('./daihatsu')
+
+/**
+ * Can `ship` mount `item`?
+ *
+ * `api_equip_type` reports 0 for destroyers/cruisers that can carry landing craft
+ * (24) or special boats (46), so those two fall back to the kcwiki ship-name tables.
+ */
+function canMountItem(ship, item) {
+  if (!ship || !item) return false
+  const equipType = Number(item.equipType) || 0
+  if (!equipType) return true
+  if (equipType === daihatsu.LANDING_CRAFT) {
+    return equipment.canMount(ship.equipType, equipType) || daihatsu.canCarry(ship)
+  }
+  if (equipType === daihatsu.SPECIAL_BOAT) {
+    return equipment.canMount(ship.equipType, equipType) || daihatsu.canCarrySpecialBoat(ship)
+  }
+  return equipment.canMount(ship.equipType, equipType)
+}
+
+/** Normalize one ship's desired equipment array into `{ masterId, instanceId }` entries. */
+function normalizeDesiredEquips(rawEquips, slotCount, options = {}) {
+  const count = Math.max(0, Number(slotCount) || 0)
+  const out = []
+  const byInstance = Boolean(options.byInstance)
+  const list = Array.isArray(rawEquips) ? rawEquips : []
+  for (let slot = 0; slot < count; slot += 1) {
+    const entry = list[slot]
+    if (!entry) {
+      out.push({ slot, masterId: 0, instanceId: 0 })
+      continue
+    }
+    if (typeof entry === 'object') {
+      if (entry.type === 'empty' || entry.type === 'missing') {
+        out.push({ slot, masterId: 0, instanceId: 0 })
+      } else {
+        out.push({
+          slot,
+          masterId: Math.max(0, Number(entry.masterId) || 0),
+          instanceId: Math.max(0, Number(entry.instanceId) || 0),
+        })
+      }
+      continue
+    }
+    const id = Math.max(0, Number(entry) || 0)
+    out.push(byInstance ? { slot, masterId: 0, instanceId: id } : { slot, masterId: id, instanceId: 0 })
+  }
+  return out
+}
+
+/** Read a ship's current normal slots as `{ slot, instanceId, masterId, level, alv }`. */
+function shipCurrentSlots(ship, equipsMap = {}) {
+  const count = Math.max(0, Number(ship && (ship.slotCount || ship.api_slotnum)) || (ship && Array.isArray(ship.api_slot) ? ship.api_slot.length : 0))
+  const raw = (ship && ship.api_slot) || []
+  const out = []
+  for (let slot = 0; slot < count; slot += 1) {
+    const instanceId = Math.max(0, Number(raw[slot]) || 0)
+    const inst = instanceId ? equipsMap[instanceId] || equipsMap[String(instanceId)] : null
+    out.push({
+      slot,
+      instanceId,
+      masterId: inst ? Math.max(0, Number(inst.api_slotitem_id) || 0) : 0,
+      level: inst ? Number(inst.api_level) || 0 : 0,
+      alv: inst ? Number(inst.api_alv) || 0 : 0,
+    })
+  }
+  return out
+}
+
+/** True when `desiredEquips` has at least one managed ship entry (non-null array). */
+function hasManagedEquips(desiredEquips) {
+  if (!Array.isArray(desiredEquips)) return false
+  return desiredEquips.some(list => Array.isArray(list))
+}
+
+/**
+ * Resolve `byInstance` entries into `masterId` using `equipsMap` so comparison works
+ * even when the caller stored instance IDs (like `sparkle-backup`).
+ */
+function resolveMasterIds(desired, equipsMap = {}) {
+  return desired.map(entry => {
+    if (entry.masterId > 0 || !entry.instanceId) return entry
+    const inst = equipsMap[entry.instanceId] || equipsMap[String(entry.instanceId)]
+    return {
+      ...entry,
+      masterId: inst ? Math.max(0, Number(inst.api_slotitem_id) || 0) : 0,
+    }
+  })
+}
+
+/**
+ * Plan the equipment changes for a fleet.
+ *
+ * @param {object} input
+ * @param {number} input.deckId
+ * @param {number[]} input.ships 6-slot ship ids (or current deck ship ids)
+ * @param {Array<Array<number|object>|null>} input.desiredEquips per-slot desired equipment; `null`/`undefined` = leave ship untouched
+ * @param {function(number): object|null} input.shipLookup returns ship object with `api_slot`, `slotCount`, `equipType`, `name`
+ * @param {Array} input.inventory `equipment.inventory({ forDeck })`
+ * @param {object} input.equipsMap `info.equips`
+ * @param {object} [input.options] `{ byInstance, allowStripIdle, clearExtra }`
+ */
+function planDeckLoadout(input) {
+  const ships = (input.ships || []).slice(0, 6)
+  const desiredEquips = Array.isArray(input.desiredEquips) ? input.desiredEquips : []
+  const shipLookup = input.shipLookup || (() => null)
+  const inventory = Array.isArray(input.inventory) ? input.inventory : []
+  const equipsMap = input.equipsMap || {}
+  const options = { allowStripIdle: true, byInstance: false, ...(input.options || {}) }
+
+  const claimed = new Set()
+  const warnings = []
+  const steps = []
+
+  // First pass: mark items already kept in their exact desired slots on the target ships
+  // so another ship in the same fleet never steals an item that is already in the right place.
+  const preEvaluated = []
+  for (let slotIndex = 0; slotIndex < ships.length; slotIndex += 1) {
+    const shipId = Number(ships[slotIndex]) || 0
+    const rawDesired = desiredEquips[slotIndex]
+    if (!shipId || !Array.isArray(rawDesired)) {
+      preEvaluated.push({ slotIndex, shipId, managed: false })
+      continue
+    }
+    const ship = shipLookup(shipId)
+    if (!ship) {
+      warnings.push(`第 ${slotIndex + 1} 号位找不到舰娘 #${shipId}`)
+      preEvaluated.push({ slotIndex, shipId, managed: false })
+      continue
+    }
+    const current = shipCurrentSlots(ship, equipsMap)
+    const desired = resolveMasterIds(
+      normalizeDesiredEquips(rawDesired, current.length, { byInstance: options.byInstance }),
+      equipsMap,
+    )
+    const exactMatch = current.every((cur, idx) => {
+      const want = desired[idx]
+      if (!want) return true
+      if (want.instanceId && options.byInstance) return cur.instanceId === want.instanceId
+      return cur.masterId === want.masterId
+    })
+    if (exactMatch) {
+      for (const cur of current) {
+        if (cur.instanceId) claimed.add(cur.instanceId)
+      }
+    } else {
+      for (let idx = 0; idx < current.length; idx += 1) {
+        const cur = current[idx]
+        const want = desired[idx]
+        if (!want || !want.masterId) continue
+        const matched = options.byInstance && want.instanceId
+          ? cur.instanceId === want.instanceId
+          : cur.masterId === want.masterId
+        if (matched && cur.instanceId) claimed.add(cur.instanceId)
+      }
+    }
+    preEvaluated.push({ slotIndex, shipId, ship, managed: true, current, desired, exactMatch })
+  }
+
+  for (const item of preEvaluated) {
+    if (!item.managed) continue
+    if (item.exactMatch) {
+      steps.push({
+        slotIndex: item.slotIndex,
+        shipId: item.shipId,
+        shipName: item.ship.displayName || item.ship.name || `#${item.shipId}`,
+        slotCount: item.current.length,
+        changed: false,
+        useUnsetAll: false,
+        slots: item.desired.map((want, idx) => ({
+          slot: idx,
+          action: 'keep',
+          masterId: want.masterId,
+          instanceId: item.current[idx] ? item.current[idx].instanceId : 0,
+          fromShip: 0,
+        })),
+      })
+      continue
+    }
+
+    const slotPlans = []
+    let changeCount = 0
+    let removeCount = 0
+
+    for (let idx = 0; idx < item.current.length; idx += 1) {
+      const cur = item.current[idx]
+      const want = item.desired[idx]
+      if (!want || want.masterId === 0) {
+        if (cur.masterId > 0) {
+          changeCount += 1
+          removeCount += 1
+          slotPlans.push({ slot: idx, action: 'remove', masterId: 0, instanceId: 0, fromShip: 0, name: '（卸下）' })
+        } else {
+          slotPlans.push({ slot: idx, action: 'keep', masterId: 0, instanceId: 0, fromShip: 0, name: '（空）' })
+        }
+        continue
+      }
+
+      const alreadyMatched = options.byInstance && want.instanceId
+        ? cur.instanceId === want.instanceId
+        : cur.masterId === want.masterId
+      if (alreadyMatched) {
+        slotPlans.push({
+          slot: idx,
+          action: 'keep',
+          masterId: cur.masterId,
+          instanceId: cur.instanceId,
+          level: cur.level,
+          alv: cur.alv,
+          fromShip: 0,
+        })
+        continue
+      }
+
+      // Find an available physical instance:
+      // 1) exact instanceId if requested
+      // 2) warehouse (holder === 0)
+      // 3) currently held by this same ship (other slot) or idle ship if allowStripIdle
+      const candidates = inventory.filter(inv => {
+        if (claimed.has(inv.instanceId)) return false
+        if (want.instanceId && options.byInstance && inv.instanceId === want.instanceId) {
+          return inv.holder === 0 || inv.holder === item.shipId || (options.allowStripIdle && inv.available)
+        }
+        if (inv.masterId !== want.masterId) return false
+        if (inv.holder === 0 || inv.holder === item.shipId) return true
+        return options.allowStripIdle && inv.available
+      })
+
+      candidates.sort((a, b) => {
+        if (want.instanceId) {
+          const ea = a.instanceId === want.instanceId ? 0 : 1
+          const eb = b.instanceId === want.instanceId ? 0 : 1
+          if (ea !== eb) return ea - eb
+        }
+        const ha = a.holder === 0 ? 0 : a.holder === item.shipId ? 1 : 2
+        const hb = b.holder === 0 ? 0 : b.holder === item.shipId ? 1 : 2
+        if (ha !== hb) return ha - hb
+        return (b.level || 0) - (a.level || 0) || (b.alv || 0) - (a.alv || 0) || a.instanceId - b.instanceId
+      })
+
+      const picked = candidates[0] || null
+      if (!picked) {
+        const label = `#${want.masterId}`
+        warnings.push(`${item.ship.name || `#${item.shipId}`} 第 ${idx + 1} 槽缺少可用装备 ${label}`)
+        slotPlans.push({ slot: idx, action: 'missing', masterId: want.masterId, instanceId: 0, fromShip: 0, name: label })
+        continue
+      }
+
+      if (!canMountItem(item.ship, picked)) {
+        warnings.push(`${item.ship.name || `#${item.shipId}`} 无法装备 ${picked.name}`)
+        slotPlans.push({
+          slot: idx,
+          action: 'missing',
+          masterId: want.masterId,
+          instanceId: 0,
+          fromShip: 0,
+          name: picked.name,
+        })
+        continue
+      }
+
+      claimed.add(picked.instanceId)
+      changeCount += 1
+      slotPlans.push({
+        slot: idx,
+        action: 'equip',
+        masterId: picked.masterId,
+        instanceId: picked.instanceId,
+        level: picked.level || 0,
+        alv: picked.alv || 0,
+        name: picked.name,
+        fromShip: picked.holder && picked.holder !== item.shipId ? picked.holder : 0,
+      })
+    }
+
+    // If multiple slots need changing (or we need to clear items and have items to equip),
+    // clearing the ship once with 全解除 avoids slot-swap confusion.
+    const hasChanges = slotPlans.some(s => s.action === 'equip' || s.action === 'remove')
+    const hasSameShipSwap = slotPlans.some(
+      s => s.action === 'equip' && item.current.some(cur => cur.instanceId === s.instanceId && cur.slot !== s.slot),
+    )
+    const useUnsetAll = hasChanges && (removeCount > 0 || changeCount > 1 || hasSameShipSwap)
+
+    steps.push({
+      slotIndex: item.slotIndex,
+      shipId: item.shipId,
+      shipName: item.ship.displayName || item.ship.name || `#${item.shipId}`,
+      slotCount: item.current.length,
+      changed: hasChanges,
+      useUnsetAll,
+      slots: slotPlans,
+    })
+  }
+
+  return {
+    needsChange: steps.some(step => step.changed),
+    steps,
+    warnings,
+    missingCount: steps.reduce((sum, s) => sum + s.slots.filter(p => p.action === 'missing').length, 0),
+  }
+}
+
+/**
+ * Predict the 改装 equipment picker rows for one ship.
+ *
+ * KanColle Phase 2 stacks identical unequipped items `(masterId, level, alv)` into
+ * one row, ordered by master sort index (`api_sortno`) / type, then `masterId`, then
+ * improvement level descending.
+ */
+function pickerRowsForShip(ship, inventory, options = {}) {
+  const includeEquipped = Boolean(options.includeEquipped)
+  const stack = options.stack !== false
+  const mountable = (inventory || []).filter(item => {
+    if (!item) return false
+    if (!includeEquipped && Number(item.holder) > 0) return false
+    if (!canMountItem(ship, item)) return false
+    return true
+  })
+
+  if (!stack) {
+    return mountable
+      .slice()
+      .sort(
+        (a, b) =>
+          (a.sortNo || 0) - (b.sortNo || 0) ||
+          (a.equipType || 0) - (b.equipType || 0) ||
+          a.masterId - b.masterId ||
+          (b.level || 0) - (a.level || 0) ||
+          (b.alv || 0) - (a.alv || 0) ||
+          a.instanceId - b.instanceId,
+      )
+      .map(item => ({
+        masterId: item.masterId,
+        level: item.level || 0,
+        alv: item.alv || 0,
+        equipType: item.equipType || 0,
+        sortNo: item.sortNo || 0,
+        name: item.name,
+        holder: item.holder || 0,
+        instanceIds: [item.instanceId],
+        count: 1,
+      }))
+  }
+
+  const groups = new Map()
+  for (const item of mountable) {
+    const key = includeEquipped
+      ? `${item.masterId}:${item.level || 0}:${item.alv || 0}:${item.holder || 0}`
+      : `${item.masterId}:${item.level || 0}:${item.alv || 0}`
+    const existing = groups.get(key)
+    if (existing) {
+      existing.instanceIds.push(item.instanceId)
+      existing.count += 1
+      continue
+    }
+    groups.set(key, {
+      masterId: item.masterId,
+      level: item.level || 0,
+      alv: item.alv || 0,
+      equipType: item.equipType || 0,
+      sortNo: item.sortNo || 0,
+      name: item.name,
+      holder: includeEquipped ? item.holder || 0 : 0,
+      instanceIds: [item.instanceId],
+      count: 1,
+    })
+  }
+
+  return Array.from(groups.values()).sort(
+    (a, b) =>
+      (a.sortNo || 0) - (b.sortNo || 0) ||
+      (a.equipType || 0) - (b.equipType || 0) ||
+      a.masterId - b.masterId ||
+      (b.level || 0) - (a.level || 0) ||
+      (b.alv || 0) - (a.alv || 0) ||
+      (a.holder || 0) - (b.holder || 0),
+  )
+}
+
+/** Find the 0-based row index in `pickerRowsForShip()` for a target slot item. */
+function findPickerTarget(rows, target) {
+  if (!Array.isArray(rows) || !target || !target.masterId) return -1
+  if (target.instanceId) {
+    const byInst = rows.findIndex(row => row.instanceIds && row.instanceIds.includes(Number(target.instanceId)))
+    if (byInst >= 0) return byInst
+  }
+  const byExact = rows.findIndex(
+    row =>
+      row.masterId === Number(target.masterId) &&
+      (target.level === undefined || row.level === Number(target.level || 0)),
+  )
+  if (byExact >= 0) return byExact
+  return rows.findIndex(row => row.masterId === Number(target.masterId))
+}
+
+/** Find the 0-based row index of whatever item `poi` actually observed in the slot. */
+function findObservedRowIndex(rows, observed) {
+  if (!Array.isArray(rows) || !observed || !observed.masterId) return -1
+  const exact = rows.findIndex(
+    row =>
+      row.masterId === Number(observed.masterId) &&
+      row.level === Number(observed.level || 0) &&
+      row.alv === Number(observed.alv || 0),
+  )
+  if (exact >= 0) return exact
+  const byLevel = rows.findIndex(
+    row => row.masterId === Number(observed.masterId) && row.level === Number(observed.level || 0),
+  )
+  if (byLevel >= 0) return byLevel
+  return rows.findIndex(row => row.masterId === Number(observed.masterId))
+}
+
+module.exports = {
+  canMountItem,
+  normalizeDesiredEquips,
+  shipCurrentSlots,
+  hasManagedEquips,
+  planDeckLoadout,
+  pickerRowsForShip,
+  findPickerTarget,
+  findObservedRowIndex,
+}

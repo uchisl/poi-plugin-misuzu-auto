@@ -135,6 +135,32 @@ const CATALOG = [
   { name: 'dock.shipList1', screen: '入渠', label: '艦娘リスト 1 番目（修理対象選択）', w: 240, h: 40 },
   { name: 'dock.confirm', screen: '入渠', label: '入渠開始の確認ボタン', w: 160, h: 44 },
   { name: 'dock.speedup', screen: '入渠', label: '高速修復材（不使用，仅供识别）', w: 140, h: 40, optional: true },
+
+  /* 改装 (remodel / equipment). */
+  { name: 'remodel.deck1', screen: '改装', label: '第1艦隊 tab', w: 60, h: 32 },
+  { name: 'remodel.deck2', screen: '改装', label: '第2艦隊 tab', w: 60, h: 32 },
+  { name: 'remodel.deck3', screen: '改装', label: '第3艦隊 tab', w: 60, h: 32 },
+  { name: 'remodel.deck4', screen: '改装', label: '第4艦隊 tab', w: 60, h: 32 },
+  { name: 'remodel.ship1', screen: '改装', label: '第1号位舰娘', w: 160, h: 42 },
+  { name: 'remodel.ship2', screen: '改装', label: '第2号位舰娘', w: 160, h: 42 },
+  { name: 'remodel.ship3', screen: '改装', label: '第3号位舰娘', w: 160, h: 42 },
+  { name: 'remodel.ship4', screen: '改装', label: '第4号位舰娘', w: 160, h: 42 },
+  { name: 'remodel.ship5', screen: '改装', label: '第5号位舰娘', w: 160, h: 42 },
+  { name: 'remodel.ship6', screen: '改装', label: '第6号位舰娘', w: 160, h: 42 },
+  { name: 'remodel.slot1', screen: '改装', label: '装备槽 1', w: 180, h: 36 },
+  { name: 'remodel.slot2', screen: '改装', label: '装备槽 2', w: 180, h: 36 },
+  { name: 'remodel.slot3', screen: '改装', label: '装备槽 3', w: 180, h: 36 },
+  { name: 'remodel.slot4', screen: '改装', label: '装备槽 4（可选）', w: 180, h: 36, optional: true },
+  { name: 'remodel.slot5', screen: '改装', label: '装备槽 5（可选）', w: 180, h: 36, optional: true },
+  { name: 'remodel.unsetAll', screen: '改装', label: '「全解除」卸装按钮（可选）', w: 100, h: 32, optional: true },
+  { name: 'remodel.equipRow1', screen: '改装（选装备）', label: '装备列表 1 行目', w: 240, h: 36 },
+  { name: 'remodel.equipRow2', screen: '改装（选装备）', label: '装备列表 2 行目（行距基准）', w: 240, h: 36 },
+  { name: 'remodel.equipConfirm', screen: '改装（选装备）', label: '「装備する / 変更」确认按钮', w: 120, h: 36 },
+  { name: 'remodel.equipRemove', screen: '改装（选装备）', label: '「はずす」卸下按钮（可选）', w: 120, h: 36, optional: true },
+  { name: 'remodel.pager1', screen: '改装（选装备）', label: '装备页码第 1 格（可选）', w: 32, h: 30, optional: true },
+  { name: 'remodel.pager5', screen: '改装（选装备）', label: '装备页码第 5 格（可选）', w: 32, h: 30, optional: true },
+  { name: 'remodel.showEquipped', screen: '改装（选装备）', label: '「他艦装備」切换按钮（可选）', w: 100, h: 32, optional: true },
+  { name: 'remodel.depriveConfirm', screen: '改装（选装备）', label: '跨船拆装确认按钮（可选）', w: 120, h: 36, optional: true },
 ]
 
 function storeDir() {

@@ -26,7 +26,7 @@ function test(name, body) {
 }
 
 const SRC = path.join(__dirname, '..', 'src')
-const FLOWS = ['sortie-flow.js', 'formation-flow.js', 'quest-flow.js', 'dock-flow.js', 'resupply-flow.js']
+const FLOWS = ['sortie-flow.js', 'formation-flow.js', 'remodel-flow.js', 'quest-flow.js', 'dock-flow.js', 'resupply-flow.js']
 
 console.log('the parking point')
 

@@ -1,0 +1,265 @@
+'use strict'
+
+/**
+ * Tests for src/remodel-flow.js and src/apply-fleet.js integration:
+ * readiness checks, coordinate derivation, early no-op skip, full mocked flow
+ * with self-correcting offset retry, and engine/task wiring invariants.
+ */
+
+const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+
+const SRC = path.join(__dirname, '..', 'src')
+
+const storage = {}
+global.window = {
+  config: {
+    get: (key, fallback) => (key in storage ? storage[key] : fallback),
+    set: (key, value) => {
+      storage[key] = value
+    },
+  },
+  addEventListener() {},
+}
+
+let mockAnchors = {}
+let mockShips = {}
+let mockEquips = {}
+let mockFleets = []
+const clicks = []
+const responses = []
+
+const poiFile = path.join(SRC, 'poi.js')
+require.cache[poiFile] = {
+  id: poiFile,
+  filename: poiFile,
+  loaded: true,
+  exports: {
+    getStore: p => {
+      if (p === 'info.equips') return mockEquips
+      if (p === 'const.$equips') {
+        return {
+          68: { api_id: 68, api_name: '大発動艇', api_type: [0, 0, 24], api_sortno: 68 },
+          75: { api_id: 75, api_name: 'ドラム缶(輸送用)', api_type: [0, 0, 30], api_sortno: 75 },
+          2: { api_id: 2, api_name: '12.7cm連装砲', api_type: [0, 0, 1], api_sortno: 2 },
+        }
+      }
+      if (p === 'const.$ships') {
+        return {
+          100: { api_id: 100, api_name: '霞改二', api_stype: 2 },
+        }
+      }
+      if (p === 'const.$shipTypes') {
+        return {
+          2: { api_equip_type: { 1: 1, 30: 1 } },
+        }
+      }
+      return {}
+    },
+    getShips: () => mockShips,
+    getFleets: () => mockFleets,
+    fleetMission: () => ({ state: 0, id: 0, remain: 0 }),
+    onResponse: () => () => {},
+  },
+}
+
+const uiAnchorsFile = path.join(SRC, 'ui-anchors.js')
+require.cache[uiAnchorsFile] = {
+  id: uiAnchorsFile,
+  filename: uiAnchorsFile,
+  loaded: true,
+  exports: {
+    load: () => mockAnchors,
+    ready: name => Boolean(mockAnchors[name]),
+    verify: async (_b, name) => ({ ok: Boolean(mockAnchors[name]), score: 0.99, gx: mockAnchors[name]?.gx, gy: mockAnchors[name]?.gy }),
+    grabFrame: async () => null,
+    CATALOG: [],
+  },
+}
+
+const bridgeFile = path.join(SRC, 'bridge.js')
+require.cache[bridgeFile] = {
+  id: bridgeFile,
+  filename: bridgeFile,
+  loaded: true,
+  exports: {
+    assertNotStopped() {},
+    clickGameDirect: async (gx, gy, opts) => {
+      clicks.push({ gx, gy, source: opts && opts.source })
+      // Simulate game state changes when equipConfirm is clicked
+      if (opts && opts.source === '确认装備') {
+        const lastRow = clicks[clicks.length - 2]
+        const step = responses.shift()
+        if (step) step(lastRow)
+      }
+      return { x: gx, y: gy }
+    },
+    hoverAway: async () => {},
+  },
+}
+
+const pacingFile = path.join(SRC, 'pacing.js')
+require.cache[pacingFile] = {
+  id: pacingFile,
+  filename: pacingFile,
+  loaded: true,
+  exports: { pause: async () => {} },
+}
+
+const expFlowFile = path.join(SRC, 'expedition-flow.js')
+require.cache[expFlowFile] = {
+  id: expFlowFile,
+  filename: expFlowFile,
+  loaded: true,
+  exports: {
+    apiScreen: () => ({ screen: 'remodel', at: Date.now() }),
+    clearPortOverlays: async () => {},
+    returnToPort: async () => ({ ok: true, via: 'stub' }),
+  },
+}
+
+const remodelFlow = require('../src/remodel-flow')
+const applyFleet = require('../src/apply-fleet')
+const { settings } = require('../src/settings')
+
+let passed = 0
+async function test(name, fn) {
+  await fn()
+  passed += 1
+  console.log(`  ok  ${name}`)
+}
+
+function fullAnchors() {
+  return {
+    'port.remodel': { gx: 400, gy: 540 },
+    'remodel.deck1': { gx: 120, gy: 120 },
+    'remodel.deck2': { gx: 150, gy: 120 },
+    'remodel.ship1': { gx: 160, gy: 200 },
+    'remodel.slot1': { gx: 450, gy: 220 },
+    'remodel.slot2': { gx: 450, gy: 265 },
+    'remodel.slot3': { gx: 450, gy: 310 },
+    'remodel.equipRow1': { gx: 800, gy: 210 },
+    'remodel.equipRow2': { gx: 800, gy: 252 },
+    'remodel.equipConfirm': { gx: 1020, gy: 660 },
+    'remodel.pager1': { gx: 760, gy: 676, w: 32, h: 30 },
+    'remodel.pager5': { gx: 968, gy: 676, w: 32, h: 30 },
+  }
+}
+
+async function main() {
+  console.log('readiness & geometry')
+  await test('readiness reports missing anchors clearly', () => {
+    mockAnchors = {}
+    const r = remodelFlow.readiness({ deckId: 2, shipIndices: [0], slotIndices: [0] })
+    assert.strictEqual(r.ok, false)
+    assert.ok(r.missing.includes('port.remodel'))
+    assert.ok(r.missing.includes('remodel.deck2'))
+  })
+
+  await test('equipRowPoint and pagerLayout derive coordinates from calibrated anchors', () => {
+    mockAnchors = fullAnchors()
+    const pt = remodelFlow.equipRowPoint(3)
+    assert.deepStrictEqual(pt, { gx: 800, gy: 210 + 3 * 42 })
+    const pager = remodelFlow.pagerLayout()
+    assert.deepStrictEqual(pager.xs, [760, 812, 864, 916, 968])
+    assert.strictEqual(pager.y, 676)
+  })
+
+  console.log('applyDeckEquipment')
+  await test('skips entering 改装 when deck equipment already matches', async () => {
+    settings.update(s => ({ ...s, master: true }))
+    mockAnchors = fullAnchors()
+    mockFleets = [{ api_id: 2, api_ship: [10, -1, -1, -1, -1, -1] }]
+    mockShips = {
+      10: { api_id: 10, api_ship_id: 100, api_slotnum: 3, api_slot: [901, -1, -1] },
+    }
+    mockEquips = {
+      901: { api_id: 901, api_slotitem_id: 75, api_level: 0 },
+    }
+    clicks.length = 0
+    const res = await remodelFlow.applyDeckEquipment(2, [[75, 0, 0]])
+    assert.strictEqual(res.ok, true)
+    assert.strictEqual(res.skipped, true)
+    assert.strictEqual(clicks.length, 0)
+  })
+
+  await test('equips item and self-corrects when list offset differs', async () => {
+    settings.update(s => ({ ...s, master: true }))
+    mockAnchors = fullAnchors()
+    mockFleets = [{ api_id: 2, api_ship: [10, -1, -1, -1, -1, -1] }]
+    mockShips = {
+      10: { api_id: 10, api_ship_id: 100, api_slotnum: 3, api_slot: [-1, -1, -1] },
+    }
+    // Picker order for 霞改二: [68 (大発動艇, row 0), 75 (ドラム缶, row 1)]
+    // Suppose real UI had an offset of -1 (so clicking row 1 equipped master 68 at row 0,
+    // revealing offset = 0 - 1 = -1 -> corrected = 1 - (-1) = 2? Or suppose row 0 = 2, row 1 = 68, row 2 = 75)
+    mockEquips = {
+      900: { api_id: 900, api_slotitem_id: 2, api_level: 0 },
+      901: { api_id: 901, api_slotitem_id: 68, api_level: 0 },
+      902: { api_id: 902, api_slotitem_id: 75, api_level: 0 },
+    }
+    clicks.length = 0
+    responses.length = 0
+    // 1st attempt clicks row 2 (target=2 for master 75: sortNo 2 < 68 < 75 -> [2, 68, 75]),
+    // simulate client actually putting 68 (index 1) -> offset = 1 - 2 = -1 -> retry at index 2 - (-1)?
+    // Wait: if offset = -1 in rows of length 3, index 3 would overflow; simulate target=1 (68) equipping 2 (0),
+    // so offset = 0 - 1 = -1, corrected = 1 - (-1) = 2!
+    responses.push(() => {
+      mockShips[10].api_slot = [900, -1, -1] // observed master 2 (index 0) instead of 68 (index 1)
+    })
+    responses.push(() => {
+      mockShips[10].api_slot = [901, -1, -1] // retry at corrected row 2 equips master 68!
+    })
+    const res = await remodelFlow.applyDeckEquipment(2, [[68, 0, 0]], { ignoreEmptyWithoutRemove: true })
+    assert.strictEqual(res.ok, true)
+    assert.strictEqual(res.changed, 1)
+    assert.strictEqual(mockShips[10].api_slot[0], 901)
+  })
+
+  console.log('wiring checks')
+  await test('engine gate covers remodelFlow and compose flow calls applyComposition', () => {
+    const engineSrc = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+    assert.match(engineSrc, /\['改装', remodelFlow\]/)
+    assert.match(engineSrc, /require\('\.\/remodel-flow'\)/)
+    assert.match(engineSrc, /applyFleet\.applyComposition/)
+  })
+
+  await test('ui-anchors catalog includes remodel anchors', () => {
+    const anchorsSrc = fs.readFileSync(path.join(SRC, 'ui-anchors.js'), 'utf8')
+    for (const key of ['remodel.deck1', 'remodel.ship1', 'remodel.slot1', 'remodel.equipRow1', 'remodel.equipConfirm']) {
+      assert.ok(anchorsSrc.includes(key), `catalog defines ${key}`)
+    }
+  })
+
+  await test('applyComposition falls back cleanly when equipOptional is set and anchors missing', async () => {
+    const formationFlowFile = path.join(SRC, 'formation-flow.js')
+    require.cache[formationFlowFile] = {
+      id: formationFlowFile,
+      filename: formationFlowFile,
+      loaded: true,
+      exports: {
+        applyDeck: async () => ({ ok: true, placed: [10], home: { ok: true } }),
+      },
+    }
+    mockAnchors = {}
+    mockFleets = [{ api_id: 2, api_ship: [10, -1, -1, -1, -1, -1] }]
+    mockShips = { 10: { api_id: 10, api_ship_id: 100, api_slotnum: 3, api_slot: [-1, -1, -1] } }
+    mockEquips = { 901: { api_id: 901, api_slotitem_id: 68, api_level: 0 } }
+    const out = await applyFleet.applyComposition(
+      2,
+      { ships: [10], equips: [[68]] },
+      { manual: true, equipOptional: true },
+    )
+    assert.strictEqual(out.ok, true)
+    assert.strictEqual(out.equipSkipped, true)
+    assert.match(out.equipReason, /缺少改装锚点/)
+  })
+
+  console.log(`\n${passed} tests passed`)
+}
+
+main().catch(err => {
+  console.error(err)
+  process.exit(1)
+})

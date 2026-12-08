@@ -578,7 +578,7 @@ function ExpeditionTab() {
             ? h(
                 Hint,
                 null,
-                '自动编队会按远征要求挑船、配桶，并把方案显示在下方「编队方案预览」。游戏没有编队接口，实际拖船仍需你按方案装配一次。',
+                '自动编队会按远征要求挑船、配桶/大发并写进舰队；若已校准「改装」锚点（remodel.*），也会自动在改装界面装上对应装备。',
               )
             : null,
         ),
@@ -2117,29 +2117,65 @@ function FleetTab() {
   const [applying, setApplying] = React.useState(false)
 
   /**
-   * Write the draft into the game's deck.
-   *
-   * Only the ships are placed: equipment would need a separate pass on the 改装 screen,
-   * and the expedition plans do not depend on it.
+   * Write the draft into the game's deck (ships on 編成, and equipment on 改装 when calibrated).
    */
   async function applyToGame() {
     if (applying) return
-    const shipIds = draft.map(n => Number(n) || 0).filter(id => id > 0)
+    const shipIds = []
+    const activeEquips = []
+    for (let i = 0; i < 6; i += 1) {
+      const id = Number(draft[i]) || 0
+      if (id > 0) {
+        shipIds.push(id)
+        activeEquips.push((equipDraft[i] || []).map(n => Number(n) || 0))
+      }
+    }
     if (!shipIds.length) return
+    const hasAnyEquip = activeEquips.some(list => list.some(id => id > 0))
     setApplying(true)
     try {
-      const formationFlow = require('../formation-flow')
+      const applyFleet = require('../apply-fleet')
       // `manual: true` — the player pressed this button, so the master switch (which
       // governs automatic behaviour) must not block it.
-      const result = await formationFlow.applyDeck(fleetId, shipIds, { manual: true })
+      const result = await applyFleet.applyComposition(
+        fleetId,
+        { ships: shipIds, equips: hasAnyEquip ? activeEquips : null },
+        { manual: true, equipOptional: true, ignoreEmptyWithoutRemove: true },
+      )
       if (result.ok) {
-        log.info(`[一键应用配队] 第 ${fleetId} 舰队已写入 ${result.placed.length} 艘（游戏内已确认）`)
+        const equipMsg = result.equipChanged
+          ? `，已换装 ${result.equipChanged} 槽`
+          : result.equipSkipped
+            ? `（装备未应用：${result.equipReason}）`
+            : ''
+        log.info(`[一键应用配队] 第 ${fleetId} 舰队已写入 ${result.placed.length} 艘${equipMsg}`)
         reloadFromGame()
       } else {
         log.warn(`[一键应用配队] 第 ${fleetId} 舰队失败：${result.reason}`)
       }
     } catch (err) {
       log.error(`[一键应用配队] 出错：${err && err.message}`)
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  /** Apply only the equipment draft on the 改装 screen for the ships currently in this deck. */
+  async function applyEquipsOnly() {
+    if (applying) return
+    setApplying(true)
+    try {
+      const remodelFlow = require('../remodel-flow')
+      const result = await remodelFlow.applyDeckEquipment(fleetId, equipDraft, { manual: true })
+      if (result.ok) {
+        if (result.skipped) log.info(`[自动换装] 第 ${fleetId} 舰队装备已与方案一致`)
+        else log.info(`[自动换装] 第 ${fleetId} 舰队已换装 ${result.changed} 槽（游戏内已确认）`)
+        reloadFromGame()
+      } else {
+        log.warn(`[自动换装] 第 ${fleetId} 舰队失败：${result.reason}`)
+      }
+    } catch (err) {
+      log.error(`[自动换装] 出错：${err && err.message}`)
     } finally {
       setApplying(false)
     }
@@ -2281,6 +2317,19 @@ function FleetTab() {
   const gameSlots = readDraft(fleetId)
   const gameEquips = readEquipDraft(fleetId)
   const differences = draft.filter((id, index) => Number(id) !== Number(gameSlots[index])).length
+  const equipDifferences = draft.reduce((sum, id, index) => {
+    const shipId = Number(id) || 0
+    if (!shipId) return sum
+    const ship = byId.get(shipId)
+    const slots = ship ? Math.max(1, Math.min(5, Number(ship.slotCount) || 3)) : 0
+    const wanted = equipDraft[index] || []
+    const actual = Number(gameSlots[index]) === shipId ? gameEquips[index] || [] : []
+    let diff = 0
+    for (let s = 0; s < slots; s += 1) {
+      if ((Number(wanted[s]) || 0) !== (Number(actual[s]) || 0)) diff += 1
+    }
+    return sum + diff
+  }, 0)
 
   const doExport = async () => {
     try {
@@ -2415,13 +2464,27 @@ function FleetTab() {
                 disabled: !draft.some(n => Number(n) > 0) || applying,
                 title: !draft.some(n => Number(n) > 0)
                   ? '配队是空的'
-                  : '把左侧配队写进游戏内的这支舰队（只换舰娘，装备暂不处理）',
+                  : '把左侧舰娘与装备应用到游戏内的这支舰队（装备需先在设置里校准改装锚点）',
                 onClick: applyToGame,
               },
               applying ? '应用中…' : '一键应用配队',
             ),
-            differences
-              ? h(Badge, { color: C.yellow }, `与游戏内不同：${differences} 位`)
+            h(
+              Button,
+              {
+                small: true,
+                disabled: !draft.some(n => Number(n) > 0) || applying,
+                title: '只按左侧装备格自动去「改装」界面换装（需先校准 remodel.* 锚点）',
+                onClick: applyEquipsOnly,
+              },
+              '只换装备',
+            ),
+            differences || equipDifferences
+              ? h(
+                  Badge,
+                  { color: C.yellow },
+                  `与游戏内不同：${differences ? `${differences} 位` : ''}${differences && equipDifferences ? ' · ' : ''}${equipDifferences ? `${equipDifferences} 装备` : ''}`,
+                )
               : h(Badge, { color: C.green }, '与游戏内一致'),
             draftSource
               ? h(Badge, { color: C.accent }, `来自 ${draftSource}`)
@@ -2521,7 +2584,7 @@ function FleetTab() {
           h(
             Hint,
             null,
-            '方案只是记录，不能自动写进游戏（没有编队/换装接口）；在游戏里照着装一次即可。装备格子数按该舰娘的装备槽数生成。',
+            '点击「一键应用配队」会自动编入舰娘；若在「设置 → 打开画面校准」校准了改装（remodel.*）锚点，也会自动完成换装。点「只换装备」可单独同步装备。',
           ),
         ),
       ),
@@ -2795,7 +2858,7 @@ function ExpeditionReadiness() {
       h(
         Hint,
         null,
-        '游戏没有「编队/换装」接口，插件不能替你点拖拽；这里给出三队方案与校验，照装一次后即可自动派遣。大发按 kcwiki 公式：基础补正上限 20%、特大发特效最高 6%、改修最高 2%。',
+        '开启「自动编队」后插件会自动在「編成」挑船；校准改装（remodel.*）锚点后也会自动在「改装」装上桶与大发。大发按 kcwiki 公式：基础补正上限 20%、特大发特效最高 6%、改修最高 2%。',
       ),
     ),
   )

@@ -117,6 +117,8 @@ function inventory(options = {}) {
       daihatsuKind: daihatsu ? daihatsu.kind : null,
       daihatsuBonus: daihatsu ? daihatsu.bonus : 0,
       level: Number(item.api_level) || 0,
+      alv: Number(item.api_alv) || 0,
+      sortNo: Number(master && master.api_sortno) || 0,
       holder,
       onFleetShip,
       locked: Boolean(item.api_locked),

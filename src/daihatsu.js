@@ -143,6 +143,7 @@ module.exports = {
   SPECIAL_TABLE,
   classify,
   canCarry,
+  canCarrySpecialBoat,
   bonusFor,
   formatPercent,
 }

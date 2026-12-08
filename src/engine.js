@@ -10,6 +10,7 @@ const applyFleet = require('./apply-fleet')
 const expeditionFlow = require('./expedition-flow')
 const dockFlow = require('./dock-flow')
 const formationFlow = require('./formation-flow')
+const remodelFlow = require('./remodel-flow')
 const questFlow = require('./quest-flow')
 const sortieFlow = require('./sortie-flow')
 const bossWatch = require('./boss-watch')
@@ -172,6 +173,7 @@ class Engine {
     if (require('./sortie-flow').isBusy() || require('./sortie-flow').currentSortieDeck()) return false
     for (const flow of [
       require('./formation-flow'),
+      require('./remodel-flow'),
       require('./sparkle-flow'),
       require('./quest-flow'),
       require('./dock-flow'),
@@ -275,6 +277,7 @@ class Engine {
     // write fail.
     const busyFlow = [
       ['编队', formationFlow],
+      ['改装', remodelFlow],
       ['刷闪', sparkleFlow],
       ['任务', questFlow],
       ['入渠', dockFlow],
@@ -359,6 +362,7 @@ class Engine {
       // The flag exists so the old "write a draft and let the player apply it"
       // behaviour still applies if the flow is ever disabled.
       formationReady: true,
+      remodelReady: remodelFlow.readiness().ok,
       // Same idea for quests: the quest screen's layout is fixed and measured, and what
       // each row holds is read from the client rather than off the screen, so no anchors
       // have to be calibrated for it either.
@@ -495,7 +499,15 @@ class Engine {
             : flow.type === 'quest'
               ? await questFlow.runOne({ maxAccept: flow.maxAccept })
             : flow.type === 'compose'
-              ? await formationFlow.applyDeck(flow.deckId, flow.shipIds)
+              ? await applyFleet.applyComposition(
+                  flow.deckId,
+                  { ships: flow.shipIds, equips: flow.equips },
+                  { equipOptional: true, ignoreEmptyWithoutRemove: true },
+                )
+            : flow.type === 'equip'
+              ? await remodelFlow.applyDeckEquipment(flow.deckId, flow.equips, {
+                  ignoreEmptyWithoutRemove: Boolean(flow.ignoreEmptyWithoutRemove),
+                })
             : flow.type === 'sortieRepair'
             ? await require('./preflight').repairFleet(flow.deckId, {
                 threshold: (Number(flow.thresholdPercent) || 50) / 100,

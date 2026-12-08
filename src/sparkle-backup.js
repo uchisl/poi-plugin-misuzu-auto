@@ -75,6 +75,19 @@ async function restore(backup, options = {}) {
     clearFirst: true,
   })
   if (!result.ok) return { ok: false, reason: result.reason }
+  if (Array.isArray(backup.equips) && backup.equips.some(list => Array.isArray(list) && list.length)) {
+    const remodelFlow = require('./remodel-flow')
+    if (remodelFlow.readiness({ deckId: backup.deckId }).ok) {
+      const equipRes = await remodelFlow
+        .applyDeckEquipment(backup.deckId, backup.equips, {
+          manual: Boolean(options.manual),
+          byInstance: true,
+          ignoreEmptyWithoutRemove: true,
+        })
+        .catch(err => ({ ok: false, reason: err.message }))
+      if (!equipRes.ok) log.warn(`恢复第 ${backup.deckId} 舰队装备失败：${equipRes.reason}`)
+    }
+  }
   return { ok: true, placed: result.placed }
 }
 
