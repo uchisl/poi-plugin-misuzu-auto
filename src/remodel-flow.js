@@ -87,16 +87,17 @@ async function pressAnchor(name, label, options = {}) {
 /**
  * Is the picker currently in 「他艦装備中」 mode?
  *
- * The calibrated anchor is a patch of the button in its *active* state, so a match
- * means the filter is on and a miss means it is off.  Reading it (rather than tracking
- * presses) is what makes the mode reliable: the button keeps its state between slots,
- * so pressing blindly toggled it the wrong way.
+ * The calibrated anchor is a patch of the button in its *default* (free-list) state,
+ * so a match means the filter is OFF and a miss means it is ON.  Verified against the
+ * list length: matched → the free list (67 pages), missed → other-ship equipment
+ * (38 pages).  Reading it beats tracking presses, because the button keeps its state
+ * between slots and a blind press toggles it the wrong way.
  */
 async function isShowEquippedOn() {
   const hit = await uiAnchors
     .verify(bridge, 'remodel.showEquipped', { local: true })
     .catch(() => ({ ok: false }))
-  return Boolean(hit && hit.ok)
+  return !(hit && hit.ok)
 }
 
 /**
@@ -108,6 +109,10 @@ async function isShowEquippedOn() {
  */
 async function setShowEquipped(on) {
   const want = Boolean(on)
+  // Without the anchor the filter cannot be read or switched; the picker opens on the
+  // free list, so a plain equip still works.  The deprive path checks `canDeprive`
+  // before it gets here, so a missing anchor there fails with a clear reason instead.
+  if (!anchorOf('remodel.showEquipped')) return
   if ((await isShowEquippedOn()) === want) return
   await pressAnchor('remodel.showEquipped', want ? '切换显示他艦装備' : '关闭他艦装備')
   await pacing.pause(900)
