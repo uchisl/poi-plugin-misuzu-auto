@@ -244,4 +244,16 @@ test('includeEquipped is a filter, not an addition: equipped-only vs free-only',
   assert.deepStrictEqual(heldRows.map(r => r.instanceIds[0]).sort((a, b) => a - b), [202, 203])
 })
 
+test('甲標的 (type 22) uses the kcwiki exception list, not api_equip_type', () => {
+  // api_equip_type reports 22 = 0 for every CL, yet a few can carry a midget submarine.
+  const clEquip = { 1: 1, 2: 1, 4: 1, 5: 1, 10: 1, 12: 1, 13: 1, 14: 1, 15: 1, 17: 1, 20: 1, 21: 1, 23: 1, 29: 1, 30: 1 }
+  const kohyoteki = makeInv(301, 41, '甲標的 甲型', 22, { sortNo: 41, holder: 0 })
+  const yura = makeShip(54, '由良改二', [-1, -1, -1], { equipType: clEquip })
+  const kuma = makeShip(15, '球磨改', [-1, -1, -1], { equipType: clEquip })
+  const michishio = makeShip(637, '満潮改二', [-1, -1, -1], { equipType: ddEquip })
+  assert.strictEqual(equipPlan.canMountItem(yura, kohyoteki), true, '由良改二 can carry 甲標的')
+  assert.strictEqual(equipPlan.canMountItem(kuma, kohyoteki), false, 'a plain 球磨改 cannot')
+  assert.strictEqual(equipPlan.canMountItem(michishio, kohyoteki), false, 'a destroyer cannot')
+})
+
 console.log(`\n${passed} tests passed`)

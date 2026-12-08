@@ -11,12 +11,14 @@
 
 const equipment = require('./equipment')
 const daihatsu = require('./daihatsu')
+const kohyoteki = require('./data/kohyoteki-ships')
 
 /**
  * Can `ship` mount `item`?
  *
  * `api_equip_type` reports 0 for destroyers/cruisers that can carry landing craft
- * (24) or special boats (46), so those two fall back to the kcwiki ship-name tables.
+ * (24), special boats (46) or a midget submarine (22), so those three fall back to
+ * the kcwiki ship-name tables.
  */
 function canMountItem(ship, item) {
   if (!ship || !item) return false
@@ -27,6 +29,9 @@ function canMountItem(ship, item) {
   }
   if (equipType === daihatsu.SPECIAL_BOAT) {
     return equipment.canMount(ship.equipType, equipType) || daihatsu.canCarrySpecialBoat(ship)
+  }
+  if (equipType === kohyoteki.KOHYOTEKI_TYPE) {
+    return equipment.canMount(ship.equipType, equipType) || kohyoteki.canCarry(ship)
   }
   return equipment.canMount(ship.equipType, equipType)
 }
