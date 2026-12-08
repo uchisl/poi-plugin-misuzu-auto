@@ -373,6 +373,15 @@ test('a missed speedchange response falls through to the dock-state check', () =
   assert.doesNotMatch(catchBlock, /return \{ ok: false \}/)
 })
 
+test('the quest screen returns to port via the measured 戻る button (60,685)', () => {
+  assert.deepStrictEqual(factory.UI.questReturn, { gx: 60, gy: 685 })
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const fn = src.slice(src.indexOf('async function leaveFactory'), src.indexOf('/** 開発 once'))
+  assert.match(fn, /tap\(UI\.questReturn, '任务页「戻る」'\)/)
+  // no longer relies on the flaky (100,695) edge point
+  assert.doesNotMatch(fn, /gx: 100, gy: 695/)
+})
+
 console.log('receive calibration')
 test('receive points are the measured ship / GET tag centers', () => {
   // Measured on the live 1200x720 screen: dock1 ship (933,290), dock2 GET tag (935,384).

@@ -46,6 +46,8 @@ const UI = {
   ],
   /** Factory popups (dev/build result, ship-acquisition) are dismissed here. */
   dismissPopup: { gx: 300, gy: 180 },
+  /** 「戻る」 at the bottom-left of the 任務 screen, which returns to the port. */
+  questReturn: { gx: 60, gy: 685 },
   /** 開発開始 / 建造開始, bottom-right of both screens. */
   start: { gx: 1044, gy: 650 },
   /** 集中開発 / 高速建造 dropdown, bottom-centre. */
@@ -162,10 +164,18 @@ async function leaveFactory() {
   // 工廠 is a port tab with no 母港 of its own: go out through 任務, which has one.
   await tap({ gx: 835, gy: 70 }, '顶部「任務」').catch(() => {})
   await pacing.pause(1800)
-  await tap({ gx: 100, gy: 695 }, '任务页「母港」').catch(() => {})
+  // The 任務 screen returns to port via the bottom-left 「戻る」 button.  The old
+  // (100,695) point sat on the edge of that button and intermittently missed, leaving
+  // the flow stuck on 任務 with "没能确认回到母港" — measured (60,685) hits its centre.
+  await tap(UI.questReturn, '任务页「戻る」').catch(() => {})
+  await pacing.pause(1500)
+  if (await expeditionFlow.portIsShowing().catch(() => false)) return { ok: true, via: 'quest home' }
+  // The panel can be slow to paint; one more press on 戻る before giving up.
+  await pacing.pause(800)
+  await tap(UI.questReturn, '任务页「戻る」重试').catch(() => {})
   await pacing.pause(1500)
   const atPort = await expeditionFlow.portIsShowing().catch(() => false)
-  return atPort ? { ok: true, via: 'quest home' } : { ok: false, reason: '没能确认回到母港' }
+  return atPort ? { ok: true, via: 'quest home retry' } : { ok: false, reason: '没能确认回到母港' }
 }
 
 /** 開発 once (or three at once with 集中開発). */
