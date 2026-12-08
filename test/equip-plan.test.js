@@ -256,4 +256,15 @@ test('甲標的 (type 22) uses the kcwiki exception list, not api_equip_type', (
   assert.strictEqual(equipPlan.canMountItem(michishio, kohyoteki), false, 'a destroyer cannot')
 })
 
+test('seaplane bomber/fighter (11/45) use the kcwiki exception list too', () => {
+  const clEquip = { 1: 1, 2: 1, 4: 1, 5: 1, 10: 1, 12: 1, 13: 1, 14: 1, 15: 1, 17: 1, 20: 1, 21: 1, 23: 1, 29: 1, 30: 1 }
+  const yura = makeShip(54, '由良改二', [-1, -1, -1], { equipType: clEquip })
+  const kuma = makeShip(15, '球磨改', [-1, -1, -1], { equipType: clEquip })
+  const late = makeInv(401, 291, 'Laté 298B', 11, { sortNo: 291, holder: 0 })
+  const suisei = makeInv(402, 293, '二式水戦改', 45, { sortNo: 293, holder: 0 })
+  assert.strictEqual(equipPlan.canMountItem(yura, late), true, '由良改二 can carry a seaplane bomber')
+  assert.strictEqual(equipPlan.canMountItem(yura, suisei), true, 'and a seaplane fighter')
+  assert.strictEqual(equipPlan.canMountItem(kuma, late), false, 'a plain 球磨改 cannot')
+})
+
 console.log(`\n${passed} tests passed`)
