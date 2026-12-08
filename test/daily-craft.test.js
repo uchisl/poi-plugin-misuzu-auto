@@ -113,6 +113,7 @@ test('Fd1 → Fd5 runs in the order the player described', () => {
       'fd4-build1',
       'fd4-speedup',
       'fd4-wait',
+      'fd4-receive',
       'fd4-build2',
       'fd4-build3',
       'fd4-claim',
@@ -123,8 +124,8 @@ test('Fd1 → Fd5 runs in the order the player described', () => {
   )
 })
 
-test('the chain has 19 steps and ends with submitting Fd5', () => {
-  assert.strictEqual(factory.CHAIN.length, 19)
+test('the chain has 20 steps and ends with submitting Fd5', () => {
+  assert.strictEqual(factory.CHAIN.length, 20)
   assert.strictEqual(factory.CHAIN[factory.CHAIN.length - 1].key, 'fd5-claim')
 })
 
@@ -136,10 +137,12 @@ test('Fd3 uses 集中開発 and Fd1 does not', () => {
   assert.match(factory.CHAIN.find(s => s.key === 'fd3-develop3').run.toString(), /concentrated: true/)
 })
 
-test('Fd4 waits between the first build and the next two', () => {
+test('Fd4 waits, receives, then builds the last two', () => {
   const keys = factory.CHAIN.map(step => step.key)
   assert.ok(keys.indexOf('fd4-build1') < keys.indexOf('fd4-wait'))
-  assert.ok(keys.indexOf('fd4-wait') < keys.indexOf('fd4-build2'))
+  assert.ok(keys.indexOf('fd4-wait') < keys.indexOf('fd4-receive'))
+  assert.ok(keys.indexOf('fd4-receive') < keys.indexOf('fd4-build2'))
+  assert.ok(keys.indexOf('fd4-build2') < keys.indexOf('fd4-build3'))
 })
 
 console.log('dock state')
@@ -181,7 +184,7 @@ test('progress starts at step 1 and reset returns to it', () => {
   factory.reset()
   const p = factory.progress()
   assert.strictEqual(p.index, 0)
-  assert.strictEqual(p.total, 19)
+  assert.strictEqual(p.total, 20)
   assert.strictEqual(p.done, false)
 })
 
@@ -342,6 +345,34 @@ test('speedup presses the confirm dialog and verifies the dock completed', () =>
   assert.match(fn, /dockStates\(\)\[index\] === 'building'/)
   // no longer silently skips without clicking when there is a dock in state 2
   assert.match(fn, /states\[i\] === 'building'/)
+})
+
+console.log('receive calibration')
+test('receive points are the measured ship / GET tag centers', () => {
+  // Measured on the live 1200x720 screen: dock1 ship (933,290), dock2 GET tag (935,384).
+  assert.deepStrictEqual(factory.UI.receive[0], { gx: 933, gy: 290 })
+  assert.deepStrictEqual(factory.UI.receive[1], { gx: 935, gy: 384 })
+})
+
+test('receive clears the new-ship acquisition popup before continuing', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const fn = src.slice(src.indexOf('async function receiveCompleted'), src.indexOf('/** 解体'))
+  // dismiss the 新舰娘获得 popup at the factory point, not the irrelevant 満船位 bubble
+  assert.match(fn, /tap\(UI\.dismissPopup, '清除新舰娘获得弹窗'\)/)
+  assert.match(fn, /dockStates\(\)\[index\] === 'complete'\)/)
+  // every finished dock is collected, keyed off api_state 3
+  assert.match(fn, /before\[i\] === 'complete'/)
+})
+
+test('a completed dock resumes FD4 at the receive step, not another build', () => {
+  global.__quests = [{ no: 608, state: 2 }]
+  kdock = [
+    { api_id: 1, api_state: 3, api_complete_time: 0 },
+    { api_id: 2, api_state: 0, api_complete_time: 0 },
+  ]
+  const idx = factory.detectStage()
+  assert.strictEqual(factory.CHAIN[idx].key, 'fd4-receive')
+  kdock = []
 })
 
 console.log('collected-at-accept jump')

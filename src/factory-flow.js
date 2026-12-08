@@ -39,6 +39,13 @@ const UI = {
   ],
   /** 「はい」 on the 高速建造 confirmation dialog (使用する 高速建造材 N→N-1). */
   speedupConfirm: { gx: 719, gy: 583 },
+  /** Ship / GET tag on a finished dock (完了！), pressed to 受け取る and free the dock. */
+  receive: [
+    { gx: 933, gy: 290 },
+    { gx: 935, gy: 384 },
+  ],
+  /** Factory popups (dev/build result, ship-acquisition) are dismissed here. */
+  dismissPopup: { gx: 300, gy: 180 },
   /** 開発開始 / 建造開始, bottom-right of both screens. */
   start: { gx: 1044, gy: 650 },
   /** 集中開発 / 高速建造 dropdown, bottom-centre. */
@@ -150,7 +157,7 @@ async function leaveFactory() {
   // Every popup on the 工廠 screens — 開発/建造 result, material confirmation — is dismissed at
   // (300,180); these screens have no battle-report overlay, so the generic report taps must not
   // be used here (they aim at empty ground and can select a build dock).
-  await tap({ gx: 300, gy: 180 }, '关闭工廠弹窗').catch(() => {})
+  await tap(UI.dismissPopup, '关闭工廠弹窗').catch(() => {})
   await pacing.pause(800)
   // 工廠 is a port tab with no 母港 of its own: go out through 任務, which has one.
   await tap({ gx: 835, gy: 70 }, '顶部「任務」').catch(() => {})
@@ -213,6 +220,58 @@ async function construct(options = {}) {
   } catch (_) {
     return { ok: false, reason: '没有收到建造响应（api_req_kousyou/createship）' }
   }
+}
+
+/**
+ * 受け取る — collect every finished ship (api_state 3) so its dock becomes 未登録 again.
+ *
+ * After 高速建造 the docks flip 2 → 3 but the ship is still waiting to be received.  The
+ * construction screen shows 「完了！/ 残り時間 00:00:00」 and a GET tag on the ship; pressing
+ * the ship collects it.  Without this step `construct()` finds no free dock and FD4 stalls
+ * before its last two builds.  Verified per dock by state flipping 3 → 0.
+ */
+async function receiveCompleted(options = {}) {
+  const timeoutMs = Number(options.timeoutMs) || 15000
+  const entered = await goToFactory()
+  if (!entered.ok) return entered
+  const before = dockStates()
+  const targets = []
+  for (let i = 0; i < UI.receive.length; i += 1) {
+    if (before[i] === 'complete') targets.push(i)
+  }
+  if (!targets.length) return { ok: true, skipped: 'nothing-complete' }
+  for (const index of targets) {
+    // eslint-disable-next-line no-await-in-loop
+    const response = poi.onceResponse(
+      detail => detail && detail.path && detail.path.endsWith('api_req_kousyou/getship'),
+      timeoutMs,
+    )
+    response.catch(() => {})
+    // eslint-disable-next-line no-await-in-loop
+    await tap(UI.receive[index] || UI.receive[0], `收取建造渠 ${index + 1} 舰娘`)
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await response
+    } catch (_) {
+      // The state check below is authoritative; some clients answer with an extra shop列表
+      // packet and the getship path is missed.  Fall through to the state verification.
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(900)
+    // eslint-disable-next-line no-await-in-loop
+    if (dockStates()[index] === 'complete') {
+      return { ok: false, reason: `渠 ${index + 1} 收取后仍是建造完了` }
+    }
+    // Receiving a ship raises the 「新しい艦娘が仲間になりました」 acquisition popup, which
+    // covers the dock buttons.  Dismiss it with the factory popup point before the next
+    // 受け取る / 選択 press, or a later click lands on the popup instead of the dock.
+    // eslint-disable-next-line no-await-in-loop
+    await tap(UI.dismissPopup, '清除新舰娘获得弹窗')
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(700)
+  }
+  log.info(`已收取 ${targets.length} 艘建造完成的舰娘`)
+  return { ok: true, count: targets.length }
 }
 
 /**
@@ -434,6 +493,7 @@ const CHAIN = [
     label: '等待两艘建造完成',
     run: () => (anyBuilding() ? { ok: true, waiting: true, reason: '还有建造在进行' } : { ok: true }),
   },
+  { key: 'fd4-receive', label: '收取建造完成的舰娘', run: () => receiveCompleted() },
   { key: 'fd4-build2', label: '再建造 1 艘', run: () => construct() },
   { key: 'fd4-build3', label: '再建造 1 艘', run: () => construct() },
   { key: 'fd4-claim', label: '提交 FD4', run: () => claimByNo(608) },
@@ -481,9 +541,16 @@ function detectStage() {
     const state = stateOf(stage.no)
     if (state === questData.STATE.COMPLETED) return indexOf(stage.claim)
     if (state === questData.STATE.IN_PROGRESS) {
-      // Fd4 spans several actions: if a dock is already building, the next move is the
-      // speedup rather than another build.
-      if (stage.no === 608 && anyBuilding()) return indexOf('fd4-speedup')
+      // Fd4 spans several actions.  Pick the next move from the live dock state so a
+      // restart/resume lands on the right step:
+      //   - a finished ship waiting (api_state 3) → collect it first
+      //   - a dock still building               → speed it up
+      //   - otherwise                           → the first build
+      if (stage.no === 608) {
+        const states = dockStates()
+        if (states.some(s => s === 'complete')) return indexOf('fd4-receive')
+        if (states.some(s => s === 'building')) return indexOf('fd4-speedup')
+      }
       return indexOf(stage.action)
     }
     if (state === questData.STATE.UNSELECTED) return indexOf(stage.accept)
@@ -609,6 +676,7 @@ module.exports = {
   leaveFactory,
   develop,
   construct,
+  receiveCompleted,
   speedupDocks,
   scrapNewest,
   acceptByNo,
