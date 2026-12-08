@@ -110,8 +110,13 @@ function anyBuilding() {
 async function goToFactory() {
   const expeditionFlow = require('./expedition-flow')
   if (!(await expeditionFlow.portIsShowing().catch(() => false))) {
-    const home = await expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err && err.message }))
-    if (!home.ok) return { ok: false, reason: `回到母港失败：${home.reason || ''}` }
+    // Direct 母港 press rather than returnToPort: that path taps (900,430) to clear battle
+    // reports, which is empty ground on the factory screens and must not be clicked here.
+    await tap({ gx: 100, gy: 695 }, '母港').catch(() => {})
+    await pacing.pause(1500)
+    if (!(await expeditionFlow.portIsShowing().catch(() => false))) {
+      return { ok: false, reason: '没能回到母港' }
+    }
   }
   // The port menu is hidden behind 表示; pressing it when already shown lands on empty space.
   await tap(UI.portShow, '母港「表示」')
@@ -134,13 +139,18 @@ async function goToFactory() {
 async function leaveFactory() {
   const expeditionFlow = require('./expedition-flow')
   if (await expeditionFlow.portIsShowing().catch(() => false)) return { ok: true, via: 'already-port' }
-  // A 開発/建造 result popup covers the screen first; the player's dismiss point is (300,180).
+  // Every popup on the 工廠 screens — 開発/建造 result, material confirmation — is dismissed at
+  // (300,180); these screens have no battle-report overlay, so the generic report taps must not
+  // be used here (they aim at empty ground and can select a build dock).
   await tap({ gx: 300, gy: 180 }, '关闭工廠弹窗').catch(() => {})
   await pacing.pause(800)
+  // 工廠 is a port tab with no 母港 of its own: go out through 任務, which has one.
   await tap({ gx: 835, gy: 70 }, '顶部「任務」').catch(() => {})
   await pacing.pause(1800)
-  const home = await expeditionFlow.returnToPort().catch(err => ({ ok: false, reason: err && err.message }))
-  return home
+  await tap({ gx: 100, gy: 695 }, '任务页「母港」').catch(() => {})
+  await pacing.pause(1500)
+  const atPort = await expeditionFlow.portIsShowing().catch(() => false)
+  return atPort ? { ok: true, via: 'quest home' } : { ok: false, reason: '没能确认回到母港' }
 }
 
 /** 開発 once (or three at once with 集中開発). */
