@@ -353,7 +353,10 @@ async function speedupDocks(options = {}) {
       // eslint-disable-next-line no-await-in-loop
       await response
     } catch (_) {
-      return { ok: false, reason: `渠 ${index + 1} 没有收到高速建造响应（api_req_kousyou/speedchange）` }
+      // The dock state below is authoritative.  The client sometimes completes the
+      // speedup without the speedchange response reaching our listener (as seen live
+      // 2026-12-08: state flipped 2→3 but the response timed out).  Fall through to the
+      // state check instead of reporting a false failure that stalls the chain.
     }
     // eslint-disable-next-line no-await-in-loop
     await pacing.pause(800)
@@ -544,12 +547,17 @@ function detectStage() {
       // Fd4 spans several actions.  Pick the next move from the live dock state so a
       // restart/resume lands on the right step:
       //   - a finished ship waiting (api_state 3) → collect it first
-      //   - a dock still building               → speed it up
-      //   - otherwise                           → the first build
+      //   - BOTH docks building  → right after 建造 1 艘, time for the one 高速建造
+      //   - otherwise            → the first build
+      //
+      // 高速建造 belongs ONLY to the first build.  After 收取, build2/build3 leave just ONE
+      // dock building, so that case deliberately falls through to the action step and never
+      // resumes into fd4-speedup.  (`api_progress_flag` is a percentage marker, not a build
+      // count, so it cannot be used to tell these phases apart.)
       if (stage.no === 608) {
         const states = dockStates()
         if (states.some(s => s === 'complete')) return indexOf('fd4-receive')
-        if (states.some(s => s === 'building')) return indexOf('fd4-speedup')
+        if (states.filter(s => s === 'building').length >= 2) return indexOf('fd4-speedup')
       }
       return indexOf(stage.action)
     }

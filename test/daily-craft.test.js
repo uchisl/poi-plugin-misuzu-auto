@@ -212,11 +212,27 @@ test('a collected Fd1 moves on to Fd2', () => {
   assert.strictEqual(factory.CHAIN[3].key, 'fd2-accept')
 })
 
-test('Fd4 in progress with a dock building resumes at the speedup', () => {
+test('Fd4 with BOTH docks building resumes at the speedup (right after build1)', () => {
   global.__quests = [{ no: 608, state: 2 }]
-  kdock = [{ api_id: 1, api_state: 0, api_complete_time: 1 }]
+  kdock = [
+    { api_id: 1, api_state: 2, api_complete_time: 1796000000000 },
+    { api_id: 2, api_state: 2, api_complete_time: 1796000000000 },
+  ]
   const idx = factory.detectStage()
   assert.strictEqual(factory.CHAIN[idx].key, 'fd4-speedup')
+  kdock = []
+})
+
+test('Fd4 with ONE dock building does NOT resume into the speedup (build2/build3)', () => {
+  // 高速建造 is only for the first build.  After 收取, build2/build3 leave a single dock
+  // building; resuming there must not re-run the speedup step.
+  global.__quests = [{ no: 608, state: 2 }]
+  kdock = [
+    { api_id: 1, api_state: 2, api_complete_time: 1796000000000 },
+    { api_id: 2, api_state: 0, api_complete_time: 0 },
+  ]
+  const idx = factory.detectStage()
+  assert.notStrictEqual(factory.CHAIN[idx].key, 'fd4-speedup')
   kdock = []
 })
 
@@ -345,6 +361,16 @@ test('speedup presses the confirm dialog and verifies the dock completed', () =>
   assert.match(fn, /dockStates\(\)\[index\] === 'building'/)
   // no longer silently skips without clicking when there is a dock in state 2
   assert.match(fn, /states\[i\] === 'building'/)
+})
+
+test('a missed speedchange response falls through to the dock-state check', () => {
+  // Live 2026-12-08: the dock flipped 2→3 but the response timed out; that must not be
+  // reported as a failure.  The response catch block may not contain an early return.
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const fn = src.slice(src.indexOf('async function speedupDocks'), src.indexOf('/** Locate a quest'))
+  assert.doesNotMatch(fn, /没有收到高速建造响应/)
+  const catchBlock = fn.slice(fn.indexOf('await response'), fn.indexOf("dockStates()[index] === 'building'"))
+  assert.doesNotMatch(catchBlock, /return \{ ok: false \}/)
 })
 
 console.log('receive calibration')
