@@ -34,6 +34,12 @@ stub('bridge.js', {
 stub('pacing.js', { pause: async () => {} })
 stub('log.js', { log: { info() {}, warn() {}, error() {}, debug() {} } })
 stub('util.js', { sleep: async () => {} })
+global.__quests = []
+stub('quest-data.js', {
+  STATE: { UNSELECTED: 1, IN_PROGRESS: 2, COMPLETED: 3 },
+  known: () => global.__quests,
+  label: q => `#${q.no}`,
+})
 
 const factory = require('../src/factory-flow')
 
@@ -128,6 +134,43 @@ test('progress starts at step 1 and reset returns to it', () => {
   assert.strictEqual(p.index, 0)
   assert.strictEqual(p.total, 19)
   assert.strictEqual(p.done, false)
+})
+
+console.log('mid-state detection')
+test('a completed but unsubmitted Fd1 resumes at its claim step', () => {
+  global.__quests = [{ no: 605, state: 3 }]
+  factory.reset()
+  assert.strictEqual(factory.detectStage(), 2)
+  assert.strictEqual(factory.CHAIN[2].key, 'fd1-claim')
+})
+
+test('an in-progress Fd1 resumes at its action step', () => {
+  global.__quests = [{ no: 605, state: 2 }]
+  assert.strictEqual(factory.detectStage(), 1)
+})
+
+test('an unaccepted Fd1 resumes at its accept step', () => {
+  global.__quests = [{ no: 605, state: 1 }]
+  assert.strictEqual(factory.detectStage(), 0)
+})
+
+test('a collected Fd1 moves on to Fd2', () => {
+  global.__quests = [{ no: 606, state: 1 }]
+  assert.strictEqual(factory.detectStage(), 3)
+  assert.strictEqual(factory.CHAIN[3].key, 'fd2-accept')
+})
+
+test('Fd4 in progress with a dock building resumes at the speedup', () => {
+  global.__quests = [{ no: 608, state: 2 }]
+  kdock = [{ api_id: 1, api_state: 0, api_complete_time: 1 }]
+  const idx = factory.detectStage()
+  assert.strictEqual(factory.CHAIN[idx].key, 'fd4-speedup')
+  kdock = []
+})
+
+test('everything collected reports done', () => {
+  global.__quests = []
+  assert.strictEqual(factory.detectStage(), factory.CHAIN.length)
 })
 
 console.log('wiring')

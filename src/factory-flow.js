@@ -412,6 +412,55 @@ const CHAIN = [
 ]
 
 let stepIndex = 0
+let started = false
+
+/**
+ * Where the chain should resume from, read from the live quest states.
+ *
+ * The player's case: Fd1 is already 達成 but not submitted — the chain must start at the
+ * claim, not re-run the accept and the 開発.  For each Fd quest:
+ *
+ *   state 3 (達成)      → its claim step
+ *   state 2 (進行中)    → its action step (Fd4 special-cased on the dock state)
+ *   state 1 (未接取)    → its accept step
+ *   not on the board    → already collected, look at the next quest
+ */
+function detectStage() {
+  const questData = require('./quest-data')
+  const stateOf = no => {
+    const quest = questData.known().find(item => Number(item.no) === Number(no))
+    return quest ? Number(quest.state) : 0
+  }
+  const indexOf = key => CHAIN.findIndex(step => step.key === key)
+  const stages = [
+    { no: 605, accept: 'fd1-accept', action: 'fd1-develop', claim: 'fd1-claim' },
+    { no: 606, accept: 'fd2-accept', action: 'fd2-build', claim: 'fd2-claim' },
+    { no: 607, accept: 'fd3-accept', action: 'fd3-develop3', claim: 'fd3-claim' },
+    { no: 608, accept: 'fd4-accept', action: 'fd4-build1', claim: 'fd4-claim' },
+    { no: 609, accept: 'fd5-accept', action: 'fd5-scrap', claim: 'fd5-claim' },
+  ]
+  for (const stage of stages) {
+    const state = stateOf(stage.no)
+    if (state === questData.STATE.COMPLETED) return indexOf(stage.claim)
+    if (state === questData.STATE.IN_PROGRESS) {
+      // Fd4 spans several actions: if a dock is already building, the next move is the
+      // speedup rather than another build.
+      if (stage.no === 608 && anyBuilding()) return indexOf('fd4-speedup')
+      return indexOf(stage.action)
+    }
+    if (state === questData.STATE.UNSELECTED) return indexOf(stage.accept)
+    // 0: not on the board — already collected, or not yet available; move on.
+  }
+  return CHAIN.length
+}
+
+/** Point the chain at the stage the game is actually in. */
+function resume() {
+  stepIndex = detectStage()
+  started = true
+  log.info(`工廠日常：从第 ${Math.min(stepIndex + 1, CHAIN.length)} 步继续（${CHAIN[stepIndex] ? CHAIN[stepIndex].label : '全部完成'}）`)
+  return progress()
+}
 
 /**
  * What each quest step must have achieved before the chain may move on.
@@ -449,6 +498,7 @@ function progress() {
 
 function reset() {
   stepIndex = 0
+  started = false
 }
 
 /**
@@ -460,6 +510,9 @@ async function runStep(options = {}) {
   if (isBusy()) return { ok: false, reason: '工廠日常流程已在执行' }
   const live = require('./settings').settings.get()
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
+  if (stepIndex >= CHAIN.length) return { ok: true, done: true }
+  // First tick of a run: pick up wherever the game already is (達成未提交 → 提交, 進行中 → 动作).
+  if (!started) resume()
   if (stepIndex >= CHAIN.length) return { ok: true, done: true }
   takeLock()
   manualRun = Boolean(options.manual)
@@ -510,4 +563,6 @@ module.exports = {
   runStep,
   reset,
   progress,
+  detectStage,
+  resume,
 }
