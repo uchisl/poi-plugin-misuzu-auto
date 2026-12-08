@@ -445,6 +445,7 @@ module.exports = {
   CHAIN,
   isBusy,
   goToFactory,
+  leaveFactory,
   develop,
   construct,
   scrapNewest,
