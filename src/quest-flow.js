@@ -878,5 +878,6 @@ module.exports = {
   acceptQuest,
   waitForQuestState,
   locate,
+  leaveQuestScreen,
   runOne,
 }

@@ -191,4 +191,15 @@ test('runStep does not enter the factory on its own', () => {
   assert.doesNotMatch(runStepSrc, /await goToFactory\(\)/)
 })
 
+test('quest-flow exports every helper the chain calls', () => {
+  const questSrc = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  const exported = questSrc.slice(questSrc.indexOf('module.exports = {'))
+  const factorySrc = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const called = [...factorySrc.matchAll(/questFlow\.(\w+)\(/g)].map(m => m[1])
+  assert.ok(called.length > 0, 'the chain calls quest-flow helpers')
+  for (const name of new Set(called)) {
+    assert.ok(exported.includes(name), `quest-flow must export ${name}`)
+  }
+})
+
 console.log(`\n${passed} tests passed`)
