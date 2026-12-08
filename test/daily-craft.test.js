@@ -243,6 +243,12 @@ test('claims are not guarded on the possibly-stale store state', () => {
   assert.match(src, /Claims are deliberately not guarded/)
 })
 
+test('a failed refresh starts from step 1 instead of reporting done', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  assert.match(src, /任务列表刷新失败，从第 1 步开始/)
+  assert.match(src, /if \(!fresh\.ok\)/)
+})
+
 test('runStep does not enter the factory on its own', () => {
   const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
   const runStepSrc = src.slice(src.indexOf('async function runStep'), src.indexOf('module.exports'))

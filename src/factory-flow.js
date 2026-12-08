@@ -466,7 +466,15 @@ async function resume() {
   // "not on the board" would then read as "collected".  Pull a fresh list first so the stage is
   // decided from what the client really has.
   const questFlow = require('./quest-flow')
-  await questFlow.refreshQuestList().catch(() => ({ ok: false }))
+  const fresh = await questFlow.refreshQuestList().catch(() => ({ ok: false }))
+  if (!fresh.ok) {
+    // No fresh list: the cached one cannot be trusted to say "done".  Start from the top; the
+    // accept steps read the real state and skip whatever is already finished.
+    stepIndex = 0
+    started = true
+    log.warn('工廠日常：任务列表刷新失败，从第 1 步开始（按实际状态跳过已完成）')
+    return progress()
+  }
   stepIndex = detectStage()
   started = true
   log.info(`工廠日常：从第 ${Math.min(stepIndex + 1, CHAIN.length)} 步继续（${CHAIN[stepIndex] ? CHAIN[stepIndex].label : '全部完成'}）`)
