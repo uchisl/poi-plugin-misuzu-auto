@@ -300,7 +300,7 @@ function questByNo(no) {
 }
 
 /** Accept one quest by number, then leave the quest screen. */
-async function acceptByNo(no) {
+async function acceptByNo(no, depth = 0) {
   const questFlow = require('./quest-flow')
   const questData = require('./quest-data')
   const fresh = await questFlow.refreshQuestList()
@@ -317,11 +317,16 @@ async function acceptByNo(no) {
   const state = Number(found.state)
   if (state === questData.STATE.IN_PROGRESS) {
     await questFlow.leaveQuestScreen()
-    return { ok: true, skipped: 'in-progress' }
+    return { ok: true, state: 'in-progress', skipped: 'in-progress' }
   }
   if (state === questData.STATE.COMPLETED) {
+    // Already finished but never submitted: collect it here, then accept it again.  Advancing to
+    // the action step instead would repeat a development the quest no longer needs.
     await questFlow.leaveQuestScreen()
-    return { ok: true, skipped: 'completed' }
+    if (depth > 0) return { ok: false, reason: `#${no} 提交后仍处于完成状态` }
+    const claimed = await claimByNo(no)
+    if (!claimed.ok) return claimed
+    return acceptByNo(no, depth + 1)
   }
   const spot = questFlow.locate(fresh.quests, quest)
   if (!spot) {
@@ -342,7 +347,9 @@ async function acceptByNo(no) {
   }
   const result = await questFlow.acceptQuest(quest, local)
   await questFlow.leaveQuestScreen()
-  return result
+  // `acceptQuest` only reports success after the quest really moved to 進行中, so this is the
+  // authoritative state — no second read of the (possibly stale) cached board is needed.
+  return result.ok ? { ...result, state: 'in-progress' } : result
 }
 
 /** Claim one quest's reward by number, then leave the quest screen. */
@@ -511,14 +518,6 @@ const STEP_GUARDS = {
   'fd5-accept': { no: 609, want: 'in-progress' },
 }
 
-function guardSatisfied(guard) {
-  const questData = require('./quest-data')
-  const quest = questData.known().find(item => Number(item.no) === Number(guard.no))
-  const state = quest ? Number(quest.state) : null
-  if (guard.want === 'in-progress') return state === questData.STATE.IN_PROGRESS
-  // collected: gone from the board, or no longer flagged complete
-  return state !== questData.STATE.COMPLETED
-}
 
 function progress() {
   return { index: stepIndex, total: CHAIN.length, step: CHAIN[stepIndex] ? CHAIN[stepIndex].key : null, done: stepIndex >= CHAIN.length }
@@ -558,11 +557,12 @@ async function runStep(options = {}) {
       log.warn(`工廠日常：${step.label} 失败 —— ${(result && result.reason) || '未知原因'}`)
       return { ok: false, step: step.key, reason: (result && result.reason) || '未知原因' }
     }
-    // Never advance into the factory on an accept that did not actually take.
-    const guard = STEP_GUARDS[step.key]
-    if (guard && !guardSatisfied(guard)) {
-      log.warn(`工廠日常：${step.label} 后 #${guard.no} 状态不符，停在本步`)
-      return { ok: false, step: step.key, reason: `#${guard.no} 状态未达到预期，未进入下一步` }
+    // Never advance into the factory on an accept that did not actually take.  The accept step
+    // reports the state it verified against the freshly read list; re-reading the cached board
+    // here failed accepts that had in fact succeeded (the cache lags behind the client).
+    if (STEP_GUARDS[step.key] && result.state !== 'in-progress') {
+      log.warn(`工廠日常：${step.label} 后仍未确认为進行中，停在本步`)
+      return { ok: false, step: step.key, reason: '接取后未确认为進行中，未进入下一步' }
     }
     log.info(`工廠日常：${step.label} 完成`)
     stepIndex += 1

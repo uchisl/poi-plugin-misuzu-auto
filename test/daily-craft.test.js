@@ -231,7 +231,7 @@ test('the chain task outranks the general quest pass', () => {
 test('an accept must really be 進行中 before the chain advances', () => {
   const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
   assert.match(src, /STEP_GUARDS/)
-  assert.match(src, /guardSatisfied/)
+  assert.match(src, /result\.state !== 'in-progress'/)
   assert.match(src, /未进入下一步/)
 })
 
