@@ -29,8 +29,13 @@ const UI = {
   },
   /** 選択 on the first two build docks (the other two are not purchased). */
   docks: [
-    { gx: 922, gy: 260 },
-    { gx: 922, gy: 379 },
+    { gx: 933, gy: 257 },
+    { gx: 933, gy: 374 },
+  ],
+  /** 高速建造 sits to the right of 選択 and is greyed until a dock is actually building. */
+  speedups: [
+    { gx: 1106, gy: 266 },
+    { gx: 1106, gy: 385 },
   ],
   /** 開発開始 / 建造開始, bottom-right of both screens. */
   start: { gx: 1044, gy: 650 },
@@ -234,6 +239,50 @@ async function scrapNewest(count, options = {}) {
   }
 }
 
+/**
+ * 高速建造 every dock that is still building.
+ *
+ * An occupied dock's 選択 button becomes 高速建造 in the same place, so the dock points are
+ * reused.  The click is verified against the dock state: if it did not complete, the caller
+ * sees `ok: false` and can fall back to waiting instead of assuming it worked.
+ */
+async function speedupDocks(options = {}) {
+  const timeoutMs = Number(options.timeoutMs) || 15000
+  const entered = await goToFactory()
+  if (!entered.ok) return entered
+  const states = dockStates()
+  const targets = []
+  for (let i = 0; i < UI.docks.length; i += 1) {
+    if (states[i] === 'building') targets.push(i)
+  }
+  if (!targets.length) return { ok: true, skipped: 'nothing-building' }
+  for (const index of targets) {
+    // eslint-disable-next-line no-await-in-loop
+    const response = poi.onceResponse(
+      detail => detail && detail.path && detail.path.endsWith('api_req_kousyou/speedchange'),
+      timeoutMs,
+    )
+    response.catch(() => {})
+    // eslint-disable-next-line no-await-in-loop
+    await tap(UI.speedups[index] || UI.speedups[0], `高速建造（渠 ${index + 1}）`)
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(900)
+    // the material confirmation, if the client raises one
+    // eslint-disable-next-line no-await-in-loop
+    await tap({ gx: 600, gy: 600 }, '确认高速建造').catch(() => {})
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await response
+    } catch (_) {
+      return { ok: false, reason: `渠 ${index + 1} 没有收到高速建造响应（api_req_kousyou/speedchange）` }
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(800)
+  }
+  log.info(`已对 ${targets.length} 个建造渠使用高速建造`)
+  return { ok: true, count: targets.length }
+}
+
 /** Locate a quest object by number. */
 function questByNo(no) {
   const questData = require('./quest-data')
@@ -347,6 +396,7 @@ const CHAIN = [
 
   { key: 'fd4-accept', label: '接取 FD4', run: () => acceptByNo(608) },
   { key: 'fd4-build1', label: '建造 1 艘（先）', run: () => construct() },
+  { key: 'fd4-speedup', label: '两个建造位高速建造', run: () => speedupDocks() },
   {
     key: 'fd4-wait',
     label: '等待两艘建造完成',
@@ -450,6 +500,7 @@ module.exports = {
   leaveFactory,
   develop,
   construct,
+  speedupDocks,
   scrapNewest,
   acceptByNo,
   claimByNo,

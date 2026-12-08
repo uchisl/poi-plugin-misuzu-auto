@@ -65,6 +65,7 @@ test('Fd1 → Fd5 runs in the order the player described', () => {
       'fd3-claim',
       'fd4-accept',
       'fd4-build1',
+      'fd4-speedup',
       'fd4-wait',
       'fd4-build2',
       'fd4-build3',
@@ -76,8 +77,8 @@ test('Fd1 → Fd5 runs in the order the player described', () => {
   )
 })
 
-test('the chain has 18 steps and ends with submitting Fd5', () => {
-  assert.strictEqual(factory.CHAIN.length, 18)
+test('the chain has 19 steps and ends with submitting Fd5', () => {
+  assert.strictEqual(factory.CHAIN.length, 19)
   assert.strictEqual(factory.CHAIN[factory.CHAIN.length - 1].key, 'fd5-claim')
 })
 
@@ -125,7 +126,7 @@ test('progress starts at step 1 and reset returns to it', () => {
   factory.reset()
   const p = factory.progress()
   assert.strictEqual(p.index, 0)
-  assert.strictEqual(p.total, 18)
+  assert.strictEqual(p.total, 19)
   assert.strictEqual(p.done, false)
 })
 
