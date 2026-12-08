@@ -364,6 +364,15 @@ const DEFAULTS = {
     maxCycles: 0,
   },
   /**
+   * 開發 / 建造 / 解体的日常链（Fd1–Fd5）。
+   *
+   * One switch: the chain runs Fd1→Fd5 in order and turns itself off when the last step
+   * completes.
+   */
+  dailyCraft: {
+    enabled: false,
+  },
+  /**
    * 刷资材（特殊出击）
    *
    * The same compass-reload trick as 刷喷火, but on the fixed 2-4 map: turn the first dial after the

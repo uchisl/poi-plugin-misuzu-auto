@@ -1,0 +1,156 @@
+'use strict'
+
+/**
+ * Tests for the daily 開發/建造/解体 chain.
+ *
+ * The step order is the whole specification, so it is pinned literally.  The dock-state
+ * helpers are pure once `info.constructions` is stubbed, and the wiring (settings default,
+ * task, engine dispatch, panel switch) is asserted against the sources.
+ */
+
+const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+
+const SRC = path.join(__dirname, '..', 'src')
+
+function stub(file, exports) {
+  const target = path.join(SRC, file)
+  require.cache[target] = { id: target, filename: target, loaded: true, exports }
+}
+
+let kdock = []
+stub('poi.js', {
+  getStore: key => (key === 'info.constructions' ? kdock : {}),
+  getShips: () => ({}),
+  onceResponse: () => Promise.reject(new Error('stub')),
+})
+stub('bridge.js', {
+  assertNotStopped() {},
+  clickGameDirect: async () => {},
+  hoverAway: async () => {},
+  getGameWebContents: () => null,
+})
+stub('pacing.js', { pause: async () => {} })
+stub('log.js', { log: { info() {}, warn() {}, error() {}, debug() {} } })
+stub('util.js', { sleep: async () => {} })
+
+const factory = require('../src/factory-flow')
+
+let passed = 0
+function test(name, fn) {
+  try {
+    fn()
+    passed += 1
+    console.log(`  ok  ${name}`)
+  } catch (err) {
+    console.error(`FAIL  ${name}`)
+    throw err
+  }
+}
+
+console.log('the chain order')
+test('Fd1 → Fd5 runs in the order the player described', () => {
+  assert.deepStrictEqual(
+    factory.CHAIN.map(step => step.key),
+    [
+      'fd1-accept',
+      'fd1-develop',
+      'fd1-claim',
+      'fd2-accept',
+      'fd2-build',
+      'fd2-claim',
+      'fd3-accept',
+      'fd3-develop3',
+      'fd3-claim',
+      'fd4-accept',
+      'fd4-build1',
+      'fd4-wait',
+      'fd4-build2',
+      'fd4-build3',
+      'fd4-claim',
+      'fd5-accept',
+      'fd5-scrap',
+      'fd5-claim',
+    ],
+  )
+})
+
+test('the chain has 18 steps and ends with submitting Fd5', () => {
+  assert.strictEqual(factory.CHAIN.length, 18)
+  assert.strictEqual(factory.CHAIN[factory.CHAIN.length - 1].key, 'fd5-claim')
+})
+
+test('Fd3 uses 集中開発 and Fd1 does not', () => {
+  const develop = factory.develop.toString()
+  assert.match(develop, /concentrated/)
+  // the chain entries carry the flag explicitly
+  assert.match(factory.CHAIN.find(s => s.key === 'fd1-develop').run.toString(), /concentrated: false/)
+  assert.match(factory.CHAIN.find(s => s.key === 'fd3-develop3').run.toString(), /concentrated: true/)
+})
+
+test('Fd4 waits between the first build and the next two', () => {
+  const keys = factory.CHAIN.map(step => step.key)
+  assert.ok(keys.indexOf('fd4-build1') < keys.indexOf('fd4-wait'))
+  assert.ok(keys.indexOf('fd4-wait') < keys.indexOf('fd4-build2'))
+})
+
+console.log('dock state')
+test('empty / building / complete are told apart', () => {
+  kdock = [
+    { api_id: 1, api_state: 0, api_complete_time: 0 },
+    { api_id: 2, api_state: 0, api_complete_time: 1796000000000 },
+    { api_id: 3, api_state: 2, api_complete_time: 1796000000000 },
+    { api_id: 4, api_state: -1, api_complete_time: 0 },
+  ]
+  assert.deepStrictEqual(factory.dockStates(), ['empty', 'building', 'complete', 'empty'])
+})
+
+test('freeDockIndex picks the first 未登録 dock', () => {
+  kdock = [
+    { api_id: 1, api_state: 0, api_complete_time: 1 },
+    { api_id: 2, api_state: 0, api_complete_time: 0 },
+  ]
+  assert.strictEqual(factory.freeDockIndex(), 1)
+})
+
+test('anyBuilding is true while a completion time is pending', () => {
+  kdock = [{ api_id: 1, api_state: 0, api_complete_time: 1 }]
+  assert.strictEqual(factory.anyBuilding(), true)
+  kdock = [{ api_id: 1, api_state: 2, api_complete_time: 1 }]
+  assert.strictEqual(factory.anyBuilding(), false)
+})
+
+test('progress starts at step 1 and reset returns to it', () => {
+  factory.reset()
+  const p = factory.progress()
+  assert.strictEqual(p.index, 0)
+  assert.strictEqual(p.total, 18)
+  assert.strictEqual(p.done, false)
+})
+
+console.log('wiring')
+test('settings defaults 开发建造日常 to off', () => {
+  const src = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
+  assert.match(src, /dailyCraft:\s*\{\s*enabled:\s*false/)
+})
+
+test('the task exists and uses the dailyCraft flow', () => {
+  const src = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  assert.match(src, /id:\s*'dailyCraft'/)
+  assert.match(src, /type:\s*'dailyCraft'/)
+})
+
+test('the engine dispatches the flow and handles its wait steps', () => {
+  const src = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+  assert.match(src, /flow\.type === 'dailyCraft'/)
+  assert.match(src, /result\.waiting/)
+  assert.match(src, /factory\.reset\(\)/)
+})
+
+test('the panel exposes the switch', () => {
+  const src = fs.readFileSync(path.join(SRC, 'ui', 'panel.js'), 'utf8')
+  assert.match(src, /dailyCraft\.enabled/)
+})
+
+console.log(`\n${passed} tests passed`)

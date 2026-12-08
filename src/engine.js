@@ -537,6 +537,8 @@ class Engine {
                       // the whole batch in one flow, so nothing else can take the port between two
                       // dispatches and leave a fleet idle
                       ? await expeditionFlow.dispatchAll(flow.batch)
+                      : flow.type === 'dailyCraft'
+                        ? await require('./factory-flow').runStep({ manual: Boolean(flow.manual) })
                       : await expeditionFlow.dispatch(flow.deckId, flow.missionId)
         // A sortie can end by reloading the client: the 進撃 cross-check found a 大破 that the
         // battle arithmetic missed, and the safe move is to take the fleet home without touching
@@ -561,6 +563,13 @@ class Engine {
           return
         }
         if (!result.ok) throw new Error(result.reason || '流程执行失败')
+        // The daily 開發/建造 chain has non-blocking wait steps: while a build runs the step stays
+        // put, so this tick did nothing and must not be counted as an action or advance anything.
+        if (result.waiting) {
+          this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: true }
+          this.cooldowns[proposal.taskId] = Date.now() + 60000
+          return
+        }
         this.counters.actions += 1
         this.counters.errors = 0
         // Count runs from what the flow actually did.  These used to live in the record-and-replay
@@ -595,6 +604,17 @@ class Engine {
             Number(liveCfg.farmMaterials && liveCfg.farmMaterials.maxCycles) || 0,
             '刷资材',
           )
+        }
+        // The 開發/建造 chain has a fixed end: the last step (submitting Fd5) switches it off and
+        // clears the progress, so the next enable starts from Fd1 again.
+        if (proposal.taskId === 'dailyCraft' && result && result.done) {
+          const factory = require('./factory-flow')
+          log.info('开发建造日常：全部完成，已自动关闭开关')
+          settings.update(current => ({
+            ...current,
+            dailyCraft: { ...(current.dailyCraft || {}), enabled: false },
+          }))
+          factory.reset()
         }
         // A wanted drop ends the sortie task.  The flow has already retreated and come home; leaving
         // the switch on made the very next tick propose another sortie, so the player kept farming

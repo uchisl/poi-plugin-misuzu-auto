@@ -1974,6 +1974,15 @@ function QuestTab() {
       h(Row, { label: '启用' }, h(Switch, { checked: quest.enabled, onChange: value => patch('quest.enabled', value) })),
       h(
         Row,
+        { label: '开发建造日常' },
+        h(Switch, {
+          checked: Boolean(cfg.dailyCraft && cfg.dailyCraft.enabled),
+          onChange: value => patch('dailyCraft.enabled', value),
+        }),
+        h(Hint, null, '按 Fd1→Fd5 顺序：开发/建造/解体，跑完自动关闭'),
+      ),
+      h(
+        Row,
         { label: '每轮最多接取' },
         h(NumberField, {
           value: quest.maxAccept,

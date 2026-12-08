@@ -666,6 +666,31 @@ const TASKS = [  /* ---------------------------- repair ------------------------
 
   /* -------------------------- 偷资源（刷喷火） -------------------------- */
   {
+    id: 'dailyCraft',
+    title: '开发建造日常',
+    // Above everything that touches the port: the chain navigates 任務 and 工廠 screens and
+    // would cut into a sortie, so it only runs when nothing else is on the client.
+    priority: 62,
+    evaluate(ctx) {
+      const cfg = ctx.settings.dailyCraft
+      if (!cfg || !cfg.enabled) return null
+      const factory = require('./factory-flow')
+      if (factory.isBusy()) return null
+      if (factory.progress().done) return null
+      const sortieFlow = require('./sortie-flow')
+      if (sortieFlow.isBusy() || sortieFlow.currentSortieDeck()) return null
+      const p = factory.progress()
+      return {
+        taskId: 'dailyCraft',
+        label: `开发建造日常（${Math.min(p.index + 1, p.total)}/${p.total}）`,
+        flow: { type: 'dailyCraft' },
+        // a build can take minutes; the waiting step re-proposes on its own cadence
+        cooldownMs: 5000,
+        meta: { step: p.step },
+      }
+    },
+  },
+  {
     id: 'farm',
     title: '偷资源',
     // Above 周回出击: the farming cycle is a sortie, so anything that would start an ordinary one has to
