@@ -461,7 +461,12 @@ function detectStage() {
 }
 
 /** Point the chain at the stage the game is actually in. */
-function resume() {
+async function resume() {
+  // The cached board can be stale or simply lack the Fd quests (a reload keeps an old list), and
+  // "not on the board" would then read as "collected".  Pull a fresh list first so the stage is
+  // decided from what the client really has.
+  const questFlow = require('./quest-flow')
+  await questFlow.refreshQuestList().catch(() => ({ ok: false }))
   stepIndex = detectStage()
   started = true
   log.info(`工廠日常：从第 ${Math.min(stepIndex + 1, CHAIN.length)} 步继续（${CHAIN[stepIndex] ? CHAIN[stepIndex].label : '全部完成'}）`)
@@ -517,7 +522,7 @@ async function runStep(options = {}) {
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
   if (stepIndex >= CHAIN.length) return { ok: true, done: true }
   // First tick of a run: pick up wherever the game already is (達成未提交 → 提交, 進行中 → 动作).
-  if (!started) resume()
+  if (!started) await resume()
   if (stepIndex >= CHAIN.length) return { ok: true, done: true }
   takeLock()
   manualRun = Boolean(options.manual)
