@@ -1224,8 +1224,14 @@ function SortieTab({ status }) {
    */
   const shipThresholdEditor = (deckId, values, commit, onlyIds) => {
     const byId = {}
-    for (const ship of sortieFlow.fleetShips(deckId)) byId[Number(ship.id)] = ship
-    const ids = Array.isArray(onlyIds) && onlyIds.length ? onlyIds.map(Number) : Object.keys(byId).map(Number)
+    for (const ship of sortieFlow.fleetShips(deckId)) {
+      const id = Number(ship.id)
+      // empty slots come back as id 0 (or NaN); they have no ship to set a threshold on
+      if (id > 0) byId[id] = ship
+    }
+    const ids = Array.isArray(onlyIds) && onlyIds.length
+      ? onlyIds.map(Number).filter(id => id > 0)
+      : Object.keys(byId).map(Number)
     if (!ids.length) return h(Hint, null, '该舰队暂无舰娘')
     return h(
       Card,
