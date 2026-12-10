@@ -213,7 +213,7 @@ function needRepair(deckId, options = {}) {
  * would also lose the timer they already paid.
  *
  * @param {number} deckId
- * @param {{threshold?: number, manual?: boolean, maxShips?: number, includeReserve?: boolean}} [options]
+ * @param {{threshold?: number, perShip?: Object<number, number>, manual?: boolean, maxShips?: number, includeReserve?: boolean}} [options]
  *   `includeReserve` is opt-in: only an automatic sortie (or its 1-1 sparkle run) may borrow the
  *   fourth dock, and even then only when 1–3 are occupied.  The standalone 入渠 task never asks.
  * @returns {Promise<{ok: boolean, repaired: Array, skipped: Array, reason?: string}>}
@@ -432,7 +432,7 @@ async function refreshDockStateLight() {
  * session forever; it is generous because a real repair can be long.
  *
  * @param {number} deckId
- * @param {{threshold?: number, maxWaitMs?: number, onWait?: Function}} [options]
+ * @param {{threshold?: number, perShip?: Object<number, number>, maxWaitMs?: number, onWait?: Function}} [options]
  * @returns {Promise<{ok: boolean, reason?: string, waitedMs?: number}>}
  */
 async function waitForDocks(deckId, options = {}) {
