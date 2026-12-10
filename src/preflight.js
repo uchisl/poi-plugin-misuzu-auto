@@ -309,7 +309,23 @@ async function repairFleetInner(deckId, options = {}) {
   if (skipped.length) {
     log.info(`已在入渠中，跳过：${skipped.map(s => s.name).join('、')}`)
   }
-  if (!todo.length) return { ok: true, repaired: [], skipped }
+  // Every ship that needed repair was already in a dock, so there is nothing new to do here. But
+  // "already in the dock" still means this fleet cannot sail yet — and a rotation caller must know
+  // that so it can try another entry. Without the pending ids the fleet looks ready and the rotation
+  // sails it (or waits on it) instead of moving on. Only report them when the caller asked for the
+  // non-blocking pending mode; a plain caller waits in waitForDocks as before.
+  if (!todo.length) {
+    if (options.allowPending && skipped.length) {
+      return {
+        ok: true,
+        repaired: [],
+        skipped,
+        pending: skipped.map(ship => ship.name),
+        pendingIds: skipped.map(ship => Number(ship.id)),
+      }
+    }
+    return { ok: true, repaired: [], skipped }
+  }
 
   // Decide bucket vs. wait for each ship, then put the bucket ships first. A ship left to the timer
   // keeps its dock slot until it is done, so docking those first could fill all four slots and leave

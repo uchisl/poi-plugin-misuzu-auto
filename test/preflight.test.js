@@ -342,6 +342,18 @@ test('a docking that is only started is not reported as a failure', () => {
   assert.match(preflightSrc, /pending: after\.map\(ship => ship\.name\)/)
 })
 
+test('ships already in the dock still signal pending so rotation can move on', () => {
+  // Measured bug: when every ship needing repair was ALREADY docked, todo was empty and repairFleet
+  // returned early without pending ids. The fleet looked ready, so rotation never tried the next
+  // entry whose ships were healthy. The early return must carry the skipped (docked) ships as pending.
+  const at = preflightSrc.indexOf('if (!todo.length) {')
+  assert.ok(at > 0, 'the early return exists')
+  const body = preflightSrc.slice(at, at + 500)
+  assert.match(body, /options\.allowPending && skipped\.length/, 'only the pending caller gets them')
+  assert.match(body, /pending: skipped\.map\(ship => ship\.name\)/, 'names for the log')
+  assert.match(body, /pendingIds: skipped\.map\(ship => Number\(ship\.id\)\)/, 'ids for the rotation wait')
+})
+
 test('rotation can put timed repairs aside and resume via a targeted wait', () => {
   // A rotation entry whose ships go in for a timed repair must not block the whole engine: it
   // returns repair-pending with ids, so pickFleet can try the next entry and only wait if all fail.
