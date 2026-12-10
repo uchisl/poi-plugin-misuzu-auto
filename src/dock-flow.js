@@ -400,10 +400,15 @@ async function dockShip(slot, thresholdPercent, options = {}) {
   if (options.shipId) {
     const wanted = Number(options.shipId)
     // `force` skips the *threshold* test, not the damage test.  It exists for the ships the pre-sortie
-    // repair sends along because their repair fits inside a wait it is already paying for: they are
-    // above the threshold by definition — that is what makes them "free" — so the threshold filter
-    // rejected every one of them with "不需要修理" and only the worst ship ever got docked.
-    const pool = options.force ? damagedShips(1) : shipsNeedingRepair(thresholdPercent)
+    // repair already selected against their own (possibly higher) threshold: re-filtering them by
+    // the fleet bar rejected them with "不需要修理" and left the fleet refused forever.
+    //
+    // The pool must therefore contain *every* damaged ship — any HP below full.  These functions read
+    // the argument as "HP percent strictly below this", so it has to be 100, not 1: `damagedShips(1)`
+    // only matches a ship at less than 1% HP, which is why the forced Gambier Bay改 at 14/38 (37%)
+    // was reported "#7476 不需要修理" even after force was passed.  The row lookup below already uses
+    // 100 for the same reason; the two must agree or the target sits at a row the search never saw.
+    const pool = options.force ? damagedShips(100) : shipsNeedingRepair(thresholdPercent)
     target = pool.find(ship => Number(ship.id) === wanted) || null
     if (!target) {
       // Either it is not damaged any more or it is already in a dock: both mean "nothing to do",

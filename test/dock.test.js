@@ -149,4 +149,19 @@ test('a page that cannot be reached stops the docking instead of pressing blind'
   const src = fs.readFileSync(path.join(SRC, 'dock-flow.js'), 'utf8')
   assert.match(src, /翻到第 \$\{page\} 页失败/)
 })
+
+test('a forced ship is searched among ALL damaged ships, not just the near-dead', () => {
+  // shipsNeedingRepair reads its argument as "HP percent strictly below this". A forced ship was
+  // selected by its own (possibly higher) threshold, so the pool must include every ship below full
+  // HP — 100, not 1. With 1 only a ship under 1% HP matched, so a 37% ship (Gambier Bay改 14/38)
+  // was rejected with "不需要修理" and the fleet stayed refused forever. The row lookup must use
+  // the same value or the ship sits at a row the search never looked at.
+  const src = fs.readFileSync(path.join(SRC, 'dock-flow.js'), 'utf8')
+  assert.match(
+    src,
+    /options\.force \? damagedShips\(100\) : shipsNeedingRepair\(thresholdPercent\)/,
+    'the forced pool uses 100 so any damaged ship is findable',
+  )
+  assert.match(src, /const rowThreshold = options\.force \? 100 : thresholdPercent/, 'row lookup agrees')
+})
 console.log(`\n${passed} tests passed`)
