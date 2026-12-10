@@ -139,7 +139,7 @@ function loadPreset(name) {
  * player's stated order.  A fleet with a bucket-able ship is repaired and then judged, not skipped.
  *
  * @param {number} deckId
- * @param {{repair?: boolean, useBucket?: boolean, bucketRepairMinutes?: number, thresholdPercent?: number, condFloor?: number, runsDone?: number, runsWanted?: number}} options
+ * @param {{repair?: boolean, useBucket?: boolean, bucketRepairMinutes?: number, allowPending?: boolean, thresholdPercent?: number, condFloor?: number, runsDone?: number, runsWanted?: number}} options
  * @returns {Promise<{ok: boolean, action?: string, reason?: string}>}
  */
 async function checkFleet(deckId, options = {}) {
@@ -152,9 +152,19 @@ async function checkFleet(deckId, options = {}) {
     useBucket: options.useBucket,
     bucketRepairMinutes: options.bucketRepairMinutes,
     minFree: options.minFreeSlots,
+    // rotation callers ask for non-blocking repair: put timed repairs in the dock and keep walking
+    allowPending: options.allowPending,
     onWait: options.onWait,
   })
-  if (!ready.ok) return { ok: false, action: ready.action, reason: ready.reason }
+  if (!ready.ok) {
+    return {
+      ok: false,
+      action: ready.action,
+      reason: ready.reason,
+      pending: ready.pending,
+      pendingIds: ready.pendingIds,
+    }
+  }
 
   // morale, read from the one fleet reader that carries it
   const sparkleFlow = require('./sparkle-flow')
@@ -196,14 +206,23 @@ async function applyPresetEquips(deckId, preset, options = {}) {
  * tried.  A fleet is never re-judged without being recomposed first, because a fleet that
  * was just rebuilt is a different question from the one that failed.
  *
+ * Timed (省桶) repairs no longer block a single entry: the ships are docked and the next entry is
+ * tried immediately. Only when no entry can sail and the sole blocker was such a repair do we wait
+ * for those ships once, then retry the whole rotation (`waitedForRepair` guards that retry).
+ *
  * @param {object} sortieCfg the `sortie` settings block
  * @param {object} options passed through to the per-fleet checks
- * @returns {Promise<{ok: boolean, deckId?: number, preset?: string, index?: number, reason?: string, tried: Array<{deckId: number, preset: string, reason: string}>}>}
+ * @param {boolean} [waitedForRepair] internal: true on the retry after waiting for repairs
+ * @returns {Promise<{ok: boolean, deckId?: number, preset?: string, index?: number, reason?: string, tried: Array<{deckId: number, preset: string, reason: string, pending?: boolean}>}>}
  */
-async function pickFleet(sortieCfg = {}, options = {}) {
+async function pickFleet(sortieCfg = {}, options = {}, waitedForRepair = false) {
   const entries = rotationEntries(sortieCfg)
   const walked = entries.length ? entries : [{ deckId: rotationOrder(sortieCfg)[0], preset: '' }]
   const tried = []
+  // Ships put into the docks for a timed (省桶) repair while walking the entries.  They are NOT a
+  // reason to stop walking: the next entry may use different ships that can sail right now.  Only
+  // if *every* entry is refused solely because of such a repair do we wait for them once, then retry.
+  const pendingIds = new Set()
   for (let index = 0; index < walked.length; index += 1) {
     const entry = walked[index]
     const deckId = entry.deckId
@@ -230,6 +249,8 @@ async function pickFleet(sortieCfg = {}, options = {}) {
     // eslint-disable-next-line no-await-in-loop
     const check = await checkFleet(deckId, {
       ...options,
+      // rotation must not block on one entry's timed repair — try the rest first
+      allowPending: true,
       // each rotation entry may carry its own per-ship repair thresholds
       repairPerShip: entry.repairPerShip,
     })
@@ -237,11 +258,32 @@ async function pickFleet(sortieCfg = {}, options = {}) {
       if (tried.length) log.info(`改用第 ${deckId} 舰队出击（前 ${tried.length} 条不可用）`)
       return { ok: true, deckId, preset: entry.preset, index, tried }
     }
+    const which = entry.preset ? `第 ${deckId} 舰队（方案「${entry.preset}」）` : `第 ${deckId} 舰队`
+    if (check.action === 'repair-pending' && check.pendingIds && check.pendingIds.length) {
+      // This entry's ships went into the docks for a timed repair. Keep walking; another entry
+      // may sail now. Remember the ids so that, if nobody can sail, we wait for all of them once.
+      check.pendingIds.forEach(id => pendingIds.add(Number(id)))
+      tried.push({ deckId, preset: entry.preset, reason: check.reason, pending: true })
+      log.info(`${which}修理中，先看其他编成`)
+      continue
+    }
     const reason = check.reason || check.action || '不可用'
     tried.push({ deckId, preset: entry.preset, reason })
-    const which = entry.preset ? `第 ${deckId} 舰队（方案「${entry.preset}」）` : `第 ${deckId} 舰队`
     log.info(`${which}不能出击：${reason}`)
   }
+
+  // No entry can sail right now.  If the only thing holding them back was a timed repair we put
+  // the ships in the docks for, wait for those ships once and try the whole rotation again.  The
+  // guard stops a second wait if the same thing repeats after the timer — that would be a stale
+  // dock snapshot, not a repair still in progress, and waiting again would hang the run.
+  if (pendingIds.size && !waitedForRepair) {
+    const waited = await require('./preflight')
+      .waitForShipsRepaired(Array.from(pendingIds), { onWait: options.onWait })
+    if (!waited.ok) return { ok: false, reason: waited.reason, tried }
+    log.info('轮换编成的修理完成，重新检查出击')
+    return pickFleet(sortieCfg, options, true)
+  }
+
   const why = tried
     .map(entry =>
       entry.preset

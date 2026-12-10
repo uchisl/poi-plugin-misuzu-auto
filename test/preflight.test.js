@@ -342,6 +342,21 @@ test('a docking that is only started is not reported as a failure', () => {
   assert.match(preflightSrc, /pending: after\.map\(ship => ship\.name\)/)
 })
 
+test('rotation can put timed repairs aside and resume via a targeted wait', () => {
+  // A rotation entry whose ships go in for a timed repair must not block the whole engine: it
+  // returns repair-pending with ids, so pickFleet can try the next entry and only wait if all fail.
+  assert.match(preflightSrc, /action: 'repair-pending'/)
+  assert.match(preflightSrc, /pendingIds: repaired\.pendingIds/)
+  assert.match(preflightSrc, /async function waitForShipsRepaired\(shipIds/)
+  // beforeSortie passes allowPending down to repairFleet
+  assert.match(preflightSrc, /allowPending: options\.allowPending/)
+  const rot = fs.readFileSync(path.join(SRC, 'fleet-rotation.js'), 'utf8')
+  assert.match(rot, /allowPending: true/, 'rotation checks never block on one entry')
+  assert.match(rot, /check\.action === 'repair-pending'/, 'a pending entry is not a hard refusal')
+  assert.match(rot, /waitForShipsRepaired\(Array\.from\(pendingIds\)/, 'waits for exactly the pending ships')
+  assert.match(rot, /pickFleet\(sortieCfg, options, true\)/, 'retries once after the wait')
+})
+
 test('the engine does not block on a timed repair', () => {
   // a repair without buckets can be hours; blocking the tick that long would stall every other task
   const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')

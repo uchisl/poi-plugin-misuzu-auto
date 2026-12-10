@@ -443,7 +443,14 @@ async function repairFleetInner(deckId, options = {}) {
   // game's timer, and reporting "still damaged" would turn a job well started into an error.  The run
   // that waits for them is the one that asks for the verdict.
   if (after.length && options.allowPending) {
-    return { ok: true, repaired, skipped, pending: after.map(ship => ship.name) }
+    return {
+      ok: true,
+      repaired,
+      skipped,
+      pending: after.map(ship => ship.name),
+      // ids let a rotation caller wait for exactly these ships without blocking on unrelated docks
+      pendingIds: after.map(ship => Number(ship.id)),
+    }
   }
   if (after.length) {
     return {
@@ -524,6 +531,54 @@ async function waitForDocks(deckId, options = {}) {
 
   const limit = Math.round(maxWaitMs / 60000)
   return { ok: false, reason: '等待入渠超时（' + limit + ' 分钟）' }
+}
+
+/**
+ * Wait for a specific set of ships to leave the docks, used by fleet rotation after every entry
+ * was refused only because its ships were put in for a timed repair.
+ *
+ * Unlike `waitForDocks` this keys on ship ids rather than a deck's HP threshold: the rotation can
+ * have several entries on the same deck with different presets and per-ship bars, so "which ships
+ * am I waiting for" is the only stable question. A ship that is no longer docked is done — the
+ * caller re-checks the fleet afterwards and reads the finished HP from the refreshed snapshot.
+ *
+ * @param {number[]} shipIds ships that were put into the docks for a timed repair
+ * @param {{maxWaitMs?: number, onWait?: Function}} [options]
+ * @returns {Promise<{ok: boolean, reason?: string, waitedMs?: number}>}
+ */
+async function waitForShipsRepaired(shipIds, options = {}) {
+  const wanted = new Set((shipIds || []).map(id => Number(id)).filter(Boolean))
+  if (!wanted.size) return { ok: true, waitedMs: 0 }
+  const maxWaitMs = Number(options.maxWaitMs) || 6 * 60 * 60 * 1000
+  const started = Date.now()
+  let announced = false
+
+  while (Date.now() - started < maxWaitMs) {
+    const docks = (require('./poi').getDockStatus() || []).filter(dock => wanted.has(Number(dock.shipId)))
+    if (!docks.length) return { ok: true, waitedMs: Date.now() - started }
+
+    const remain = docks.reduce((max, dock) => Math.max(max, Number(dock.remain) || 0), 0)
+    if (!announced) {
+      announced = true
+      const minutes = Math.ceil(remain / 60000)
+      log.info(`轮换编成的船都在修理，等待 ${docks.length} 艘完成，预计 ${minutes} 分钟`)
+    }
+    if (typeof options.onWait === 'function') {
+      try {
+        options.onWait({ remain, ships: docks.length })
+      } catch (_) {
+        // a status callback must never break the wait
+      }
+    }
+
+    // eslint-disable-next-line no-await-in-loop
+    await refreshPortStateInner().catch(() => {})
+    // eslint-disable-next-line no-await-in-loop
+    await require('./pacing').pause(remain > 60000 ? 30000 : 5000)
+  }
+
+  const limit = Math.round(maxWaitMs / 60000)
+  return { ok: false, reason: '等待轮换编成修理超时（' + limit + ' 分钟）' }
 }
 
 /**
@@ -616,7 +671,7 @@ async function refreshPortStateInner() {
  * doing the repair before discovering there is no room would waste repair material.
  *
  * @param {number} deckId
- * @param {{manual?: boolean, repair?: boolean, minFree?: number, threshold?: number, useBucket?: boolean, bucketRepairMinutes?: number, repairPerShip?: Object<number, number>}} [options]
+ * @param {{manual?: boolean, repair?: boolean, minFree?: number, threshold?: number, useBucket?: boolean, bucketRepairMinutes?: number, repairPerShip?: Object<number, number>, allowPending?: boolean}} [options]
  * @returns {Promise<{ok: boolean, action: string, reason?: string}>}
  */
 async function beforeSortie(deckId, options = {}) {
@@ -659,10 +714,22 @@ async function beforeSortie(deckId, options = {}) {
       // optional time bar: long repairs get a bucket, short ones wait (省桶). 0/absent = old behaviour.
       bucketRepairMinutes: options.bucketRepairMinutes,
       waitForRepair: options.useBucket === false,
+      // rotation callers set this: put the timed repairs in the docks but do not block here, so the
+      // next rotation entry (whose ships may be healthy) can be tried immediately
+      allowPending: options.allowPending,
       onWait: options.onWait,
     })
     if (!repaired.ok) {
       return { ok: false, action: 'repair-failed', reason: repaired.reason }
+    }
+    if (repaired.pending && repaired.pending.length) {
+      return {
+        ok: false,
+        action: 'repair-pending',
+        reason: `修理中：${repaired.pending.join('、')}`,
+        pending: repaired.pending,
+        pendingIds: repaired.pendingIds,
+      }
     }
   }
 
@@ -679,6 +746,7 @@ module.exports = {
   repairFleet,
   planDocking,
   repairTimes,
+  waitForShipsRepaired,
   refreshPortState,
   isBusy: () => Boolean(preflightRunning),
   beforeSortie,

@@ -70,9 +70,9 @@ test('a fleet is rebuilt from its preset before it is judged', () => {
   // a rotation fleet that lost ships has to be whole again before the check means anything
   const src = fs.readFileSync(path.join(SRC, 'fleet-rotation.js'), 'utf8')
   const at = src.indexOf('async function pickFleet')
-  const body = src.slice(at, at + 1600)
-  const composeAt = body.indexOf('applyDeck')
-  const checkAt = body.indexOf('checkFleet')
+  const body = src.slice(at, at + 3000)
+  const composeAt = body.indexOf('.applyDeck(')
+  const checkAt = body.indexOf('await checkFleet(')
   assert.ok(composeAt > 0, 'it composes')
   assert.ok(checkAt > 0, 'and checks')
   assert.ok(composeAt < checkAt, 'composition first')
@@ -295,6 +295,73 @@ async function main() {
     assert.strictEqual(result.ok, false)
     assert.match(result.reason, /第1队「主力」：修理中/, 'a preset entry names its preset')
     assert.match(result.reason, /第2队：修理中/, 'a plain entry does not')
+    behaviours += 1
+  }
+
+  // 第一条因省桶修理而 pending，第二条没伤：必须切到第二条，且不去等待第一条的修理
+  {
+    let waited = false
+    const world = stubWorld({ verdict: 'sortie' })
+    let attempt = 0
+    world.stubs.push([
+      preflight,
+      'beforeSortie',
+      async () => {
+        attempt += 1
+        return attempt === 1
+          ? { ok: false, action: 'repair-pending', reason: '修理中：松輪改', pending: ['松輪改'], pendingIds: [5664] }
+          : { ok: true }
+      },
+    ])
+    world.stubs.push([
+      preflight,
+      'waitForShipsRepaired',
+      async () => { waited = true; return { ok: true } },
+    ])
+    const cfg = {
+      rotation: [
+        { deckId: 3, preset: '主力' },
+        { deckId: 3, preset: '轻编' },
+      ],
+    }
+    const result = await withStubs(world.stubs, () => rotation.pickFleet(cfg, {}))
+    assert.strictEqual(result.ok, true, 'the healthy second entry sails')
+    assert.strictEqual(result.index, 1)
+    assert.strictEqual(waited, false, 'no blocking wait when another entry can sail')
+    assert.strictEqual(result.tried[0].pending, true, 'the first entry is recorded as pending')
+    behaviours += 1
+  }
+
+  // 全部条目都只是修理中：等一次，然后重新检查并出击
+  {
+    let waitCalls = 0
+    let attempts = 0
+    const world = stubWorld({ verdict: 'sortie' })
+    world.stubs.push([
+      preflight,
+      'beforeSortie',
+      async () => {
+        attempts += 1
+        // pending on the first pass, healthy on the retry after the wait
+        return attempts <= 2
+          ? { ok: false, action: 'repair-pending', reason: '修理中', pending: ['X'], pendingIds: [1, 2] }
+          : { ok: true }
+      },
+    ])
+    world.stubs.push([
+      preflight,
+      'waitForShipsRepaired',
+      async (ids) => {
+        waitCalls += 1
+        assert.deepStrictEqual(ids.sort(), [1, 2], 'waits for exactly the pending ships')
+        return { ok: true }
+      },
+    ])
+    const cfg = { rotation: [{ deckId: 3, preset: '主力' }, { deckId: 3, preset: '轻编' }] }
+    const result = await withStubs(world.stubs, () => rotation.pickFleet(cfg, {}))
+    assert.strictEqual(result.ok, true, 'a sail is found after the wait')
+    assert.strictEqual(waitCalls, 1, 'the repairs are waited for exactly once')
+    assert.strictEqual(attempts, 3, 'two entries on pass one, then the retry rechecks')
     behaviours += 1
   }
 
