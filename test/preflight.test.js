@@ -381,6 +381,19 @@ test('the sortie task does not decline for damage', () => {
   assert.doesNotMatch(code, /有大破舰/, 'and no "skip for 大破" message')
 })
 
+test('a ship in the dock does not kill the whole sortie task / rotation', () => {
+  // Measured bug: the task declined whenever any fleet ship sat in a dock, so with a省桶 timed
+  // repair in progress the sortie flow — and its rotation — was never entered at all. The flow
+  // already filters docked ships out of its 大破 judgement, so this task-level gate is redundant.
+  const from = tasksSrc.indexOf('--------------------------- sortie -')
+  const to = tasksSrc.indexOf('\n]', from)
+  const code = tasksSrc
+    .slice(from, to > from ? to : from + 4000)
+    .replace(/\/\/[^\n]*/g, '')
+  assert.doesNotMatch(code, /if \(inDock\.length\) return null/, 'no early decline for docked ships')
+  assert.doesNotMatch(code, /const inDock =/, 'and the inDock filter is gone')
+})
+
 test('the task still declines for morale, which only time fixes', () => {
   const from = tasksSrc.indexOf('--------------------------- sortie -')
   const to = tasksSrc.indexOf('\n]', from)

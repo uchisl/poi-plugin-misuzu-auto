@@ -837,18 +837,13 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         if (idleWithMission || waitingReport) return null
       }
 
-      // A fleet ship sitting in a dock is mid-repair: its HP in poi's snapshot is the pre-repair
-      // number, so the flow would read it as 大破 and decline — measured as an endless loop of
-      // "已在入渠中，跳过" + "不出击：出击前已是大破" once every seven seconds for the whole repair.
-      // The ship is being handled; the right answer is to wait, not to keep asking.
       const deckId = Number(cfg.fleet) || 1
-      const docked = new Set(
-        (require('./poi').getDockStatus() || []).map(dock => Number(dock.shipId)).filter(Boolean),
-      )
-      const inDock = require('./sortie-flow')
-        .fleetShips(deckId)
-        .filter(ship => docked.has(Number(ship.id)))
-      if (inDock.length) return null
+      // A fleet ship sitting in a dock used to make this task decline outright.  That guarded against
+      // a stale HP snapshot being read as 大破 in the flow, but it also killed the whole sortie task —
+      // including its rotation — while any one ship was in the dock, so a second rotation entry whose
+      // ships were healthy never got a chance to sail.  The flow already filters docked ships out of
+      // its 大破 judgement (checkFleet), so declining here is both redundant and harmful.  Let the
+      // flow decide: beforeSortie handles the docked ship and the rotation can move to another entry.
       // Damage is deliberately *not* a reason to decline here.
       //
       // This check used to live here, and it made the repair step unreachable: a fleet with one ship
