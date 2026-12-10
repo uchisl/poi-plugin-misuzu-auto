@@ -1223,11 +1223,28 @@ function SortieTab({ status }) {
    * @param {number[]} [onlyIds] when a preset names the ships, list exactly those
    */
   const shipThresholdEditor = (deckId, values, commit, onlyIds) => {
+    // The live fleet covers the ships currently in this deck.  A rotation entry can also name
+    // ships from a saved preset that are *not* in the fleet right now — those have no fleetShips
+    // row, so fall back to the roster (+ master data) to resolve a real name instead of `#id`.
     const byId = {}
     for (const ship of sortieFlow.fleetShips(deckId)) {
       const id = Number(ship.id)
       // empty slots come back as id 0 (or NaN); they have no ship to set a threshold on
       if (id > 0) byId[id] = ship
+    }
+    const roster = poi.getShips() || {}
+    const resolveName = id => {
+      const live = byId[id]
+      if (live && live.name && !/^#\d+$/.test(live.name)) return { name: live.name, hpText: live.maxHp > 0 ? ` ${live.hp}/${live.maxHp}` : '' }
+      const ship = roster[id] || roster[String(id)]
+      if (ship) {
+        const master = domain.shipMaster(ship.api_ship_id) || domain.shipMaster(ship.api_id)
+        const name = (master && master.api_name) || ship.api_name || `#${id}`
+        const maxHp = Number(ship.api_maxhp) || 0
+        const hp = Number(ship.api_nowhp) || 0
+        return { name, hpText: maxHp > 0 ? ` ${hp}/${maxHp}` : '' }
+      }
+      return { name: `#${id}`, hpText: '' }
     }
     const ids = Array.isArray(onlyIds) && onlyIds.length
       ? onlyIds.map(Number).filter(id => id > 0)
@@ -1242,9 +1259,7 @@ function SortieTab({ status }) {
         `第 ${deckId} 舰队单舰阈值（留空 = 用全局 ${Number(sortie.repairBelow) || 0}%）`,
       ),
       ids.map(id => {
-        const ship = byId[id]
-        const name = ship ? ship.name : `#${id}`
-        const hpText = ship && ship.maxHp > 0 ? ` ${ship.hp}/${ship.maxHp}` : ''
+        const { name, hpText } = resolveName(id)
         const own = values && values[id] !== undefined && values[id] !== '' ? Number(values[id]) : ''
         return h(
           'div',

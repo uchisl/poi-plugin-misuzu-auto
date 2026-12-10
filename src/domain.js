@@ -307,4 +307,5 @@ module.exports = {
   deckShipIds,
   candidateShips,
   shipCapacity,
+  shipMaster,
 }
