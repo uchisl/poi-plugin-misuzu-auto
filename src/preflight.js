@@ -337,10 +337,15 @@ async function repairFleetInner(deckId, options = {}) {
       // the ship is named explicitly: docking "the most damaged ship in the roster" would repair a
       // stranger while this fleet's own 大破 ship stayed ashore, which is the bug that made the
       // sortie stay refused after a repair pass
+      //
+      // `force: true` because every ship in `todo` was already selected by `needRepair` against its
+      // own threshold — the fleet value or a per-ship override.  Without it, `dockShip` re-filters
+      // by the fleet threshold and rejects a ship whose *own* bar is higher (e.g. a 50%-per-ship
+      // ship at 37% under a 25% fleet bar), logging "不需要修理" and leaving it un-repaired forever.
       .dockShip(slot, Math.round(threshold * 100), {
         useSpeedup: options.useSpeedup !== false,
         shipId: ship.id,
-        force: Boolean(ship.forced),
+        force: true,
       })
       .catch(err => ({ ok: false, reason: err && err.message }))
     if (result.ok) {

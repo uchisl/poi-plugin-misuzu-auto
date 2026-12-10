@@ -342,6 +342,16 @@ test('the task still declines for morale, which only time fixes', () => {
   assert.match(sortieTask, /minCond >= moraleFloor/, 'and morale is still the gate')
 })
 
+test('a ship selected by its own threshold is docked, not re-rejected by the fleet bar', () => {
+  // Measured: a ship at 37% with a per-ship bar of 50% under a 25% fleet bar was chosen by
+  // needRepair, then dockShip re-filtered by the fleet bar and logged "不需要修理", so it was
+  // never repaired.  Every ship in `todo` is already selected against its own threshold, so the
+  // dock call must force (skip the threshold re-test) while still requiring real damage.
+  const at = preflightSrc.indexOf('async function repairFleetInner')
+  const fn = preflightSrc.slice(at, at + 8000)
+  assert.match(fn, /force: true/, 'todo ships are docked with force so the fleet bar cannot reject them')
+})
+
 test('damage is still enforced inside the flow, twice', () => {
   // the rule has not been weakened, only moved to where a repair can happen first
   assert.match(preflightSrc, /beforeSortie/)
