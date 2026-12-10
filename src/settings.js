@@ -230,6 +230,14 @@ const DEFAULTS = {
      */
     repairBelow: 50,
     /**
+     * Per-ship repair thresholds, keyed by ship id, in percent.
+     *
+     * Overrides `repairBelow` for individual ships; a ship not listed here uses the fleet value.
+     * A value of 0 means "never repair this ship before a sortie".  Used when rotation is off;
+     * when rotation is on, each entry carries its own `repairPerShip` instead.
+     */
+    repairPerShip: {},
+    /**
      * Use 高速修復材 (instant repair) for the pre-sortie repairs.
      *
      * On: the repair finishes immediately and the sortie starts.

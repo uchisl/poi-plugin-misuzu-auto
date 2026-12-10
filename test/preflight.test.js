@@ -61,9 +61,11 @@ test('an unknown ceiling refuses rather than guesses', () => {
 
 console.log('repairs before a sortie')
 
-test('a ship below half HP is repaired', () => {
+test('a ship below its threshold is repaired', () => {
   assert.match(preflightSrc, /const REPAIR_BELOW = 0\.5/)
-  assert.match(preflightSrc, /ship\.ratio < threshold/)
+  // per-ship override wins, otherwise the fleet threshold; both feed `ship.threshold`
+  assert.match(preflightSrc, /ship\.ratio < ship\.threshold/)
+  assert.match(preflightSrc, /function thresholdFor\(/)
 })
 
 test('the instant-repair material is used only when it is switched on', () => {
@@ -185,7 +187,7 @@ test('the automatic sortie-repair task may borrow it', () => {
   // this task exists only because the sortie task needs the fleet repaired; it is part of the
   // automated sortie, so it gets the same permission
   const at = engineSrc.indexOf("flow.type === 'sortieRepair'")
-  const body = engineSrc.slice(at, at + 700)
+  const body = engineSrc.slice(at, at + 1100)
   assert.match(body, /includeReserve: true/)
 })
 

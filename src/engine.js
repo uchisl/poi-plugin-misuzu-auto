@@ -493,6 +493,8 @@ class Engine {
                 condFloor: flow.condFloor,
                 // percent below which a ship is repaired before sailing
                 repairBelow: flow.repairBelow,
+                // per-ship thresholds (percent by ship id), overriding the fleet value
+                repairPerShip: flow.repairPerShip,
                 useBucket: flow.useBucket,
                 minFreeSlots: flow.minFreeSlots,
               })
@@ -511,6 +513,12 @@ class Engine {
             : flow.type === 'sortieRepair'
             ? await require('./preflight').repairFleet(flow.deckId, {
                 threshold: (Number(flow.thresholdPercent) || 50) / 100,
+                // per-ship thresholds (percent by ship id) for this repair pass
+                perShip: flow.repairPerShip
+                  ? Object.fromEntries(
+                      Object.entries(flow.repairPerShip).map(([id, pct]) => [Number(id), Number(pct) / 100]),
+                    )
+                  : null,
                 useSpeedup: flow.useBucket !== false,
                 // this task only exists to get an automatically-sortied fleet sailing; it may borrow
                 // the player's fourth dock, but only after slots 1–3 are occupied

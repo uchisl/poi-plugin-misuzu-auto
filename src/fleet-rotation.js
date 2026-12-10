@@ -44,7 +44,7 @@ function validPreset(name) {
  * one shape to reason about and no existing setting changes meaning.
  *
  * @param {object} sortieCfg the `sortie` settings block
- * @returns {Array<{deckId: number, preset: string}>}
+ * @returns {Array<{deckId: number, preset: string, repairPerShip?: Object<number, number>}>}
  */
 function rotationEntries(sortieCfg = {}) {
   const raw = Array.isArray(sortieCfg.rotation) ? sortieCfg.rotation : []
@@ -53,7 +53,14 @@ function rotationEntries(sortieCfg = {}) {
     if (!item || typeof item !== 'object') continue
     const deckId = validDeck(item.deckId)
     if (!deckId) continue
-    entries.push({ deckId, preset: validPreset(item.preset) })
+    const entry = { deckId, preset: validPreset(item.preset) }
+    // per-ship repair thresholds (percent by ship id) travel with the entry, so the same
+    // fleet can be sailed with different repair bars under different compositions.  Only
+    // attached when present, so the entry keeps its historical shape otherwise.
+    if (item.repairPerShip && typeof item.repairPerShip === 'object' && Object.keys(item.repairPerShip).length) {
+      entry.repairPerShip = item.repairPerShip
+    }
+    entries.push(entry)
   }
   if (entries.length) return entries
 
@@ -140,6 +147,8 @@ async function checkFleet(deckId, options = {}) {
   const ready = await preflight.beforeSortie(deckId, {
     repair: options.repair !== false,
     thresholdPercent: options.thresholdPercent,
+    // per-ship thresholds (percent by ship id) for this rotation entry, if any
+    repairPerShip: options.repairPerShip,
     useBucket: options.useBucket,
     minFree: options.minFreeSlots,
     onWait: options.onWait,
@@ -218,7 +227,11 @@ async function pickFleet(sortieCfg = {}, options = {}) {
     }
 
     // eslint-disable-next-line no-await-in-loop
-    const check = await checkFleet(deckId, options)
+    const check = await checkFleet(deckId, {
+      ...options,
+      // each rotation entry may carry its own per-ship repair thresholds
+      repairPerShip: entry.repairPerShip,
+    })
     if (check.ok) {
       if (tried.length) log.info(`改用第 ${deckId} 舰队出击（前 ${tried.length} 条不可用）`)
       return { ok: true, deckId, preset: entry.preset, index, tried }

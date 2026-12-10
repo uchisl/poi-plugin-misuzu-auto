@@ -1209,6 +1209,59 @@ function SortieTab({ status }) {
   const mapNames = ['1-1', '1-2', '1-3', '1-4', '1-5', '1-6', '2-1', '2-2', '2-3']
   const formationNames = ['単縦陣', '複縦陣', '輪形陣', '梯形陣', '単横陣']
 
+  /**
+   * Per-ship repair thresholds, edited inline.
+   *
+   * The player asked for the sortie repair bar to apply per ship.  Two places own it:
+   *   - rotation off → keyed on the selected 出击舰队, stored on `sortie.repairPerShip`
+   *   - rotation on  → keyed per rotation entry, stored on `entry.repairPerShip`
+   * An empty field inherits the fleet-wide 修理阈值, so the simple case stays simple.
+   *
+   * @param {number} deckId fleet whose ships are listed
+   * @param {Object<number, number>} values ship id → percent (current overrides)
+   * @param {(next: Object<number, number>) => void} commit write the whole map back
+   * @param {number[]} [onlyIds] when a preset names the ships, list exactly those
+   */
+  const shipThresholdEditor = (deckId, values, commit, onlyIds) => {
+    const byId = {}
+    for (const ship of sortieFlow.fleetShips(deckId)) byId[Number(ship.id)] = ship
+    const ids = Array.isArray(onlyIds) && onlyIds.length ? onlyIds.map(Number) : Object.keys(byId).map(Number)
+    if (!ids.length) return h(Hint, null, '该舰队暂无舰娘')
+    return h(
+      Card,
+      { style: { padding: 8, marginBottom: 10, marginLeft: 128 } },
+      h(
+        'div',
+        { style: { fontSize: 11, color: C.dim, marginBottom: 6 } },
+        `第 ${deckId} 舰队单舰阈值（留空 = 用全局 ${Number(sortie.repairBelow) || 0}%）`,
+      ),
+      ids.map(id => {
+        const ship = byId[id]
+        const name = ship ? ship.name : `#${id}`
+        const hpText = ship && ship.maxHp > 0 ? ` ${ship.hp}/${ship.maxHp}` : ''
+        const own = values && values[id] !== undefined && values[id] !== '' ? Number(values[id]) : ''
+        return h(
+          'div',
+          { key: `ship-th-${id}`, style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
+          h('span', { style: { fontSize: 12, width: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, name + hpText),
+          h(NumberField, {
+            value: own,
+            min: 0,
+            max: 100,
+            width: 60,
+            onChange: value => {
+              const next = { ...(values || {}) }
+              if (value === '' || value === undefined) delete next[id]
+              else next[id] = Math.max(0, Math.min(100, Number(value) || 0))
+              commit(next)
+            },
+          }),
+          h('span', { style: { fontSize: 11, color: C.muted } }, '%'),
+        )
+      }),
+    )
+  }
+
   /** Run a whole sortie by hand, so the flow can be tried without turning automation on. */
   async function runOnce() {
     if (busy) return
@@ -1343,6 +1396,14 @@ function SortieTab({ status }) {
         }),
         h(Hint, null, '血量低于该百分比时先入渠修理再出击（0 = 不修）'),
       ),
+      // 非轮换编成时，按当前选择的舰队列出舰娘，允许逐舰设阈值。
+      rotationEntriesOf(sortie).length === 0
+        ? shipThresholdEditor(
+            Number(sortie.fleet) || 1,
+            sortie.repairPerShip,
+            next => patch('sortie.repairPerShip', next),
+          )
+        : null,
       h(
         Row,
         { label: '出击舰队' },
@@ -1395,13 +1456,11 @@ function SortieTab({ status }) {
                 'div',
                 {
                   key: `rot-${index}-${entry.deckId}-${entry.preset}`,
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginBottom: index === rotationEntriesOf(sortie).length - 1 ? 0 : 6,
-                  },
+                  style: { marginBottom: index === rotationEntriesOf(sortie).length - 1 ? 0 : 10 },
                 },
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
                 h('span', { style: { color: C.dim, fontSize: 11, width: 20 } }, `${index + 1}.`),
                 h('span', { style: { fontSize: 12 } }, `第 ${entry.deckId} 舰队`),
                 h(
@@ -1454,6 +1513,19 @@ function SortieTab({ status }) {
                     },
                   },
                   '删除',
+                ),
+              ),
+                // 每条轮换编成各有自己的单舰修理阈值；有方案时按方案的舰娘列出。
+                shipThresholdEditor(
+                  entry.deckId,
+                  entry.repairPerShip,
+                  next => {
+                    const list = rotationEntriesOf(sortie).map((item, at) =>
+                      at === index ? { ...item, repairPerShip: next } : item,
+                    )
+                    patch('sortie.rotation', list)
+                  },
+                  entry.preset ? (savedPresets[entry.preset] || {}).ships : undefined,
                 ),
               ),
             ),

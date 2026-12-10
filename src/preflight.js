@@ -101,8 +101,13 @@ function rosterRoom(options = {}) {
  */
 function planDocking(deckId, options = {}) {
   const threshold = Number(options.threshold) || REPAIR_BELOW
+  const perShip = options.perShip || null
   const ships = sortieFlow.fleetShips(deckId)
-  const required = ships.filter(ship => Number(ship.maxHp) > 0 && Number(ship.hp) / Number(ship.maxHp) < threshold)
+  const required = ships.filter(
+    ship =>
+      Number(ship.maxHp) > 0 &&
+      Number(ship.hp) / Number(ship.maxHp) < thresholdFor(ship, threshold, perShip),
+  )
   if (!required.length) return { required: [], free: [] }
 
   // instant repair: the set is exactly what needs it
@@ -157,21 +162,46 @@ function repairTimes(deckId) {
 }
 
 /**
+ * The threshold a ship is judged against.
+ *
+ * A per-ship override wins over the fleet-wide `threshold` (both are fractions here; the panel
+ * stores percentages and divides by 100 on the way in).  A per-ship value of 0 means "never
+ * repair this one before a sortie", which is a real choice for a throwaway ship.  Without an
+ * override the fleet threshold applies, so existing behaviour is unchanged.
+ *
+ * @param {{id: number}} ship
+ * @param {number} threshold fleet-wide fraction
+ * @param {Object<number, number>} [perShip] ship id → fraction override
+ * @returns {number}
+ */
+function thresholdFor(ship, threshold, perShip) {
+  const id = Number(ship.id)
+  if (perShip && Object.prototype.hasOwnProperty.call(perShip, id)) {
+    const own = Number(perShip[id])
+    return Number.isFinite(own) ? own : threshold
+  }
+  return threshold
+}
+
+/**
  * Ships in this fleet that should be repaired before it sails.
  *
  * Read from poi's own snapshot, so it is the client's numbers rather than an estimate.
  *
  * @param {number} deckId
- * @param {{threshold?: number}} [options]
- * @returns {Array<{id: number, name: string, hp: number, maxHp: number, ratio: number}>}
+ * @param {{threshold?: number, perShip?: Object<number, number>}} [options]
+ *   `perShip` maps ship id → fraction, overriding `threshold` for that ship (0 = never repair).
+ * @returns {Array<{id: number, name: string, hp: number, maxHp: number, ratio: number, threshold: number}>}
  */
 function needRepair(deckId, options = {}) {
   const threshold = Number(options.threshold) || REPAIR_BELOW
+  const perShip = options.perShip || null
   return sortieFlow
     .fleetShips(deckId)
     .filter(ship => Number(ship.maxHp) > 0)
     .map(ship => ({ ...ship, ratio: Number(ship.hp) / Number(ship.maxHp) }))
-    .filter(ship => ship.ratio < threshold)
+    .map(ship => ({ ...ship, threshold: thresholdFor(ship, threshold, perShip) }))
+    .filter(ship => ship.ratio < ship.threshold)
 }
 
 /**
@@ -214,7 +244,8 @@ async function repairFleet(deckId, options = {}) {
 
 async function repairFleetInner(deckId, options = {}) {
   const threshold = Number(options.threshold) || REPAIR_BELOW
-  const damaged = needRepair(deckId, { threshold })
+  const perShip = options.perShip || null
+  const damaged = needRepair(deckId, { threshold, perShip })
   if (!damaged.length) return { ok: true, repaired: [], skipped: [] }
 
   const docked = new Set(
@@ -224,7 +255,7 @@ async function repairFleetInner(deckId, options = {}) {
 
   // Without buckets the run waits for the slowest repair anyway, so any ship whose own repair fits
   // inside that wait is docked along with it — free, because the waiting is already happening.
-  const planned = planDocking(deckId, { threshold, useSpeedup: options.useSpeedup })
+  const planned = planDocking(deckId, { threshold, perShip, useSpeedup: options.useSpeedup })
   const extra = planned.free.filter(ship => !docked.has(Number(ship.id)))
   if (extra.length) {
     const longest = Math.max(
@@ -337,7 +368,7 @@ async function repairFleetInner(deckId, options = {}) {
   // point of turning buckets off, so it is done here rather than reported as a failure: the caller
   // asked for a repaired fleet, and the only way to get one is to let the timer run.
   if (options.waitForRepair && repaired.length) {
-    const waited = await waitForDocks(deckId, { threshold, onWait: options.onWait })
+    const waited = await waitForDocks(deckId, { threshold, perShip, onWait: options.onWait })
     if (!waited.ok) {
       return { ok: false, repaired, skipped, reason: waited.reason }
     }
@@ -348,7 +379,7 @@ async function repairFleetInner(deckId, options = {}) {
 
   // the fleet's HP comes from the port snapshot, so read it again before judging the result
   await refreshPortStateInner().catch(() => {})
-  const after = needRepair(deckId, { threshold })
+  const after = needRepair(deckId, { threshold, perShip })
   // `allowPending` is for the caller that only wants the ships *put* in the docks: they finish on the
   // game's timer, and reporting "still damaged" would turn a job well started into an error.  The run
   // that waits for them is the one that asks for the verdict.
@@ -401,12 +432,13 @@ async function refreshDockStateLight() {
  */
 async function waitForDocks(deckId, options = {}) {
   const threshold = Number(options.threshold) || REPAIR_BELOW
+  const perShip = options.perShip || null
   const maxWaitMs = Number(options.maxWaitMs) || 6 * 60 * 60 * 1000
   const started = Date.now()
   let announced = false
 
   while (Date.now() - started < maxWaitMs) {
-    const still = needRepair(deckId, { threshold })
+    const still = needRepair(deckId, { threshold, perShip })
     if (!still.length) return { ok: true, waitedMs: Date.now() - started }
 
     const docks = (require('./poi').getDockStatus() || []).filter(dock => Number(dock.shipId))
@@ -538,11 +570,26 @@ async function beforeSortie(deckId, options = {}) {
 
   // 2) repairs.  `thresholdPercent` is what the player set, in percent; 0 means "do not repair before
   //    sortieing", which is a real choice for a fleet that is meant to be spent.
+  //
+  //    `repairPerShip` (percent per ship id) overrides the fleet value for individual ships.  The
+  //    fleet-wide 0 still means "no repair", but a ship with its own non-zero override is repaired
+  //    even then — that is the point of setting a threshold per ship.
   const percent = Number(options.thresholdPercent)
   const threshold = Number.isFinite(percent) && percent > 0 ? percent / 100 : REPAIR_BELOW
-  if (options.repair !== false && !(Number(options.thresholdPercent) === 0)) {
+  const perShipPercent = options.repairPerShip && typeof options.repairPerShip === 'object'
+    ? options.repairPerShip
+    : null
+  const perShip = perShipPercent
+    ? Object.fromEntries(
+        Object.entries(perShipPercent).map(([id, pct]) => [Number(id), Number(pct) / 100]),
+      )
+    : null
+  const anyPerShipRepair = perShip ? Object.values(perShip).some(v => v > 0) : false
+  const fleetRepairOn = !(Number(options.thresholdPercent) === 0)
+  if (options.repair !== false && (fleetRepairOn || anyPerShipRepair)) {
     const repaired = await repairFleet(deckId, {
       threshold,
+      perShip,
       manual: options.manual,
       // The fourth dock belongs to the player.  Only an automated run may borrow it — a 周回出击 or
       // an automatic 1-1 sparkle run, both of which come through here with `manual` unset.  A sortie
@@ -566,6 +613,7 @@ module.exports = {
   MIN_FREE_SLOTS,
   rosterRoom,
   needRepair,
+  thresholdFor,
   repairFleet,
   planDocking,
   repairTimes,

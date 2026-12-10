@@ -640,9 +640,16 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // whatever the morale is doing.
       const deckId = Number(cfg.fleet) || 1
       const percent = cfg.repairBelow === undefined ? 50 : Number(cfg.repairBelow)
-      if (!(percent > 0)) return null
+      const perShipPercent = cfg.repairPerShip && typeof cfg.repairPerShip === 'object' ? cfg.repairPerShip : null
+      const perShip = perShipPercent
+        ? Object.fromEntries(
+            Object.entries(perShipPercent).map(([id, pct]) => [Number(id), Number(pct) / 100]),
+          )
+        : null
+      const anyPerShipRepair = perShip ? Object.values(perShip).some(v => v > 0) : false
+      if (!(percent > 0) && !anyPerShipRepair) return null
 
-      const damaged = require('./preflight').needRepair(deckId, { threshold: percent / 100 })
+      const damaged = require('./preflight').needRepair(deckId, { threshold: percent / 100, perShip })
       // A ship already in a dock is being repaired, so there is nothing to propose.  Without this the
       // task kept proposing the same fleet every few seconds while the timer ran, and the log filled
       // with "已在入渠中，跳过" — measured at one line every seven seconds for a 28-minute repair.
@@ -660,6 +667,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           type: 'sortieRepair',
           deckId,
           thresholdPercent: percent,
+          repairPerShip: perShipPercent,
           useBucket: cfg.useBucket !== false,
         },
         // long enough that a docking is not retried while the game is still animating it

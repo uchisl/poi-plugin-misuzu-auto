@@ -1324,6 +1324,8 @@ async function runSortie(options = {}) {
       // a percentage from the settings; `preflight` converts it to the fraction its threshold uses
       thresholdPercent:
         options.repairBelow === undefined ? Number(sortieCfg.repairBelow) : Number(options.repairBelow),
+      // per-ship thresholds (percent by ship id) from the settings; override the fleet value above
+      repairPerShip: options.repairPerShip === undefined ? sortieCfg.repairPerShip : options.repairPerShip,
       // instant repair or wait: the player's call, because buckets are a finite resource
       useBucket: options.useBucket === undefined ? sortieCfg.useBucket !== false : options.useBucket !== false,
       // 0 from the settings means "do not refuse for a full roster"
