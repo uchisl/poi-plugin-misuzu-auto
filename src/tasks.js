@@ -669,6 +669,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           thresholdPercent: percent,
           repairPerShip: perShipPercent,
           useBucket: cfg.useBucket !== false,
+          bucketRepairMinutes: Number(cfg.bucketRepairMinutes) || 0,
         },
         // long enough that a docking is not retried while the game is still animating it
         cooldownMs: 30000,
@@ -878,7 +879,9 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           // arrived with no policy and declined the night battle with "未设置夜战策略", on a map
           // whose nodes were all ticked.
           repairBelow: cfg.repairBelow === undefined ? 50 : Number(cfg.repairBelow),
+          repairPerShip: cfg.repairPerShip,
           useBucket: cfg.useBucket !== false,
+          bucketRepairMinutes: Number(cfg.bucketRepairMinutes) || 0,
           minFreeSlots: cfg.minFreeSlots === undefined ? 5 : Number(cfg.minFreeSlots),
           nodes: cfg.nodes,
           policy: 'perNode',

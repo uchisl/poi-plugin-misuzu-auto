@@ -1391,7 +1391,30 @@ function SortieTab({ status }) {
           checked: sortie.useBucket !== false,
           onChange: value => patch('sortie.useBucket', value),
         }),
-        h(Hint, null, sortie.useBucket === false ? '入渠排队等修理完成再出击' : '入渠后用高速修復材立即完成'),
+        h(
+          Hint,
+          null,
+          sortie.bucketRepairMinutes > 0
+            ? '按下方时间阈值逐舰决定（此开关作为无修理时间数据时的兜底）'
+            : sortie.useBucket === false
+              ? '入渠排队等修理完成再出击'
+              : '入渠后用高速修復材立即完成',
+        ),
+      ),
+      h(
+        Row,
+        { label: '省桶时间阈值' },
+        h(NumberField, {
+          value: sortie.bucketRepairMinutes === undefined ? 0 : Number(sortie.bucketRepairMinutes),
+          min: 0,
+          width: 90,
+          onChange: value => patch('sortie.bucketRepairMinutes', Math.max(0, Number(value) || 0)),
+        }),
+        h(
+          Hint,
+          null,
+          '分钟。大于 0 时按舰分别处理：修理时间 ≥ 阈值用桶秒修，< 阈值入渠等待（省桶）；0 = 关闭，按上面的开关全员统一',
+        ),
       ),
       h(
         Row,

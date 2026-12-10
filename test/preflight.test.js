@@ -71,14 +71,17 @@ test('a ship below its threshold is repaired', () => {
 test('the instant-repair material is used only when it is switched on', () => {
   // buckets are a finite resource, so using them is the player's choice rather than a convenience the
   // automation takes for granted.  With it off the run waits for the timer instead.
-  assert.match(preflightSrc, /useSpeedup: options\.useSpeedup !== false/)
+  // the fleet-wide flag is still the fallback (shipUsesBucket), and per ship it now also honours a
+  // repair-time bar; dockShip receives the per-ship decision
+  assert.match(preflightSrc, /if \(!\(minutes > 0\)\) return options\.useSpeedup !== false/)
+  assert.match(preflightSrc, /useSpeedup: ship\.useSpeedup !== undefined \? ship\.useSpeedup/)
   assert.match(dockSrc, /高速修復/)
 })
 
 test('with buckets off the flow waits for the repair instead of failing', () => {
   // the fleet cannot sail until it is repaired, and waiting is the plan — not an error
   assert.match(preflightSrc, /async function waitForDocks/)
-  assert.match(preflightSrc, /if \(options\.waitForRepair && repaired\.length\)/)
+  assert.match(preflightSrc, /const shouldWait =/)
   assert.match(preflightSrc, /getDockStatus/)
 })
 
@@ -124,6 +127,36 @@ test('the repair threshold is a percentage the player can set', () => {
   assert.match(preflightSrc, /Number\.isFinite\(percent\) && percent > 0 \? percent \/ 100/)
   const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
   assert.match(settings, /repairBelow: 50/, "the setting exists with a sensible default")
+})
+
+test('a repair-time bar splits bucket use across the whole chain', () => {
+  const settings = fs.readFileSync(path.join(SRC, 'settings.js'), 'utf8')
+  const panel = fs.readFileSync(path.join(SRC, 'ui/panel.js'), 'utf8')
+  const sortieFlow = fs.readFileSync(path.join(SRC, 'sortie-flow.js'), 'utf8')
+  const tasks = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+  const engine = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+
+  // setting with an off-by-default (0) value
+  assert.match(settings, /bucketRepairMinutes: 0/, 'the bar is defined and defaults to off')
+  // UI control
+  assert.match(panel, /label: '省桶时间阈值'/)
+  assert.match(panel, /sortie\.bucketRepairMinutes/)
+  // carried from the setting into both the rotation and plain sortie paths
+  assert.match(sortieFlow, /bucketRepairMinutes:[\s\S]*sortieCfg\.bucketRepairMinutes/)
+  assert.strictEqual((sortieFlow.match(/bucketRepairMinutes:/g) || []).length >= 2, true)
+  // into the engine flow from both the standalone repair task and the sortie task
+  assert.match(tasks, /bucketRepairMinutes: Number\(cfg\.bucketRepairMinutes\) \|\| 0/)
+  assert.match(engine, /bucketRepairMinutes: Number\(flow\.bucketRepairMinutes\) \|\| 0/)
+  // and into repairFleet via beforeSortie
+  assert.match(preflightSrc, /bucketRepairMinutes: options\.bucketRepairMinutes/)
+})
+
+test('a short repair left to the timer still waits, but allowPending never blocks', () => {
+  const src = preflightSrc
+  const at = src.indexOf('const shouldWait')
+  const body = src.slice(at, at + 260)
+  assert.match(body, /!options\.allowPending/, 'the caller that only wants ships docked is respected')
+  assert.match(body, /splitByTime && waiting\.length > 0/, 'split mode waits for the ships left to the timer')
 })
 
 test('zero disables the pre-sortie repair', () => {

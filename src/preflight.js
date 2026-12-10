@@ -184,6 +184,27 @@ function thresholdFor(ship, threshold, perShip) {
 }
 
 /**
+ * Whether one ship is finished instantly with a bucket or left to the game timer.
+ *
+ * With a positive `bucketRepairMinutes`, a ship whose repair takes at least that many minutes gets a
+ * bucket; a shorter one waits on the timer (the 省桶 rule). When the client has no repair time for
+ * the ship (not damaged, or a stale snapshot) fall back to the fleet-wide `useSpeedup` flag rather
+ * than guessing. With no time bar the fleet-wide flag decides for everyone, as before.
+ *
+ * @param {{id: number}} ship
+ * @param {Map<number, {ms: number, minutes: number}>} times repair times from the client
+ * @param {{useSpeedup?: boolean, bucketRepairMinutes?: number}} options
+ * @returns {boolean}
+ */
+function shipUsesBucket(ship, times, options = {}) {
+  const minutes = Number(options.bucketRepairMinutes) || 0
+  if (!(minutes > 0)) return options.useSpeedup !== false
+  const info = times.get(Number(ship.id))
+  if (!info || !(info.ms > 0)) return options.useSpeedup !== false
+  return info.ms >= minutes * 60 * 1000
+}
+
+/**
  * Ships in this fleet that should be repaired before it sails.
  *
  * Read from poi's own snapshot, so it is the client's numbers rather than an estimate.
@@ -213,9 +234,11 @@ function needRepair(deckId, options = {}) {
  * would also lose the timer they already paid.
  *
  * @param {number} deckId
- * @param {{threshold?: number, perShip?: Object<number, number>, manual?: boolean, maxShips?: number, includeReserve?: boolean}} [options]
+ * @param {{threshold?: number, perShip?: Object<number, number>, useSpeedup?: boolean, bucketRepairMinutes?: number, manual?: boolean, maxShips?: number, includeReserve?: boolean}} [options]
  *   `includeReserve` is opt-in: only an automatic sortie (or its 1-1 sparkle run) may borrow the
  *   fourth dock, and even then only when 1–3 are occupied.  The standalone 入渠 task never asks.
+ *   `bucketRepairMinutes` (0 = off) overrides the fleet-wide `useSpeedup` with a per-ship rule: only
+ *   repairs at or above the bar spend a bucket, quicker ones wait on the timer.
  * @returns {Promise<{ok: boolean, repaired: Array, skipped: Array, reason?: string}>}
  */
 async function repairFleet(deckId, options = {}) {
@@ -245,6 +268,11 @@ async function repairFleet(deckId, options = {}) {
 async function repairFleetInner(deckId, options = {}) {
   const threshold = Number(options.threshold) || REPAIR_BELOW
   const perShip = options.perShip || null
+  // A positive bar splits the decision per ship by repair time: long repairs get a bucket, short
+  // ones run out on the game timer. 0 keeps the old all-or-nothing `useSpeedup` behaviour.
+  const bucketMinutes = Number(options.bucketRepairMinutes) || 0
+  const splitByTime = bucketMinutes > 0
+  const times = splitByTime ? repairTimes(deckId) : new Map()
   const damaged = needRepair(deckId, { threshold, perShip })
   if (!damaged.length) return { ok: true, repaired: [], skipped: [] }
 
@@ -255,12 +283,17 @@ async function repairFleetInner(deckId, options = {}) {
 
   // Without buckets the run waits for the slowest repair anyway, so any ship whose own repair fits
   // inside that wait is docked along with it — free, because the waiting is already happening.
-  const planned = planDocking(deckId, { threshold, perShip, useSpeedup: options.useSpeedup })
+  // In split mode there is a set of ships deliberately left to the timer, so the ride-along still
+  // applies; but `planDocking` must judge "instant repair" by the per-ship split, not the global flag.
+  const allBucket = splitByTime
+    ? todo.every(ship => shipUsesBucket(ship, times, options))
+    : options.useSpeedup !== false
+  const planned = planDocking(deckId, { threshold, perShip, useSpeedup: allBucket })
   const extra = planned.free.filter(ship => !docked.has(Number(ship.id)))
   if (extra.length) {
     const longest = Math.max(
       ...planned.required.map(ship => {
-        const info = repairTimes(deckId).get(Number(ship.id))
+        const info = times.get(Number(ship.id)) || repairTimes(deckId).get(Number(ship.id))
         return info ? info.ms : 0
       }),
     )
@@ -277,6 +310,19 @@ async function repairFleetInner(deckId, options = {}) {
     log.info(`已在入渠中，跳过：${skipped.map(s => s.name).join('、')}`)
   }
   if (!todo.length) return { ok: true, repaired: [], skipped }
+
+  // Decide bucket vs. wait for each ship, then put the bucket ships first. A ship left to the timer
+  // keeps its dock slot until it is done, so docking those first could fill all four slots and leave
+  // a ship that is supposed to be sped up with nowhere to go.
+  for (const ship of todo) ship.useSpeedup = shipUsesBucket(ship, times, options)
+  todo.sort((a, b) => Number(b.useSpeedup) - Number(a.useSpeedup))
+  const waiting = todo.filter(ship => !ship.useSpeedup)
+  if (splitByTime && waiting.length) {
+    log.info(
+      `修理时间阈值 ${bucketMinutes} 分钟：${waiting.length} 艘低于阈值，不使用高速修復材，入渠等待：` +
+        waiting.map(s => `${s.name} ${Math.round((times.get(Number(s.id)) || { ms: 0 }).ms / 60000)}分钟`).join('、'),
+    )
+  }
 
   log.info(`出击前修理 ${todo.length} 艘：${todo.map(s => `${s.name} ${s.hp}/${s.maxHp}`).join('、')}`)
 
@@ -343,7 +389,8 @@ async function repairFleetInner(deckId, options = {}) {
       // by the fleet threshold and rejects a ship whose *own* bar is higher (e.g. a 50%-per-ship
       // ship at 37% under a 25% fleet bar), logging "不需要修理" and leaving it un-repaired forever.
       .dockShip(slot, Math.round(threshold * 100), {
-        useSpeedup: options.useSpeedup !== false,
+        // In split mode this is per ship (see shipUsesBucket); otherwise it is the fleet-wide flag.
+        useSpeedup: ship.useSpeedup !== undefined ? ship.useSpeedup : options.useSpeedup !== false,
         shipId: ship.id,
         force: true,
       })
@@ -372,7 +419,14 @@ async function repairFleetInner(deckId, options = {}) {
   // Without instant repair the ships sit in the dock for however long they need.  Waiting is the
   // point of turning buckets off, so it is done here rather than reported as a failure: the caller
   // asked for a repaired fleet, and the only way to get one is to let the timer run.
-  if (options.waitForRepair && repaired.length) {
+  // In split mode some ships were deliberately left to the timer, so wait for those even though the
+  // global `waitForRepair` flag (tied to useBucket) may be off: the sortie cannot sail with them hurt.
+  // `allowPending` overrides all of it: that caller only wants the ships put in the docks and will
+  // check back later (the engine's sortie-repair task runs this without blocking the task queue).
+  const shouldWait =
+    !options.allowPending &&
+    (Boolean(options.waitForRepair) || (splitByTime && waiting.length > 0))
+  if (shouldWait && repaired.length) {
     const waited = await waitForDocks(deckId, { threshold, perShip, onWait: options.onWait })
     if (!waited.ok) {
       return { ok: false, repaired, skipped, reason: waited.reason }
@@ -562,7 +616,7 @@ async function refreshPortStateInner() {
  * doing the repair before discovering there is no room would waste repair material.
  *
  * @param {number} deckId
- * @param {{manual?: boolean, repair?: boolean, minFree?: number, threshold?: number}} [options]
+ * @param {{manual?: boolean, repair?: boolean, minFree?: number, threshold?: number, useBucket?: boolean, bucketRepairMinutes?: number, repairPerShip?: Object<number, number>}} [options]
  * @returns {Promise<{ok: boolean, action: string, reason?: string}>}
  */
 async function beforeSortie(deckId, options = {}) {
@@ -602,6 +656,8 @@ async function beforeSortie(deckId, options = {}) {
       includeReserve: !options.manual,
       // the player's choice: a bucket finishes the repair now, no bucket means waiting for the timer
       useSpeedup: options.useBucket !== false,
+      // optional time bar: long repairs get a bucket, short ones wait (省桶). 0/absent = old behaviour.
+      bucketRepairMinutes: options.bucketRepairMinutes,
       waitForRepair: options.useBucket === false,
       onWait: options.onWait,
     })
@@ -619,6 +675,7 @@ module.exports = {
   rosterRoom,
   needRepair,
   thresholdFor,
+  shipUsesBucket,
   repairFleet,
   planDocking,
   repairTimes,

@@ -94,4 +94,40 @@ test('the fleet threshold still applies when no override is given', () => {
   assert.strictEqual(preflight.needRepair(1, { threshold: 0.4 }).length, 0)
 })
 
+console.log('bucket-vs-wait by repair time')
+
+const times = new Map([
+  [1, { ms: 10 * 60 * 1000, minutes: 10 }], // short repair
+  [2, { ms: 45 * 60 * 1000, minutes: 45 }], // long repair
+])
+
+test('no time bar → the fleet-wide useSpeedup decides for everyone', () => {
+  assert.strictEqual(preflight.shipUsesBucket({ id: 1 }, times, { useSpeedup: true }), true)
+  assert.strictEqual(preflight.shipUsesBucket({ id: 2 }, times, { useSpeedup: true }), true)
+  assert.strictEqual(preflight.shipUsesBucket({ id: 1 }, times, { useSpeedup: false }), false)
+  assert.strictEqual(preflight.shipUsesBucket({ id: 2 }, times, { useSpeedup: false }), false)
+})
+
+test('time bar → long repairs get a bucket, short ones wait (省桶)', () => {
+  const opts = { bucketRepairMinutes: 30, useSpeedup: true }
+  assert.strictEqual(preflight.shipUsesBucket({ id: 1 }, times, opts), false, '10 min < 30 → wait')
+  assert.strictEqual(preflight.shipUsesBucket({ id: 2 }, times, opts), true, '45 min ≥ 30 → bucket')
+})
+
+test('time bar: a repair exactly at the bar uses a bucket', () => {
+  const exact = new Map([[5, { ms: 30 * 60 * 1000, minutes: 30 }]])
+  assert.strictEqual(preflight.shipUsesBucket({ id: 5 }, exact, { bucketRepairMinutes: 30 }), true)
+})
+
+test('time bar: no repair-time data falls back to the fleet switch', () => {
+  assert.strictEqual(
+    preflight.shipUsesBucket({ id: 99 }, times, { bucketRepairMinutes: 30, useSpeedup: true }),
+    true,
+  )
+  assert.strictEqual(
+    preflight.shipUsesBucket({ id: 99 }, times, { bucketRepairMinutes: 30, useSpeedup: false }),
+    false,
+  )
+})
+
 console.log(`\n${passed} tests passed`)

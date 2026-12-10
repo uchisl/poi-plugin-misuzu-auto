@@ -1305,6 +1305,10 @@ async function runSortie(options = {}) {
         options.repairBelow === undefined ? Number(sortieCfg.repairBelow) : Number(options.repairBelow),
       useBucket:
         options.useBucket === undefined ? sortieCfg.useBucket !== false : options.useBucket !== false,
+      bucketRepairMinutes:
+        options.bucketRepairMinutes === undefined
+          ? Number(sortieCfg.bucketRepairMinutes) || 0
+          : Number(options.bucketRepairMinutes) || 0,
       minFreeSlots:
         options.minFreeSlots === undefined ? Number(sortieCfg.minFreeSlots) : Number(options.minFreeSlots),
       condFloor,
@@ -1328,6 +1332,11 @@ async function runSortie(options = {}) {
       repairPerShip: options.repairPerShip === undefined ? sortieCfg.repairPerShip : options.repairPerShip,
       // instant repair or wait: the player's call, because buckets are a finite resource
       useBucket: options.useBucket === undefined ? sortieCfg.useBucket !== false : options.useBucket !== false,
+      // optional time bar: long repairs get a bucket, short ones wait (省桶). 0/absent = old behaviour.
+      bucketRepairMinutes:
+        options.bucketRepairMinutes === undefined
+          ? Number(sortieCfg.bucketRepairMinutes) || 0
+          : Number(options.bucketRepairMinutes) || 0,
       // 0 from the settings means "do not refuse for a full roster"
       minFree: options.minFreeSlots === undefined ? Number(sortieCfg.minFreeSlots) : Number(options.minFreeSlots),
     })

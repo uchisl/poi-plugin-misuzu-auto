@@ -139,7 +139,7 @@ function loadPreset(name) {
  * player's stated order.  A fleet with a bucket-able ship is repaired and then judged, not skipped.
  *
  * @param {number} deckId
- * @param {{repair?: boolean, useBucket?: boolean, thresholdPercent?: number, condFloor?: number, runsDone?: number, runsWanted?: number}} options
+ * @param {{repair?: boolean, useBucket?: boolean, bucketRepairMinutes?: number, thresholdPercent?: number, condFloor?: number, runsDone?: number, runsWanted?: number}} options
  * @returns {Promise<{ok: boolean, action?: string, reason?: string}>}
  */
 async function checkFleet(deckId, options = {}) {
@@ -150,6 +150,7 @@ async function checkFleet(deckId, options = {}) {
     // per-ship thresholds (percent by ship id) for this rotation entry, if any
     repairPerShip: options.repairPerShip,
     useBucket: options.useBucket,
+    bucketRepairMinutes: options.bucketRepairMinutes,
     minFree: options.minFreeSlots,
     onWait: options.onWait,
   })

@@ -247,6 +247,16 @@ const DEFAULTS = {
      */
     useBucket: true,
     /**
+     * Repair-time threshold in minutes, on top of `useBucket`.
+     *
+     * When greater than 0, the choice of bucket vs. natural repair is made per ship by its repair
+     * time: a ship whose repair takes at least this many minutes is finished instantly with a
+     * bucket, while a quicker repair is left to run on the game timer and the run waits for it.
+     * This is the "省桶" lever — short repairs finish on their own, buckets are saved for the long
+     * ones. 0 disables the split and restores the all-or-nothing `useBucket` behaviour.
+     */
+    bucketRepairMinutes: 0,
+    /**
      * Refuse to sortie when fewer than this many ship slots are free.  0 disables the check.
      *
      * A drop that arrives with a full roster is simply lost, and a run farming a particular ship then

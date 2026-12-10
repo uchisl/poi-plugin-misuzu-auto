@@ -496,6 +496,8 @@ class Engine {
                 // per-ship thresholds (percent by ship id), overriding the fleet value
                 repairPerShip: flow.repairPerShip,
                 useBucket: flow.useBucket,
+                // optional time bar: long repairs get a bucket, short ones wait (省桶)
+                bucketRepairMinutes: flow.bucketRepairMinutes,
                 minFreeSlots: flow.minFreeSlots,
               })
             : flow.type === 'quest'
@@ -520,6 +522,8 @@ class Engine {
                     )
                   : null,
                 useSpeedup: flow.useBucket !== false,
+                // optional time bar: long repairs get a bucket, short ones wait (省桶)
+                bucketRepairMinutes: Number(flow.bucketRepairMinutes) || 0,
                 // this task only exists to get an automatically-sortied fleet sailing; it may borrow
                 // the player's fourth dock, but only after slots 1–3 are occupied
                 includeReserve: true,
