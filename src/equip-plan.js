@@ -50,16 +50,60 @@ function equipTypeMapFor(ship) {
 }
 
 /**
+ * The per-ship equipment override from poi's `api_mst_equip_ship` (`const.$equipShip`).
+ *
+ * This is the authority the game itself uses, and it differs from the ship-type default in a way
+ * that matters: 潜水母艦 迅鯨改 has `2: null` (any 中口径主砲), `11: null` (any 水爆), `15: [346,347]`
+ * (only those two 爆雷), while its type's `api_equip_type` says 0 for those types.  Judging by the
+ * type default alone dropped 83 主砲 and more from the picker model, so the predicted list was 61
+ * rows shorter than the game's and every row index was wrong (the 迅鯨 换装 failure).
+ *
+ * Semantics (mirrors poi):
+ *   - ship not in the table        → no override, caller falls back to the type default
+ *   - type key absent              → denied
+ *   - type key null                → any item of that type is allowed
+ *   - type key number[]            → only those equipment master ids are allowed
+ *
+ * @returns {boolean|null} true/false when the override decides, null when there is no override
+ */
+function equipShipOverride(ship, item) {
+  try {
+    const poi = require('./poi')
+    const table = poi.getStore('const.$equipShip')
+    if (!table) return null
+    const shipMstId = Number(ship.api_ship_id) || Number(ship.mstId) || 0
+    if (!shipMstId || !(shipMstId in table)) return null
+    const entry = table[shipMstId] && table[shipMstId].api_equip_type
+    if (!entry) return null
+    const typeEntry = entry[Number(item.equipType)]
+    if (typeEntry === undefined) return false
+    if (typeEntry === null) return true
+    if (Array.isArray(typeEntry)) return typeEntry.includes(Number(item.masterId))
+    return false
+  } catch (_) {
+    return null
+  }
+}
+
+/**
  * Can `ship` mount `item`?
  *
  * `api_equip_type` reports 0 for destroyers/cruisers that can carry landing craft
  * (24), special boats (46), a midget submarine (22), or seaplane bombers/fighters
  * (11/45), so those fall back to the kcwiki ship-name tables.
+ *
+ * The per-ship override (`equipShipOverride`) is consulted first, because it can both grant types
+ * the ship-type default denies and narrow a type to specific equipment — the game shows exactly
+ * what it allows, so the model has to agree with it or the picker rows drift.
  */
 function canMountItem(ship, item) {
   if (!ship || !item) return false
   const equipType = Number(item.equipType) || 0
   if (!equipType) return true
+
+  const override = equipShipOverride(ship, item)
+  if (override !== null) return override
+
   const map = equipTypeMapFor(ship)
   if (equipType === daihatsu.LANDING_CRAFT) {
     return equipment.canMount(map, equipType) || daihatsu.canCarry(ship)
