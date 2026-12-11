@@ -239,15 +239,19 @@ async function goToEquipPage(page) {
       continue
     }
     if (bar.currentPage === page) return { ok: true }
-    const slot = pager.slotForPage(bar, page, layout)
+    // Click the cell positions the frame actually shows: the fixed layout drifts once page numbers
+    // reach two digits, which made "next page" jump an unpredictable number of pages and left the
+    // target unreachable. `readPager` returns the measured centres in `bar.xs`.
+    const xs = bar.xs || layout.xs
+    const slot = pager.slotForPage(bar, page, { ...layout, xs })
     if (slot < 0) {
       const forward = page > bar.currentPage
-      const step = forward ? layout.xs.length - 1 : 0
-      await tap({ gx: layout.xs[step], gy: layout.y }, `装备翻页 → 第 ${bar.leftPage + step} 页`)
+      const step = forward ? xs.length - 1 : 0
+      await tap({ gx: xs[step], gy: layout.y }, `装备翻页 → 第 ${bar.leftPage + step} 页`)
       await pacing.pause(1100)
       continue
     }
-    await tap({ gx: layout.xs[slot], gy: layout.y }, `点装备页码 → 第 ${page} 页`)
+    await tap({ gx: xs[slot], gy: layout.y }, `点装备页码 → 第 ${page} 页`)
     await pacing.pause(1100)
   }
   return { ok: false, reason: `没能翻到装备第 ${page} 页` }

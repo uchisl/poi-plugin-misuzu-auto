@@ -15,6 +15,41 @@ const kohyoteki = require('./data/kohyoteki-ships')
 const seaplane = require('./data/seaplane-ships')
 
 /**
+ * The `api_equip_type` map for a ship's type, or null when it cannot be resolved.
+ *
+ * `canMount` wants the *map* (`const.$shipTypes[stype].api_equip_type`), not a bare ship-type
+ * number.  This used to pass `ship.equipType`, which does not exist on poi's ship record, so
+ * `canMount(undefined, …)` returned true for every type — the picker model then listed the entire
+ * inventory (993 rows, ~100 pages) instead of the ~500 rows the game actually shows for a 潜水母艦,
+ * and every row index was wrong (the measured 迅鯨 failure: expected #324, landed #72).
+ *
+ * Resolved lazily so this module stays testable without poi: the lookup is only attempted when a
+ * caller hands in a live ship record.
+ */
+function equipTypeMapFor(ship) {
+  if (!ship) return null
+  // Some callers hand the map in directly — tests and `liveShipObject`'s fallback put the
+  // `api_equip_type` map on `equipType`, and candidateShips does the same. A bare number here would
+  // be a ship-type id, not a map, so only an object counts.
+  if (ship.equipTypeMap) return ship.equipTypeMap
+  if (ship.equipType && typeof ship.equipType === 'object') return ship.equipType
+  try {
+    const poi = require('./poi')
+    const domain = require('./domain')
+    const masterId = Number(ship.api_ship_id) || Number(ship.mstId) || 0
+    if (!masterId) return null
+    const master = domain.shipMaster(masterId)
+    const stype = master && Number(master.api_stype)
+    if (!stype) return null
+    const types = poi.getStore('const.$shipTypes') || {}
+    const entry = types[stype] || types[String(stype)]
+    return entry && entry.api_equip_type ? entry.api_equip_type : null
+  } catch (_) {
+    return null
+  }
+}
+
+/**
  * Can `ship` mount `item`?
  *
  * `api_equip_type` reports 0 for destroyers/cruisers that can carry landing craft
@@ -25,19 +60,20 @@ function canMountItem(ship, item) {
   if (!ship || !item) return false
   const equipType = Number(item.equipType) || 0
   if (!equipType) return true
+  const map = equipTypeMapFor(ship)
   if (equipType === daihatsu.LANDING_CRAFT) {
-    return equipment.canMount(ship.equipType, equipType) || daihatsu.canCarry(ship)
+    return equipment.canMount(map, equipType) || daihatsu.canCarry(ship)
   }
   if (equipType === daihatsu.SPECIAL_BOAT) {
-    return equipment.canMount(ship.equipType, equipType) || daihatsu.canCarrySpecialBoat(ship)
+    return equipment.canMount(map, equipType) || daihatsu.canCarrySpecialBoat(ship)
   }
   if (equipType === kohyoteki.KOHYOTEKI_TYPE) {
-    return equipment.canMount(ship.equipType, equipType) || kohyoteki.canCarry(ship)
+    return equipment.canMount(map, equipType) || kohyoteki.canCarry(ship)
   }
   if (equipType === seaplane.SEAPLANE_BOMBER_TYPE || equipType === seaplane.SEAPLANE_FIGHTER_TYPE) {
-    return equipment.canMount(ship.equipType, equipType) || seaplane.canCarry(ship)
+    return equipment.canMount(map, equipType) || seaplane.canCarry(ship)
   }
-  return equipment.canMount(ship.equipType, equipType)
+  return equipment.canMount(map, equipType)
 }
 
 /** Normalize one ship's desired equipment array into `{ masterId, instanceId }` entries. */

@@ -461,9 +461,19 @@ async function detectFormationScreen() {
 
 /** Walk from the port into the 編成 screen. */
 async function goToFormation(maxSteps = 4) {
+  const expeditionFlow = require('./expedition-flow')
   for (let i = 0; i < maxSteps; i += 1) {
     const state = await detectFormationScreen()
     if (state.screen === 'formation') return { ok: true }
+    // The 編成 button only exists on the port.  If some other screen is showing — the 改装 screen
+    // after a failed equipment change is the measured case — (300,200) is a different button and
+    // pressing it did nothing, four times, then "没有进入编成界面".  Go home first, like goToDock.
+    const screen = expeditionFlow.apiScreen().screen
+    if (screen !== 'port' && screen !== 'formation') {
+      await expeditionFlow.returnToPort().catch(() => {})
+      await pacing.pause(1000)
+      continue
+    }
     // 編成 is the second button of the port's bottom bar; the position is fixed
     await tap(FORMATION_UI.portEntry, '母港「編成」')
     await pacing.pause(2500)

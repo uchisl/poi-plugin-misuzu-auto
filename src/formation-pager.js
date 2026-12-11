@@ -343,6 +343,106 @@ function glyphOf(image, cut) {
   return resample(normalise(tight), GLYPH_W, GLYPH_H)
 }
 /**
+ * Locate the five pager cells from the frame itself.
+ *
+ * The fixed `xs` assume every page number is one digit wide.  The moment the bar shows 10+ the
+ * cells widen and the row shifts, so a click on the old coordinate lands a cell or two off — the
+ * measured 迅鯨 failure: targeting page 36 by its stale x selected page 34's neighbour, and every
+ * "next page" press advanced by an unpredictable amount.  This scans the pager band for digit ink,
+ * merges the two glyphs of a two-digit number, fills in the highlighted cell (its digit is white on
+ * teal, so it carries no dark ink), and returns five evenly spaced centres derived from what is
+ * actually drawn.
+ *
+ * @param {object} frame captured game frame ({width,height,data} RGBA)
+ * @param {{xs: number[], cellHalfW: number, cellTop: number, cellH: number}} [layout]
+ * @returns {number[]|null} five cell centres, or null when the band cannot be read
+ */
+function detectCellCenters(frame, layout) {
+  const geo = layout || PAGER
+  if (!frame || !frame.data || !frame.width) return null
+  const W = frame.width
+  const y0 = geo.cellTop
+  const y1 = Math.min(frame.height, geo.cellTop + geo.cellH)
+  if (y1 <= y0) return null
+  const searchLeft = Math.max(0, geo.xs[0] - geo.cellHalfW - 24)
+  const searchRight = Math.min(W - 1, geo.xs[geo.xs.length - 1] + geo.cellHalfW + 90)
+  if (searchRight - searchLeft < 60) return null
+
+  const cols = new Array(W).fill(0)
+  for (let x = searchLeft; x <= searchRight; x += 1) {
+    let dark = 0
+    for (let y = y0; y < y1; y += 1) {
+      const i = (y * W + x) * 4
+      const lum = 0.299 * frame.data[i] + 0.587 * frame.data[i + 1] + 0.114 * frame.data[i + 2]
+      if (lum < 110) dark += 1
+    }
+    cols[x] = dark
+  }
+
+  const runs = []
+  let inRun = false
+  let start = 0
+  for (let x = searchLeft; x <= searchRight; x += 1) {
+    if (cols[x] >= 1) {
+      if (!inRun) {
+        inRun = true
+        start = x
+      }
+    } else if (inRun) {
+      inRun = false
+      if (x - start >= 3) runs.push([start, x - 1])
+    }
+  }
+  if (inRun) runs.push([start, searchRight])
+  if (runs.length < 2) return null
+
+  // Merge the glyphs of a multi-digit number: "11" is two 1s ~16px apart, "12" a 1 and a 2. The
+  // gap inside a number (≤16px) is far smaller than a cell gap (~52px), so 22 separates them
+  // cleanly. A threshold of 7 was too tight — every two-digit page split into two runs, the count
+  // came out wrong, and detection gave up and fell back to the drifting fixed coordinates.
+  const merged = []
+  for (const r of runs) {
+    const last = merged[merged.length - 1]
+    if (last && r[0] - last[1] <= 22) last[1] = r[1]
+    else merged.push([r[0], r[1]])
+  }
+  let centers = merged.map(r => Math.round((r[0] + r[1]) / 2))
+  if (centers.length < 2) return null
+
+  const medianStep = list => {
+    const gaps = []
+    for (let i = 1; i < list.length; i += 1) gaps.push(list[i] - list[i - 1])
+    gaps.sort((a, b) => a - b)
+    return gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0
+  }
+  let step = medianStep(centers)
+  if (!(step >= 24 && step <= 90)) return null
+
+  // A highlighted cell draws a white digit, so it leaves no dark run — it is a missing centre, seen
+  // as a gap about twice the normal step.  Fill it back in so the five cells stay aligned.
+  if (centers.length === 4) {
+    let maxGap = 0
+    let maxAt = 0
+    for (let i = 1; i < centers.length; i += 1) {
+      const g = centers[i] - centers[i - 1]
+      if (g > maxGap) {
+        maxGap = g
+        maxAt = i
+      }
+    }
+    if (maxGap > step * 1.6) {
+      centers.splice(maxAt, 0, Math.round((centers[maxAt - 1] + centers[maxAt]) / 2))
+      step = medianStep(centers)
+    }
+  }
+  if (centers.length !== 5) return null
+
+  // rebuild five exactly-even centres from the measured left edge and step
+  const left = centers[0]
+  return [0, 1, 2, 3, 4].map(i => Math.round(left + i * step))
+}
+
+/**
  * Read the whole pager.
  *
  * The five numbers are consecutive, and that property repairs a bad read: a digit drawn
@@ -351,14 +451,19 @@ function glyphOf(image, cut) {
  * start value that explains the most cells is chosen, and any disagreeing cell is
  * replaced by its predicted value.  One uncertain digit stops being a failure.
  *
+ * Cell geometry comes from `detectCellCenters` when the frame allows it, because the fixed `xs`
+ * drift once page numbers reach two digits; the fixed layout is the fallback.
+ *
  * @param {object} frame captured game frame
  * @param {{xs: number[], cellHalfW: number, cellTop: number, cellH: number}} [layout]
  *   geometry override; the ship picker's is the default
- * @returns {{cells: number[], currentSlot: number, currentPage: number, leftPage: number}|null}
+ * @returns {{cells: number[], currentSlot: number, currentPage: number, leftPage: number, xs?: number[]}|null}
  */
 function readPager(frame, layout) {
-  const geo = layout || PAGER
+  const base = layout || PAGER
   if (!frame || !loadDigits()) return null
+  const detected = detectCellCenters(frame, base)
+  const geo = detected ? { ...base, xs: detected } : base
   const raw = []
   let currentSlot = -1
   for (let slot = 0; slot < geo.xs.length; slot += 1) {
@@ -382,11 +487,11 @@ function readPager(frame, layout) {
       leftPage = start
     }
   }
-  if (!bestSupport) return { cells: raw, currentSlot, currentPage: 0, leftPage: 0 }
+  if (!bestSupport) return { cells: raw, currentSlot, currentPage: 0, leftPage: 0, xs: geo.xs }
 
   const cells = raw.map((_value, i) => leftPage + i)
   const currentPage = currentSlot >= 0 ? leftPage + currentSlot : 0
-  return { cells, currentSlot, currentPage, leftPage, raw }
+  return { cells, currentSlot, currentPage, leftPage, raw, xs: geo.xs }
 }
 
 /**
@@ -401,4 +506,4 @@ function slotForPage(pager, targetPage, layout) {
   return slot >= 0 && slot < geo.xs.length ? slot : -1
 }
 
-module.exports = { PAGER, loadDigits, readPager, readCell, cellImage, tightToInk, normalise, resample, glyphOf, GLYPH_W, GLYPH_H, slotForPage, isHighlighted }
+module.exports = { PAGER, loadDigits, readPager, readCell, cellImage, detectCellCenters, tightToInk, normalise, resample, glyphOf, GLYPH_W, GLYPH_H, slotForPage, isHighlighted }
