@@ -267,4 +267,67 @@ test('seaplane bomber/fighter (11/45) use the kcwiki exception list too', () => 
   assert.strictEqual(equipPlan.canMountItem(kuma, late), false, 'a plain 球磨改 cannot')
 })
 
+console.log('the per-ship equipability override (const.$equipShip)')
+test('the override grants a type the ship-type default denies', () => {
+  // 潜水母艦 迅鯨改: the type default says 2 (中口径主砲) = 0, but api_mst_equip_ship says
+  // `2: null` — any 中口径主砲.  Judging by the type default alone dropped ~100 rows from the
+  // picker model, which put every target 10 pages early and made 换装 click the wrong row.
+  const store = { 'const.$equipShip': { 639: { api_equip_type: { 2: null, 15: [346, 347] } } } }
+  const poiStub = require('../src/poi')
+  const original = poiStub.getStore
+  poiStub.getStore = name => store[name] || {}
+  try {
+    const jingei = makeShip(12094, '迅鯨改', [-1, -1, -1], {
+      stype: 20,
+      equipType: { 1: 0, 2: 0, 5: 1, 15: 0 },
+    })
+    jingei.mstId = 639
+    assert.strictEqual(
+      equipPlan.canMountItem(jingei, { equipType: 2, masterId: 4 }),
+      true,
+      'any 中口径主砲 is allowed by the override',
+    )
+    assert.strictEqual(
+      equipPlan.canMountItem(jingei, { equipType: 15, masterId: 346 }),
+      true,
+      'a listed 爆雷 is allowed',
+    )
+    assert.strictEqual(
+      equipPlan.canMountItem(jingei, { equipType: 15, masterId: 999 }),
+      false,
+      'an unlisted 爆雷 is denied',
+    )
+    assert.strictEqual(
+      equipPlan.canMountItem(jingei, { equipType: 3, masterId: 7 }),
+      false,
+      'a type the override never mentions is denied',
+    )
+  } finally {
+    poiStub.getStore = original
+  }
+})
+
+test('the master id is resolved from the roster when the record only has the instance id', () => {
+  // domain.candidateShips() used to drop the master id, so `equipShipOverride` looked up key 0,
+  // found nothing and silently fell back to the ship-type default — the model then listed 464 rows
+  // where the game shows 579, and the flow clicked page 36 for an item on page 46.
+  const store = { 'const.$equipShip': { 639: { api_equip_type: { 2: null } } } }
+  const poiStub = require('../src/poi')
+  const originalStore = poiStub.getStore
+  const originalShips = poiStub.getShips
+  poiStub.getStore = name => store[name] || {}
+  poiStub.getShips = () => ({ 12094: { api_id: 12094, api_ship_id: 639 } })
+  try {
+    const bare = makeShip(12094, '迅鯨改', [-1, -1, -1], { stype: 20, equipType: { 1: 0, 2: 0 } })
+    assert.strictEqual(
+      equipPlan.canMountItem(bare, { equipType: 2, masterId: 4 }),
+      true,
+      'the roster fills in the missing master id',
+    )
+  } finally {
+    poiStub.getStore = originalStore
+    poiStub.getShips = originalShips
+  }
+})
+
 console.log(`\n${passed} tests passed`)

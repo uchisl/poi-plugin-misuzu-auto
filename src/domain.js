@@ -266,6 +266,12 @@ function candidateShips() {
     const slotIds = (ship.api_slot || []).filter(id => Number(id) > 0)
     out.push({
       id: Number(ship.api_id),
+      // The master id has to travel with the ship record: `const.$equipShip` (the game's own
+      // per-ship equipability table) is keyed by it, and without it the equipment model silently
+      // fell back to the ship-type default — 100 extra rows in 迅鯨改's picker, which is exactly
+      // the offset that made the 换装 click land on the wrong equipment.
+      mstId: Number(ship.api_ship_id) || 0,
+      api_ship_id: Number(ship.api_ship_id) || 0,
       name: (master && master.api_name) || ship.api_name || `#${ship.api_id}`,
       // The reading of the ship's name, which is what identifies the *hull*: it survives refits and
       // renames, where both the name and the master id change.  初霜 / 初霜改 / 初霜改二 all read

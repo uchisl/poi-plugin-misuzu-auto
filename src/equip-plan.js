@@ -26,6 +26,30 @@ const seaplane = require('./data/seaplane-ships')
  * Resolved lazily so this module stays testable without poi: the lookup is only attempted when a
  * caller hands in a live ship record.
  */
+/**
+ * The ship's master id (`api_mst_ship.id`), however the caller's record happens to carry it.
+ *
+ * `const.$equipShip` is keyed by this, so getting it wrong silently disables the override.  Ship
+ * records reach this module in several shapes — poi's raw record (`api_ship_id`), the domain
+ * projection (`mstId`), and callers that only have the instance id — so fall back to the live
+ * roster instead of giving up.
+ */
+function resolveShipMasterId(ship) {
+  if (!ship) return 0
+  const direct = Number(ship.api_ship_id) || Number(ship.mstId) || Number(ship.masterId) || 0
+  if (direct) return direct
+  const instanceId = Number(ship.id) || 0
+  if (!instanceId) return 0
+  try {
+    const poi = require('./poi')
+    const ships = poi.getShips() || {}
+    const raw = ships[instanceId] || ships[String(instanceId)]
+    return raw ? Number(raw.api_ship_id) || 0 : 0
+  } catch (_) {
+    return 0
+  }
+}
+
 function equipTypeMapFor(ship) {
   if (!ship) return null
   // Some callers hand the map in directly — tests and `liveShipObject`'s fallback put the
@@ -36,7 +60,7 @@ function equipTypeMapFor(ship) {
   try {
     const poi = require('./poi')
     const domain = require('./domain')
-    const masterId = Number(ship.api_ship_id) || Number(ship.mstId) || 0
+    const masterId = resolveShipMasterId(ship)
     if (!masterId) return null
     const master = domain.shipMaster(masterId)
     const stype = master && Number(master.api_stype)
@@ -71,7 +95,7 @@ function equipShipOverride(ship, item) {
     const poi = require('./poi')
     const table = poi.getStore('const.$equipShip')
     if (!table) return null
-    const shipMstId = Number(ship.api_ship_id) || Number(ship.mstId) || 0
+    const shipMstId = resolveShipMasterId(ship)
     if (!shipMstId || !(shipMstId in table)) return null
     const entry = table[shipMstId] && table[shipMstId].api_equip_type
     if (!entry) return null
