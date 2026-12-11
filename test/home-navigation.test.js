@@ -178,4 +178,26 @@ test('any activity restarts the idle clock', () => {
   assert.match(engineSrc2, /this\.idleSince = 0\n\n    const proposal/)
   assert.match(engineSrc2, /if \(!this\.idleSince\) this\.idleSince = Date\.now\(\)/)
 })
+console.log('clearing port overlays never taps another screen')
+test('it refuses to tap when the port is not the screen that is showing', () => {
+  // `portIsShowing()` is false both when another screen is up and when a report covers the port, so
+  // the old code assumed the report and tapped (900,430) — the middle of the screen.  On 編成 that
+  // is the roster list: measured four blind taps per call while composing a fleet, which ate the
+  // navigation and ended the cycle on 「进出撃后状态没有刷新」 with a 60s cooldown.
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function clearPortOverlays')
+  const body = src.slice(at, at + 2200)
+  assert.match(body, /apiScreen\(\)\.screen !== 'port'/, 'the API announcement separates the two cases')
+  assert.match(body, /skipped: true/, 'and the skip is reported, not silent')
+})
+
+test('a stale screen signal is not evidence that something is in the way', () => {
+  // `apiScreen()` answers `unknown` once no packet has arrived for three minutes.  Reading that as
+  // "not the port, therefore covered" is what produced the blind taps above.
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const at = src.indexOf('async function clearPortOverlays')
+  const body = src.slice(at, at + 2200)
+  assert.doesNotMatch(body, /const covering = home \? /, 'the old ternary is gone')
+})
+
 console.log(`\n${passed} tests passed`)

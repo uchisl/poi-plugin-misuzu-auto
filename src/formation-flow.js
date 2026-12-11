@@ -465,16 +465,21 @@ async function goToFormation(maxSteps = 4) {
   for (let i = 0; i < maxSteps; i += 1) {
     const state = await detectFormationScreen()
     if (state.screen === 'formation') return { ok: true }
-    // The 編成 button only exists on the port.  If some other screen is showing — the 改装 screen
-    // after a failed equipment change is the measured case — (300,200) is a different button and
-    // pressing it did nothing, four times, then "没有进入编成界面".  Go home first, like goToDock.
-    const screen = expeditionFlow.apiScreen().screen
-    if (screen !== 'port' && screen !== 'formation') {
-      await expeditionFlow.returnToPort().catch(() => {})
+    // The 編成 button only exists on the port, so any other screen has to be left first.
+    //
+    // "Home" is decided by the port template, not by the API-derived screen.  `apiScreen()`
+    // answers `unknown` whenever no screen-changing packet has arrived recently — a fresh
+    // reload, a long 遠征 wait, a sortie that ended a few minutes ago — and treating `unknown`
+    // as "not the port" made this loop call `returnToPort()` four times and never press 編成 at
+    // all.  Measured: 「编成失败：没有进入编成界面」 every ~7s with no 「母港「編成」」 entry
+    // anywhere in the click audit trail, while (300,200) was opening 編成 correctly by hand.
+    // `portIsShowing()` is the check `returnToPort()` itself trusts, so ask it directly.
+    if (!(await expeditionFlow.portIsShowing())) {
+      await expeditionFlow.returnToPort().catch(() => ({}))
       await pacing.pause(1000)
-      continue
     }
-    // 編成 is the second button of the port's bottom bar; the position is fixed
+    // Always press: going home is a precondition, not the goal, and a failed returnToPort must
+    // not turn this loop into a silent no-op again.
     await tap(FORMATION_UI.portEntry, '母港「編成」')
     await pacing.pause(2500)
   }

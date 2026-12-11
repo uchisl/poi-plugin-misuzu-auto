@@ -119,9 +119,35 @@ test('goToFormation goes home first when another screen is showing', () => {
   // loop pressed nothing four times and reported "没有进入编成界面"
   const src = require('fs').readFileSync(path.join(SRC, 'formation-flow.js'), 'utf8')
   const at = src.indexOf('async function goToFormation')
-  const body = src.slice(at, at + 900)
-  assert.match(body, /apiScreen\(\)\.screen/, 'it checks the current screen')
-  assert.match(body, /returnToPort\(\)/, 'and returns to port before pressing 編成')
+  const body = src.slice(at, at + 1600)
+  assert.match(body, /returnToPort\(\)/, 'it returns to port before pressing 編成')
+})
+
+test('goToFormation decides "home" from the port template, not from the API screen', () => {
+  // `apiScreen()` answers `unknown` whenever no screen packet arrived recently (fresh reload, a
+  // long 遠征 wait).  Treating that as "not the port" made the loop call returnToPort four times
+  // and never press 編成 — measured as 「编成失败：没有进入编成界面」 every ~7s, with no
+  // 「母港「編成」」 click in the audit trail at all.
+  const src = require('fs').readFileSync(path.join(SRC, 'formation-flow.js'), 'utf8')
+  const at = src.indexOf('async function goToFormation')
+  const body = src.slice(at, at + 1600)
+  assert.match(body, /portIsShowing\(\)/, 'it asks the port template')
+  assert.doesNotMatch(body, /apiScreen\(\)\.screen/, 'and no longer gates the press on the API screen')
+})
+
+test('goToFormation always presses 編成, even when going home failed', () => {
+  // Going home is a precondition, not the goal.  An unconditional press is what keeps a failed
+  // returnToPort from turning the loop into a silent no-op.
+  const src = require('fs').readFileSync(path.join(SRC, 'formation-flow.js'), 'utf8')
+  const at = src.indexOf('async function goToFormation')
+  const body = src.slice(at, at + 1600)
+  const tapAt = body.indexOf("tap(FORMATION_UI.portEntry")
+  assert.ok(tapAt > 0, 'it presses 編成')
+  const between = body.slice(0, tapAt)
+  const lastIf = between.lastIndexOf('if (')
+  assert.ok(lastIf >= 0, 'there is a guard before the press')
+  const guard = between.slice(lastIf)
+  assert.doesNotMatch(guard, /continue/, 'and the guard does not skip the press')
 })
 
 console.log(`\n${passed} tests passed`)

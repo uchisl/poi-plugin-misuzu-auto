@@ -1587,8 +1587,20 @@ async function clearPortOverlays(options = {}) {
   //     artwork beside the buttons, which the player confirmed is harmless.
   if (!options.knownCovered) {
     const home = await portIsShowing().catch(() => false)
-    const covering = home ? await reportOverlayUp().catch(() => false) : true
-    if (home && !covering) return { taps: 0, ok: true }
+    if (home) {
+      const covering = await reportOverlayUp().catch(() => false)
+      if (!covering) return { taps: 0, ok: true }
+    } else if (apiScreen().screen !== 'port') {
+      // Not the port — so there is no port overlay here to clear, and REPORT_TAP is not blank
+      // artwork on any other screen: on 編成 (900,430) is the roster list, on the sortie menu it
+      // is the map list.  The old code read "the port's buttons are not visible" as "a report is
+      // covering the port" and tapped four times per call, measured while the 編成 screen was up:
+      // it ate the navigation, the 出撃 refresh found nothing, and the cycle died on
+      // 「进出撃后状态没有刷新」 with a 60s cooldown.  A stale API signal lands here too — "don't
+      // know where we are" is not evidence that something is in the way.
+      return { taps: 0, ok: false, skipped: true, reason: 'not-port' }
+    }
+    // announced `port` but its buttons are hidden: that *is* a report covering the port.
   }
   let taps = 0
   for (let i = 0; i < tries; i += 1) {
