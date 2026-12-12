@@ -63,10 +63,13 @@ stub('quest-data.js', {
 })
 stub('settings.js', { settings: { get: () => ({ master: false }) } })
 let refreshCalls = 0
+let leaveCalls = 0
 // __freshQuests / __tabQuests let one test hand the flow an exact board — the stub below is
 // call-count based, which cannot express "this quest is simply not there".
+// __questOpen answers `screenOpen()`: true means 任務 is up and a step may reuse it.
 global.__freshQuests = null
 global.__tabQuests = null
+global.__questOpen = false
 stub('quest-flow.js', {
   refreshQuestList: async () => {
     refreshCalls += 1
@@ -84,7 +87,11 @@ stub('quest-flow.js', {
       ],
     }
   },
-  leaveQuestScreen: async () => {},
+  leaveQuestScreen: async () => {
+    leaveCalls += 1
+    global.__questOpen = false
+  },
+  screenOpen: () => Boolean(global.__questOpen),
   locate: () => ({ tab: 'daily' }),
   readTab: async () => ({
     ok: true,
@@ -444,6 +451,34 @@ test('the sort header uses the measured NEW-cycle point (870,154)', () => {
   assert.deepStrictEqual(factory.UI.scrap.sort, { gx: 870, gy: 154 })
 })
 
+console.log('scrap rows')
+test('no 解体 row point lands on the 「全選択」 header checkbox', () => {
+  // Live 01:19, the player's report: 「解体任务 解体两个 为什么解体一页」.  The old rowYs[0] was 163,
+  // four pixels above the first row (209) and exactly on the header checkbox, which selects all ten
+  // rows — so 「解体 2 艘」 scrapped a page and still logged 「已解体最新 2 艘」.
+  const rows = factory.UI.scrap.rowYs
+  const header = factory.UI.scrap.selectAll
+  for (const gy of rows) {
+    assert.ok(Math.abs(gy - header.gy) > 8, `row y=${gy} 与「全選択」(${header.gy}) 重叠`)
+  }
+  // Measured on the live screen: checkboxes 44.4 px apart, first row at 209.
+  assert.strictEqual(rows[0], 209, 'the first row is the first row, not the header')
+  for (let i = 1; i < rows.length; i += 1) {
+    const gap = rows[i] - rows[i - 1]
+    assert.ok(gap >= 40 && gap <= 49, `第 ${i + 1} 行间距 ${gap} 不在 40–49 之间`)
+  }
+})
+
+test('scrapNewest refuses to run if a row point overlaps the header checkbox', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const fn = src.slice(src.indexOf('async function scrapNewest'), src.indexOf('高速建造 every dock'))
+  assert.match(fn, /onSelectAll/, 'the overlap is checked before any press')
+  assert.match(fn, /拒绝执行/, 'and refuses instead of scrapping a page')
+  // The number that actually left is compared with the number asked for.
+  assert.match(fn, /scrapped: gone/, 'the real count is reported back')
+  assert.match(fn, /解体数量不对/, 'a mismatch is a warning, not a silent success')
+})
+
 console.log('receive calibration')
 test('receive points are the measured ship / GET tag centers', () => {
   // Measured on the live 1200x720 screen: dock1 ship (933,290), dock2 GET tag (935,384).
@@ -453,12 +488,28 @@ test('receive points are the measured ship / GET tag centers', () => {
 
 test('receive clears the new-ship acquisition popup before continuing', () => {
   const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
-  const fn = src.slice(src.indexOf('async function receiveCompleted'), src.indexOf('/** 解体'))
+  const fn = src.slice(src.indexOf('async function collectOne'), src.indexOf('/** 解体'))
   // dismiss the 新舰娘获得 popup at the factory point, not the irrelevant 満船位 bubble
   assert.match(fn, /tap\(UI\.dismissPopup, '清除新舰娘获得弹窗'\)/)
-  assert.match(fn, /dockStates\(\)\[index\] === 'complete'\)/)
+  assert.match(fn, /dockStates\(\)\[index\] !== 'complete'/, 'the dock state is what decides')
   // every finished dock is collected, keyed off api_state 3
   assert.match(fn, /before\[i\] === 'complete'/)
+})
+
+test('a press swallowed by the previous ship’s acquisition page is retried once', () => {
+  // Live 01:15: dock 1's 大潮 GET page is a full-screen hit area and the client paints it with a
+  // delay — it ate the dock 2 press, and the step failed with 「渠 2 收取后仍是建造完了」 while the
+  // dock was fine.  The retry at 01:17, after the page had been cleared, collected it first try.
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const fn = src.slice(src.indexOf('async function collectOne'), src.indexOf('/** 解体'))
+  assert.match(fn, /attempt <= 2/, 'one retry, not an endless loop')
+  assert.match(fn, /重试 \$\{attempt\}\/2/, 'the retry is visible in the audit trail')
+  // The page is cleared *before* the press too, so the second dock never sends a press into it.
+  const receive = fn.slice(fn.indexOf('async function receiveCompleted'))
+  assert.ok(
+    receive.indexOf('收取前清除获得弹窗') < receive.indexOf('collectOne(index'),
+    'the popup is cleared before the press, not only after it',
+  )
 })
 
 test('a completed dock resumes FD4 at the receive step, not another build', () => {
@@ -550,6 +601,64 @@ test('an Fd that is gone from the board is skipped, and the chain still reaches 
     global.__freshQuests = null
     global.__tabQuests = null
   }
+  }),
+)
+
+test('consecutive quest steps share one visit to 任務', () =>
+  // The player's complaint: 「为什么一直进任务界面 不能一次性做完再去么」.  Measured 01:12–01:14 the
+  // chain opened 任務 and went back to the port four times in a row (提交 FD1 → 接取 FD2 → 接取 FD3
+  // → 接取 FD4) for what is one pass over the list.  Deferred for the same reason as the test above.
+  Promise.all(pending.slice()).then(async () => {
+    // The cached board still lists #606 (its `seen` copy lags); the client's real list does not.
+    // That mismatch is exactly the live situation the skip was written for.
+    global.__quests = [
+      { no: 605, state: 3, type: 1 },
+      { no: 606, state: 3, type: 1 },
+      { no: 607, state: 3, type: 1 },
+      { no: 608, state: 1, type: 1 },
+    ]
+    global.__freshQuests = null
+    global.__tabQuests = [
+      { no: 605, state: 3, type: 1 },
+      { no: 607, state: 3, type: 1 },
+      { no: 608, state: 1, type: 1 },
+    ]
+    global.__questOpen = true
+    refreshCalls = 0
+    leaveCalls = 0
+    factory.reset()
+    try {
+      // fd1-claim → fd2-accept (#606 gone) → fd3-accept (#607 達成, submitted here)
+      const a = await factory.runStep({ manual: true })
+      assert.strictEqual(a.step, 'fd1-claim')
+      // 1 = `resume()`'s own refresh, which has to happen before the stage can be decided.
+      assert.strictEqual(refreshCalls, 1, 'the claim itself reuses the open screen')
+      assert.strictEqual(leaveCalls, 0, 'and it stays open: the next step needs it too')
+
+      const b = await factory.runStep({ manual: true })
+      assert.strictEqual(b.step, 'fd2-accept')
+      assert.strictEqual(b.skipped, 'collected')
+      assert.strictEqual(refreshCalls, 1, 'still no second visit')
+      assert.strictEqual(leaveCalls, 0, 'a skipped Fd keeps the screen: the next Fd needs it')
+
+      const c = await factory.runStep({ manual: true })
+      assert.strictEqual(c.step, 'fd3-accept')
+      assert.strictEqual(c.skipped, 'collected')
+      assert.strictEqual(refreshCalls, 1, 'four quest steps, one visit')
+      assert.strictEqual(leaveCalls, 0, 'and FD4 is accepted in the same visit')
+
+      const d = await factory.runStep({ manual: true })
+      assert.strictEqual(d.step, 'fd4-accept')
+      assert.strictEqual(refreshCalls, 1, 'four quest steps, one visit')
+      // fd4-build1 is next and that needs 工廠, so this is where the visit ends.
+      assert.strictEqual(leaveCalls, 1, 'left exactly once, at the end of the run')
+      assert.strictEqual(global.__questOpen, false)
+      assert.strictEqual(factory.progress().step, 'fd4-build1')
+    } finally {
+      global.__freshQuests = null
+      global.__tabQuests = null
+      global.__questOpen = false
+    }
   }),
 )
 

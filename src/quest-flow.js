@@ -66,6 +66,25 @@ async function tap(point, label) {
 /** The last quest-list response seen, cached so a tab read is not paid twice. */
 let lastList = null
 
+/** When the screen was last left, so `screenOpen()` can tell "listed" from "still listed". */
+let leftAt = 0
+
+/**
+ * Is the 任務 screen up right now, with a list we can act on?
+ *
+ * The list packet is the proof (nothing else announces the screen), and a leave since then
+ * invalidates it.  Callers use this to *reuse* an open screen instead of navigating out to the port
+ * and back in — the player's complaint: 「为什么一直进任务界面 不能一次性做完再去么」.
+ *
+ * Deliberately conservative: a screen another flow opened and left reports closed, and the caller
+ * pays for a normal visit.
+ *
+ * @returns {boolean}
+ */
+function screenOpen() {
+  return Boolean(lastList && lastList.quests && lastList.quests.length && lastList.at > leftAt)
+}
+
 /**
  * Remember every quest list the client reports.
  *
@@ -703,6 +722,7 @@ async function acceptQuest(quest, index, options = {}) {
 async function leaveQuestScreen() {
   try {
     await tap(questUi.QUEST_HOME, '任务页「母港」')
+    leftAt = Date.now()
     await pacing.pause(1500)
     const flow = require('./expedition-flow')
     // the port is the proof, not the click
@@ -885,5 +905,6 @@ module.exports = {
   waitForQuestState,
   locate,
   leaveQuestScreen,
+  screenOpen,
   runOne,
 }

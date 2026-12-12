@@ -68,9 +68,17 @@ const UI = {
   scrap: {
     /** sort header (▽Lv / 艦種 / NEW), cycles on each press. */
     sort: { gx: 870, gy: 154 },
-    selectAll: { gx: 278, gy: 163 },
+    /**
+     * The checkbox in the list header — 「このページを全選択」.  One press selects all ten rows.
+     *
+     * It sits at almost the same spot as the first row's checkbox, which is how FD5 (「解体 2 艘」)
+     * scrapped a whole page at 01:19: the old `rowYs[0]` was 163, four pixels above the first row
+     * (209) and right on this one.  `scrapNewest` now refuses to run if any row point is near it.
+     */
+    selectAll: { gx: 274, gy: 167 },
     rowX: 278,
-    rowYs: [163, 211, 260, 309, 358, 406, 455, 504, 553, 601],
+    /** Row checkboxes measured on the live 解体 screen: 44.4 px apart, the first row at 209. */
+    rowYs: [209, 253, 298, 342, 387, 431, 476, 520, 564, 609],
     confirm: { gx: 1044, gy: 645 },
     dialogTap: { gx: 600, gy: 600 },
   },
@@ -526,6 +534,51 @@ async function construct(options = {}) {
  * the ship collects it.  Without this step `construct()` finds no free dock and FD4 stalls
  * before its last two builds.  Verified per dock by state flipping 3 → 0.
  */
+/**
+ * Press one dock's 受け取る / GET! and verify the dock really emptied.
+ *
+ * The press is retried once.  Collecting a ship raises the full-screen 「新しい艦娘が仲間になりました」
+ * page, which is a single hit area and swallows whatever is pressed next; the client paints it with
+ * a delay, so a press sent in that window is eaten whole.  Measured live 01:15: dock 1's 大潮 page
+ * appeared right after the dismiss and ate the dock 2 press, and the step failed with
+ * 「渠 2 收取后仍是建造完了」 while the dock itself was fine — the retry at 01:17 (after the page had
+ * been cleared) collected it on the first press.
+ */
+async function collectOne(index, timeoutMs) {
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const response = poi.onceResponse(
+      detail => detail && detail.path && detail.path.endsWith('api_req_kousyou/getship'),
+      timeoutMs,
+    )
+    response.catch(() => {})
+    // eslint-disable-next-line no-await-in-loop
+    await tap(
+      UI.receive[index] || UI.receive[0],
+      `收取建造渠 ${index + 1} 舰娘${attempt > 1 ? `（重试 ${attempt}/2）` : ''}`,
+    )
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await response
+    } catch (_) {
+      // The state check below is authoritative; some clients answer with an extra shop列表
+      // packet and the getship path is missed.  Fall through to the state verification.
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(900)
+    // eslint-disable-next-line no-await-in-loop
+    if (dockStates()[index] !== 'complete') return { ok: true }
+    if (attempt === 1) {
+      // Still 完了, so the press was swallowed.  Clear the page and try the same dock again.
+      // eslint-disable-next-line no-await-in-loop
+      await tap(UI.dismissPopup, `清除获得弹窗后重试收取渠 ${index + 1}`)
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(700)
+    }
+  }
+  return { ok: false, reason: `渠 ${index + 1} 收取后仍是建造完了` }
+}
+
 async function receiveCompleted(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 15000
   const entered = await goToFactory()
@@ -537,27 +590,15 @@ async function receiveCompleted(options = {}) {
   }
   if (!targets.length) return { ok: true, skipped: 'nothing-complete' }
   for (const index of targets) {
+    // Clear the previous ship's acquisition page *before* the press as well as after it: the page
+    // is one big hit area, and leaving it up is what ate the second dock's press.
     // eslint-disable-next-line no-await-in-loop
-    const response = poi.onceResponse(
-      detail => detail && detail.path && detail.path.endsWith('api_req_kousyou/getship'),
-      timeoutMs,
-    )
-    response.catch(() => {})
+    await tap(UI.dismissPopup, '收取前清除获得弹窗')
     // eslint-disable-next-line no-await-in-loop
-    await tap(UI.receive[index] || UI.receive[0], `收取建造渠 ${index + 1} 舰娘`)
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      await response
-    } catch (_) {
-      // The state check below is authoritative; some clients answer with an extra shop列表
-      // packet and the getship path is missed.  Fall through to the state verification.
-    }
+    await pacing.pause(600)
     // eslint-disable-next-line no-await-in-loop
-    await pacing.pause(900)
-    // eslint-disable-next-line no-await-in-loop
-    if (dockStates()[index] === 'complete') {
-      return { ok: false, reason: `渠 ${index + 1} 收取后仍是建造完了` }
-    }
+    const collected = await collectOne(index, timeoutMs)
+    if (!collected.ok) return collected
     // Receiving a ship raises the 「新しい艦娘が仲間になりました」 acquisition popup, which
     // covers the dock buttons.  Dismiss it with the factory popup point before the next
     // 受け取る / 選択 press, or a later click lands on the popup instead of the dock.
@@ -626,6 +667,11 @@ async function ensureNewSort() {
 async function scrapNewest(count, options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 20000
   const n = Math.max(1, Math.min(10, Number(count) || 2))
+  // Refuse to run if a row point sits on the header checkbox: one press there selects the whole
+  // page, and 「解体 2 艘」 would scrap ten.  Measured 01:19: the old rowYs[0] was 163, four pixels
+  // above the first row (209) and right on 「全選択」 — the player watched a whole page disappear.
+  const onSelectAll = UI.scrap.rowYs.some(gy => Math.abs(gy - UI.scrap.selectAll.gy) <= 8)
+  if (onSelectAll) return { ok: false, reason: '解体行坐标落在「全選択」上，拒绝执行' }
   const entered = await goToFactory()
   if (!entered.ok) return entered
   await tap(UI.hub.scrapShips, '「解体」')
@@ -634,6 +680,7 @@ async function scrapNewest(count, options = {}) {
   const sort = await ensureNewSort()
   if (!sort.ok) return sort
   await pacing.pause(500)
+  const shipsBefore = Object.keys(poi.getShips() || {}).length
   for (let i = 0; i < n; i += 1) {
     // eslint-disable-next-line no-await-in-loop
     await tap({ gx: UI.scrap.rowX, gy: UI.scrap.rowYs[i] }, `选择第 ${i + 1} 行`)
@@ -652,9 +699,15 @@ async function scrapNewest(count, options = {}) {
   await pacing.pause(1000)
   try {
     await response
-    log.info(`已解体最新 ${n} 艘`)
+    // Count the ships that actually left.  The screen gives no read-back of the selection, so this
+    // is the only way to notice a press that landed on the header checkbox — the failure that
+    // scrapped a whole page used to be reported as 「已解体最新 2 艘」 with ten ships gone.
+    const shipsAfter = Object.keys(poi.getShips() || {}).length
+    const gone = shipsBefore - shipsAfter
+    if (gone !== n) log.warn(`解体数量不对：预期 ${n} 艘，实际少了 ${gone} 艘（解体前 ${shipsBefore}）`)
+    else log.info(`已解体最新 ${n} 艘`)
     const home = await leaveFactory()
-    return { ok: true, count: n, home }
+    return { ok: true, count: n, scrapped: gone, home }
   } catch (_) {
     return { ok: false, reason: '没有收到解体响应（api_req_kousyou/destroyship）' }
   }
@@ -721,11 +774,71 @@ function questByNo(no) {
   return questData.known().find(item => Number(item.no) === Number(no)) || null
 }
 
+/**
+ * A quest list to act on, without paying for a second visit to 任務 when one is already open.
+ *
+ * The player's complaint: 「为什么一直进任务界面 不能一次性做完再去么」.  Every accept and every
+ * claim opened 任務, read the list, pressed one row and went back to the port — so a day where Fd1
+ * was 達成, Fd2 had already been submitted and Fd3 was 達成 cost four round trips (measured
+ * 01:12–01:14: 提交 FD1 → 接取 FD2 → 接取 FD3 → 接取 FD4) for what is one pass over the list.
+ *
+ * When the screen is already up (`questFlow.screenOpen()`, i.e. a list arrived and has not been
+ * left since) the 日常 tab is simply re-read.  A stale read falls back to a real visit, so the worst
+ * case is exactly the old behaviour and never a press against a list that moved.
+ */
+async function questListForStep(questFlow) {
+  if (questFlow.screenOpen && questFlow.screenOpen()) {
+    const read = await questFlow.readTab('daily')
+    if (read.ok && !read.stale) {
+      log.debug('复用已打开的任务界面')
+      return { ok: true, quests: read.quests, reused: true }
+    }
+    log.debug('任务列表没有刷新，重新打开任务界面')
+  }
+  return questFlow.refreshQuestList()
+}
+
+/** Chain steps that work on the 任務 screen — a run of these is worth one visit. */
+const QUEST_STEPS = new Set([
+  'fd1-accept', 'fd1-claim', 'fd2-accept', 'fd2-claim', 'fd3-accept',
+  'fd3-claim', 'fd4-accept', 'fd4-claim', 'fd5-accept', 'fd5-claim',
+])
+
+/** True while `runStep` is executing a chain step, so a step may look at what comes next. */
+let chainRunning = false
+
+/**
+ * Leave 任務 unless the next chain step needs it again.
+ *
+ * Keeping the screen open across 「提交 FD1 → 接取 FD2 → 接取 FD3」 is what turns those three
+ * round trips into one.  Called outside the chain (manual runs, tests) it always leaves, which is
+ * the old behaviour.
+ */
+/**
+ * The chain step that follows "this Fd is finished" — i.e. the next Fd's accept.
+ *
+ * `runStep` jumps a finished Fd straight past its action and claim steps, so the step after
+ * `stepIndex` is not where the chain will be: this is.  Without it the flow would leave 任務 in
+ * order to walk back into it one tick later.
+ */
+function keyAfterCollected(no) {
+  const at = CHAIN.findIndex(item => item.key === CLAIM_OF[no])
+  return at >= 0 && CHAIN[at + 1] ? CHAIN[at + 1].key : null
+}
+
+async function leaveQuestIfDone(questFlow, nextKey) {
+  if (chainRunning) {
+    const next = nextKey ? { key: nextKey } : CHAIN[stepIndex + 1]
+    if (next && QUEST_STEPS.has(next.key)) return
+  }
+  await questFlow.leaveQuestScreen()
+}
+
 /** Accept one quest by number, then leave the quest screen. */
 async function acceptByNo(no) {
   const questFlow = require('./quest-flow')
   const questData = require('./quest-data')
-  const fresh = await questFlow.refreshQuestList()
+  const fresh = await questListForStep(questFlow)
   if (!fresh.ok) return { ok: false, reason: fresh.reason }
   const quest = questByNo(no)
   if (!quest) return { ok: false, reason: `未知任务 #${no}` }
@@ -742,84 +855,94 @@ async function acceptByNo(no) {
     // been submitted earlier so #606 was simply gone from the board, and every retry reported
     // 「任务列表里没有 #606」 on a 60 s cooldown — while Fd3 sat there 達成未提交, which is the quest
     // the player was actually waiting for.
-    await questFlow.leaveQuestScreen()
+    // A skipped Fd still counts as finished, so the chain's next stop is the *next* Fd's accept —
+    // stay on the screen for it rather than walking out and back in.
+    await leaveQuestIfDone(questFlow, keyAfterCollected(no))
     log.info(`#${no} 不在任务板上（今天已提交或尚未开放），跳过这个日常`)
     return { ok: true, state: 'collected', skipped: 'not-on-board' }
   }
   const state = Number(found.state)
   if (state === questData.STATE.IN_PROGRESS) {
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow)
     return { ok: true, state: 'in-progress', skipped: 'in-progress' }
   }
   if (state === questData.STATE.COMPLETED) {
     // Already finished but never submitted: submit it and report `collected`.  Re-accepting it
     // (an earlier version did) put a finished quest back into 進行中 and blocked the next one.
-    await questFlow.leaveQuestScreen()
-    const claimed = await claimByNo(no)
+    //
+    // No leaving first: `claimByNo` acts on the screen that is already open, so 達成→提交 costs
+    // one visit instead of leaving and immediately coming back.
+    const claimed = await claimByNo(no, { nextKey: keyAfterCollected(no) })
     if (!claimed.ok) return claimed
     return { ok: true, state: 'collected' }
   }
   const spot = questFlow.locate(fresh.quests, quest)
   if (!spot) {
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow)
     return { ok: false, reason: `任务列表里没有 #${no}` }
   }
   const tabRead = await questFlow.readTab(spot.tab)
   if (!tabRead.ok) {
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow)
     return { ok: false, reason: tabRead.reason }
   }
   const local = tabRead.quests
     .filter(item => Number(item.type) === Number(quest.type))
     .findIndex(item => Number(item.no) === Number(no))
   if (local < 0) {
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow)
     return { ok: false, reason: `「${spot.tab}」分类里找不到 #${no}` }
   }
   const result = await questFlow.acceptQuest(quest, local)
-  await questFlow.leaveQuestScreen()
+  await leaveQuestIfDone(questFlow)
   // `acceptQuest` only reports success after the quest really moved to 進行中, so this is the
   // authoritative state — no second read of the (possibly stale) cached board is needed.
   return result.ok ? { ...result, state: 'in-progress' } : result
 }
 
-/** Claim one quest's reward by number, then leave the quest screen. */
-async function claimByNo(no) {
+/**
+ * Claim one quest's reward by number, then leave the quest screen.
+ *
+ * @param {number} no quest number
+ * @param {{nextKey?: string}} [options] the step that follows, when it is not simply the next one
+ *   in the chain (a finished Fd jumps past its action step).
+ */
+async function claimByNo(no, options = {}) {
   const questFlow = require('./quest-flow')
   const questData = require('./quest-data')
-  const fresh = await questFlow.refreshQuestList()
+  const fresh = await questListForStep(questFlow)
   if (!fresh.ok) return { ok: false, reason: fresh.reason }
   const quest = questByNo(no)
   if (!quest) return { ok: false, reason: `未知任务 #${no}` }
   const found = fresh.quests.find(item => Number(item.no) === Number(no))
   if (!found) {
     // Gone from the board means it was already collected — that is success, not failure.
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow, options.nextKey)
     return { ok: true, skipped: 'already-collected' }
   }
   if (Number(found.state) !== questData.STATE.COMPLETED) {
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow, options.nextKey)
     return { ok: false, reason: `#${no} 还没有完成（状态 ${found.state}）` }
   }
   const spot = questFlow.locate(fresh.quests, quest)
   if (!spot) {
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow, options.nextKey)
     return { ok: false, reason: `任务列表里没有 #${no}` }
   }
   const tabRead = await questFlow.readTab(spot.tab)
   if (!tabRead.ok) {
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow, options.nextKey)
     return { ok: false, reason: tabRead.reason }
   }
   const local = tabRead.quests
     .filter(item => Number(item.type) === Number(quest.type))
     .findIndex(item => Number(item.no) === Number(no))
   if (local < 0) {
-    await questFlow.leaveQuestScreen()
+    await leaveQuestIfDone(questFlow, options.nextKey)
     return { ok: false, reason: `「${spot.tab}」分类里找不到 #${no}` }
   }
   const result = await questFlow.claimReward(quest, local)
-  await questFlow.leaveQuestScreen()
+  await leaveQuestIfDone(questFlow, options.nextKey)
   return result
 }
 
@@ -994,6 +1117,7 @@ async function runStep(options = {}) {
     // Quest steps navigate to 任務 themselves; only the factory actions enter 工廠, and they do it
     // inside `develop` / `construct` / `scrapNewest`.  Navigating here for every step is what sent the
     // flow into 工廠 before Fd1 was even accepted.
+    chainRunning = true
     const result = await step.run()
     if (result && result.waiting) {
       log.info(`工廠日常：${step.label}（${result.reason || '等待中'}）`)
@@ -1025,6 +1149,7 @@ async function runStep(options = {}) {
     stepIndex += 1
     return { ok: true, step: step.key, done: stepIndex >= CHAIN.length }
   } finally {
+    chainRunning = false
     releaseLock()
     manualRun = false
   }
