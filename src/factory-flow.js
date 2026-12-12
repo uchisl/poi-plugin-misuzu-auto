@@ -14,6 +14,7 @@
 const bridge = require('./bridge')
 const poi = require('./poi')
 const pacing = require('./pacing')
+const uiAnchors = require('./ui-anchors')
 const { log } = require('./log')
 const { sleep } = require('./util')
 
@@ -50,8 +51,20 @@ const UI = {
   questReturn: { gx: 60, gy: 685 },
   /** 開発開始 / 建造開始, bottom-right of both screens. */
   start: { gx: 1044, gy: 650 },
-  /** 集中開発 / 高速建造 dropdown, bottom-centre. */
-  toggle: { gx: 689, gy: 577 },
+  /**
+   * Where the 集中開発 switch is looked for.
+   *
+   * It is deliberately a *band*, not a point.  The old constant was (689,577), which sits one
+   * pixel above the capsule's top edge — measured on the live client, the capsule spans
+   * x 622–758, y 578–610 — so a press landed in the gap between the resource panel and the
+   * switch and did nothing.  The develop step then waited 20 s for an
+   * `api_req_kousyou/createitem` that could never arrive and the quest chain stalled there.
+   *
+   * The band is tight on purpose: the 開発資材 panel above ends at y≈546, and its dark bottom
+   * edge is wider than the capsule, so a looser band made the detector pick the panel instead
+   * of the switch.
+   */
+  concentrateBand: { x0: 500, x1: 900, y0: 566, y1: 620 },
   scrap: {
     /** sort header (▽Lv / 艦種 / NEW), cycles on each press. */
     sort: { gx: 870, gy: 154 },
@@ -179,6 +192,220 @@ async function leaveFactory() {
   return atPort ? { ok: true, via: 'quest home retry' } : { ok: false, reason: '没能确认回到母港' }
 }
 
+/**
+ * The 集中開発 switch, read off the pixels.
+ *
+ * The switch has two completely different appearances, so neither a fixed coordinate nor a single
+ * template can serve it:
+ *
+ *   使用しない (off) — dark grey capsule, grey label, cyan knob at the right end
+ *   集中開発  (on) — teal capsule, white label, light knob at the left end
+ *
+ * Both are found the same way: the capsule is the one wide band of flat, strongly-coloured pixels
+ * in the 開発 screen's bottom row, and its colour tells the state (teal = on).  That also answers
+ * "is it already on?", which the old code never asked — it pressed (689,577) blindly, and that
+ * point sits one pixel *above* the capsule, so roughly half the presses hit the gap between the
+ * resource panel and the switch.  `開発開始` then fired in 通常開発 mode, no `createitem` for three
+ * items came back, the step waited out its 20 s timeout and the quest chain stalled.
+ *
+ * @param {object} frame decoded 1200×720 frame from `uiAnchors.grabFrame`
+ * @returns {{ok: boolean, on?: boolean, gx?: number, gy?: number, left?: number, right?: number,
+ *            top?: number, bottom?: number, teal?: number, grey?: number, reason?: string}}
+ */
+function findConcentrateSwitch(frame) {
+  if (!frame || !frame.width || !frame.height) return { ok: false, reason: '没有画面' }
+  const band = UI.concentrateBand
+  const left = Math.max(0, band.x0)
+  const right = Math.min(frame.width - 1, band.x1)
+  const top = Math.max(0, band.y0)
+  const bottom = Math.min(frame.height - 1, band.y1)
+  const width = right - left + 1
+
+  const pixel = (x, y) => {
+    const o = (y * frame.width + x) * 4
+    return [frame.data[o], frame.data[o + 1], frame.data[o + 2]]
+  }
+
+  // 1. Which rows hold the capsule?  Both appearances are flat and saturated enough to separate
+  //    from the paper background (229,211,195) and from the panel's dark frame.
+  //
+  //    A row is a candidate when the capsule-coloured pixels in it *span* a capsule's width.  Counting
+  //    them instead would fail on rows crossed by the label: 「使用しない」 can cover half the capsule,
+  //    which is exactly what a solid block of text does, and the row would drop out of the group.
+  //    The bottom edge of the resource panel above is a long dark line and qualifies too, which is why
+  //    candidates are grouped and the *tallest* group wins rather than the strongest row.
+  const MIN_SPAN = 90
+  const rows = []
+  for (let y = top; y <= bottom; y += 1) {
+    let first = -1
+    let last = -1
+    for (let x = left; x <= right; x += 1) {
+      const [r, g, b] = pixel(x, y)
+      if (isCapsuleTeal(r, g, b) || isCapsuleGrey(r, g, b)) {
+        if (first < 0) first = x
+        last = x
+      }
+    }
+    if (first >= 0 && last - first + 1 >= MIN_SPAN) rows.push(y)
+  }
+  if (!rows.length) return { ok: false, reason: '画面上没有「集中開発」开关' }
+  let group = []
+  let bestGroup = []
+  let previous = null
+  for (const y of rows) {
+    // one-pixel gaps are the label's antialiasing, not a different object
+    if (previous !== null && y - previous > 2) {
+      if (group.length > bestGroup.length) bestGroup = group
+      group = []
+    }
+    group.push(y)
+    previous = y
+  }
+  if (group.length > bestGroup.length) bestGroup = group
+  if (bestGroup.length < 16) return { ok: false, reason: '「集中開発」开关太矮，可能不是开关' }
+  const capTop = bestGroup[0]
+  const capBottom = bestGroup[bestGroup.length - 1]
+  const capHeight = capBottom - capTop + 1
+
+  // 2. Which columns?  Inside the capsule's own rows, every column from the left rim to the right rim
+  //    holds capsule-coloured pixels, and outside them there are none: the label to the left is darker
+  //    than the capsule body, the 開発資材 panel to the right is lighter.  So "any capsule pixels at
+  //    all" is the right test.
+  //
+  //    A "mostly capsule-coloured" test is not: the white label covers more than half of a column's
+  //    height, so 「集中開発」 cut the run into four pieces and the switch was reported as missing.
+  const COLUMN_FLOOR = 2
+  // A two-column gap is the rounded rim's antialiasing, not the end of the capsule.
+  const MAX_GAP = 2
+  const columnHits = new Array(width).fill(0)
+  const columnTeal = new Array(width).fill(0)
+  for (let y = capTop; y <= capBottom; y += 1) {
+    for (let x = left; x <= right; x += 1) {
+      const [r, g, b] = pixel(x, y)
+      const teal = isCapsuleTeal(r, g, b)
+      if (teal || isCapsuleGrey(r, g, b)) {
+        columnHits[x - left] += 1
+        if (teal) columnTeal[x - left] += 1
+      }
+    }
+  }
+  let bestStart = -1
+  let bestLen = 0
+  let start = -1
+  let lastSolid = -1
+  const close = () => {
+    if (start >= 0 && lastSolid - start + 1 > bestLen) {
+      bestLen = lastSolid - start + 1
+      bestStart = start
+    }
+    start = -1
+  }
+  for (let i = 0; i < width; i += 1) {
+    if (columnHits[i] >= COLUMN_FLOOR) {
+      if (start < 0) start = i
+      lastSolid = i
+    } else if (start >= 0 && i - lastSolid > MAX_GAP) {
+      close()
+    }
+  }
+  close()
+  if (bestStart < 0 || bestLen < 90) return { ok: false, reason: '「集中開発」开关形状不像预期' }
+  const capLeft = left + bestStart
+  const capRight = left + bestStart + bestLen - 1
+
+  // 3. State = capsule colour.  The teal body is unmistakable next to the grey one, and the knob
+  //    (bright cyan either way) is a small part of the capsule, so counting cannot be fooled by it.
+  let tealCount = 0
+  let greyCount = 0
+  for (let i = bestStart; i < bestStart + bestLen; i += 1) {
+    tealCount += columnTeal[i]
+    greyCount += columnHits[i] - columnTeal[i]
+  }
+  if (tealCount + greyCount < 200) return { ok: false, reason: '「集中開発」开关看不清' }
+  const on = tealCount > greyCount
+
+  return {
+    ok: true,
+    on,
+    teal: tealCount,
+    grey: greyCount,
+    left: capLeft,
+    right: capRight,
+    top: capTop,
+    bottom: capBottom,
+    // press the capsule's centre: the whole switch is one hit area, and the centre is never the
+    // rounded end that tapers into the background
+    gx: Math.round((capLeft + capRight) / 2),
+    gy: Math.round((capTop + capBottom) / 2),
+  }
+}
+
+/** The off state: a flat dark grey capsule. */
+function isCapsuleGrey(r, g, b) {
+  const max = Math.max(r, g, b)
+  const min = Math.min(r, g, b)
+  return max - min <= 14 && r >= 45 && r <= 105
+}
+
+/** The on state: a saturated teal capsule. */
+function isCapsuleTeal(r, g, b) {
+  return g >= 110 && b >= 100 && r <= 105 && g - r >= 40
+}
+
+/**
+ * Make sure the switch is in the wanted state before 開発開始 is pressed.
+ *
+ * Verified from the frame on both sides of the press, so a press that misses is retried instead of
+ * being assumed to have worked — and a switch that is already on is left alone rather than toggled
+ * back off (which is what a retry of the old blind press would have done).
+ *
+ * @param {boolean} want true = 集中開発, false = 通常開発
+ * @returns {Promise<{ok: boolean, on?: boolean, switched?: boolean, reason?: string}>}
+ */
+async function setConcentrate(want, options = {}) {
+  const tries = Number(options.tries) || 3
+  let read = null
+  // KanColle lights up whatever the cursor rests on, and a hovered capsule is a different colour
+  // from the one being looked for.  Park the cursor before reading.
+  await bridge.hoverAway().catch(() => {})
+  for (let i = 0; i < tries; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    read = await uiAnchors
+      .grabFrame(bridge)
+      .then(frame => findConcentrateSwitch(frame))
+      .catch(err => ({ ok: false, reason: String((err && err.message) || err) }))
+    if (!read.ok) {
+      // the screen may still be painting; one more look before giving up
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(800)
+      continue
+    }
+    if (read.on === want) {
+      if (i > 0) log.info(`「集中開発」已确认为${want ? '开启' : '关闭'}（${read.gx},${read.gy}）`)
+      return { ok: true, on: read.on, switched: false }
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await tap({ gx: read.gx, gy: read.gy }, want ? '开启「集中開発」' : '关闭「集中開発」')
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(900)
+  }
+  if (!read || !read.ok) return { ok: false, reason: read ? read.reason : '没有画面' }
+  // one last look: the press may have landed without the frame changing yet
+  const final = await uiAnchors
+    .grabFrame(bridge)
+    .then(frame => findConcentrateSwitch(frame))
+    .catch(() => ({ ok: false }))
+  if (final.ok && final.on === want) {
+    log.info(`「集中開発」已${want ? '开启' : '关闭'}`)
+    return { ok: true, on: final.on, switched: true }
+  }
+  return {
+    ok: false,
+    on: final && final.ok ? final.on : null,
+    reason: `开关没有切到${want ? '开启' : '关闭'}（识别为 ${final && final.ok ? (final.on ? '开启' : '关闭') : '未知'}）`,
+  }
+}
+
 /** 開発 once (or three at once with 集中開発). */
 async function develop(options = {}) {
   const concentrated = options.concentrated === true
@@ -187,9 +414,14 @@ async function develop(options = {}) {
   if (!entered.ok) return entered
   await tap(UI.hub.develop, '「開発」')
   await pacing.pause(1500)
-  if (concentrated) {
-    await tap(UI.toggle, '集中開発')
-    await pacing.pause(900)
+  // Set the mode explicitly, both ways.  The switch keeps whatever the player left it in, so
+  // "concentrated: false" has to *close* it — a leftover 集中開発 would otherwise spend three times
+  // the materials on a one-item quest.
+  const mode = await setConcentrate(concentrated)
+  if (!mode.ok) {
+    log.warn(`集中開発 开关识别/切换失败：${mode.reason}`)
+    await leaveFactory().catch(() => {})
+    return { ok: false, reason: mode.reason }
   }
   const response = poi.onceResponse(
     detail => detail && detail.path && detail.path.endsWith('api_req_kousyou/createitem'),
@@ -751,6 +983,8 @@ module.exports = {
   acceptByNo,
   claimByNo,
   dockStates,
+  findConcentrateSwitch,
+  setConcentrate,
   freeDockIndex,
   anyBuilding,
   runStep,

@@ -493,7 +493,78 @@ test('an already-completed Fd is submitted at its accept step and the chain jump
 
 Promise.all(pending)
   .then(() => {
-    console.log(`\n${passed} tests passed`)
+    console.log('the 集中開発 switch is read off the screen, not assumed')
+/**
+ * A 1200×720 frame filled with the 開発 screen's paper colour, so a test can paint one
+ * control onto it and ask the detector what it sees.
+ */
+function paperFrame() {
+  const frame = { width: 1200, height: 720, data: Buffer.alloc(1200 * 720 * 4) }
+  for (let i = 0; i < frame.data.length; i += 4) {
+    frame.data[i] = 229
+    frame.data[i + 1] = 211
+    frame.data[i + 2] = 195
+    frame.data[i + 3] = 255
+  }
+  return frame
+}
+
+function paint(frame, x0, y0, x1, y1, [r, g, b]) {
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const o = (y * frame.width + x) * 4
+      frame.data[o] = r
+      frame.data[o + 1] = g
+      frame.data[o + 2] = b
+    }
+  }
+}
+
+/** The switch as the client draws it: measured box 622–758 × 578–610. */
+function switchFrame(on) {
+  const frame = paperFrame()
+  const body = on ? [34, 143, 144] : [65, 65, 65]
+  paint(frame, 622, 579, 758, 607, body)
+  // the label sits in the middle of the capsule and covers about half its height
+  paint(frame, 664, 586, 730, 600, on ? [250, 245, 240] : [200, 200, 200])
+  // the knob: bright either way, at the right end when off and the left end when on
+  paint(frame, on ? 628 : 730, 581, on ? 652 : 754, 605, [200, 240, 240])
+  return frame
+}
+
+test('the off switch is recognised, and pressing its centre lands inside the capsule', () => {
+  const read = factory.findConcentrateSwitch(switchFrame(false))
+  assert.strictEqual(read.ok, true, read.reason)
+  assert.strictEqual(read.on, false)
+  assert.ok(read.gx > 622 && read.gx < 758, `click x ${read.gx} inside the capsule`)
+  assert.ok(read.gy > 578 && read.gy < 610, `click y ${read.gy} inside the capsule`)
+})
+
+test('the on switch is recognised — it is a teal capsule, not a grey one', () => {
+  // The two states look nothing alike (dark grey + 「使用しない」 vs teal + 「集中開発」), so a single
+  // template or a fixed coordinate cannot serve both.  Colour is what tells them apart.
+  const read = factory.findConcentrateSwitch(switchFrame(true))
+  assert.strictEqual(read.ok, true, read.reason)
+  assert.strictEqual(read.on, true)
+})
+
+test('a screen without the switch is reported as missing, not clicked blind', () => {
+  const read = factory.findConcentrateSwitch(paperFrame())
+  assert.strictEqual(read.ok, false)
+  assert.ok(/没有|不像|看不清/.test(read.reason), read.reason)
+})
+
+test('開発 sets the mode explicitly and never presses the old blind coordinate', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const develop = src.slice(src.indexOf('async function develop'), src.indexOf('async function construct'))
+  assert.match(develop, /setConcentrate\(concentrated\)/, 'the mode is set from the screen state')
+  assert.doesNotMatch(develop, /UI\.toggle/, 'the blind press is gone')
+  assert.doesNotMatch(src, /toggle: \{ gx: 689, gy: 577 \}/, 'and so is the coordinate that missed')
+  // (689,577) sat one pixel above the capsule's top edge (578) and hit the gap
+  assert.match(src, /concentrateBand/, 'the search band replaced it')
+})
+
+console.log(`\n${passed} tests passed`)
   })
   .catch(err => {
     console.error(err)

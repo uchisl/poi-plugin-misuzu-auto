@@ -29,6 +29,7 @@ function test(name, body) {
 
 const SRC = path.join(__dirname, '..', 'src')
 const read = name => fs.readFileSync(path.join(SRC, name), 'utf8')
+const flow = require('../src/expedition-flow')
 
 const formation = read('formation-flow.js')
 const sparkle = read('sparkle-flow.js')
@@ -198,6 +199,51 @@ test('a stale screen signal is not evidence that something is in the way', () =>
   const at = src.indexOf('async function clearPortOverlays')
   const body = src.slice(at, at + 2200)
   assert.doesNotMatch(body, /const covering = home \? /, 'the old ternary is gone')
+})
+
+console.log('the blank port spot is never pressed on another screen')
+test('(900,430) is refused on every screen that has a real control there', () => {
+  // The player asked repeatedly: do not press that point on the factory screen.  On 工廠 it is the
+  // build-dock column (a press there hits 「ドックを追加する」 or a dock), on 編成 the roster list, on
+  // 任務 a quest row.  A template match does not rescue it either — the point is only blank on the port.
+  for (const screen of ['factory', 'quest', 'formation', 'remodel', 'dock', 'list', 'sortieMap', 'sortieMenu']) {
+    for (const portShowing of [true, false]) {
+      const decision = flow.blankTapDecision(screen, portShowing)
+      assert.strictEqual(decision.ok, false, `${screen} must refuse (portShowing=${portShowing})`)
+    }
+  }
+})
+
+test('the port is still allowed, including under a report that hides its buttons', () => {
+  // A returning expedition draws its report *over* the port: the API has announced `port` while 出撃
+  // is covered, and that is exactly when the report has to be dismissed.
+  assert.strictEqual(flow.blankTapDecision('port', false).ok, true)
+  assert.strictEqual(flow.blankTapDecision('port', true).ok, true)
+})
+
+test('a stale signal only allows the press when 出撃 is visibly there', () => {
+  assert.strictEqual(flow.blankTapDecision('unknown', false).ok, false, 'unknown is not permission')
+  assert.strictEqual(flow.blankTapDecision('unknown', true).ok, true, 'but a visible 出撃 is')
+})
+
+test('工廠 announces itself over the API, so the check above can actually fire', () => {
+  // 工廠 sends nothing else, so before this the last event stayed `port` while the dock column was on
+  // screen — every guard above believed it was home.
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  assert.match(src, /\['api_get_member\/preset_dev_items', 'factory'\]/)
+  assert.match(src, /'factory',/, 'and the factory screen is in the blocked set')
+})
+
+test('no caller presses REPORT_TAP without asking first', () => {
+  const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+  const presses = src.split('clickGameDirect(REPORT_TAP').length - 1
+  assert.strictEqual(presses, 1, 'the blank spot is pressed in exactly one place')
+  const at = src.indexOf('async function tapPortBlank')
+  assert.ok(at > 0, 'and that place is tapPortBlank')
+  assert.match(src.slice(at, at + 1200), /clickGameDirect\(REPORT_TAP/)
+  const quest = fs.readFileSync(path.join(SRC, 'quest-flow.js'), 'utf8')
+  assert.doesNotMatch(quest, /gx: 900, gy: 430/, 'quest-flow used to press it blindly')
+  assert.match(quest, /expedition\.tapPortBlank/, 'and now asks the same question')
 })
 
 console.log(`\n${passed} tests passed`)

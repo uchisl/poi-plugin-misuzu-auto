@@ -69,6 +69,10 @@ const SCREEN_BY_API = [
   // Opening 改装 or switching ships / equipment picker requests ship3 and unsetslot.
   ['api_get_member/ship3', 'remodel'],
   ['api_get_member/unsetslot', 'remodel'],
+  // Opening 工廠 refetches the 開発 presets.  This one is load-bearing: 工廠 has no other
+  // announcement, so without it the last event stayed `port` while the build-dock column was
+  // on screen — and (900,430), which is blank artwork on the 母港, is a dock row there.
+  ['api_get_member/preset_dev_items', 'factory'],
 ]
 
 poi.onResponse(detail => {
@@ -142,6 +146,96 @@ const STEP_WAIT_MS = 2500
  * tap lands after the report has already closed.
  */
 const REPORT_TAP = { gx: 900, gy: 430 }
+
+/**
+ * Screens on which (900,430) is a real control.
+ *
+ * REPORT_TAP is blank artwork on the 母港 and *only* there.  On 編成 it is the roster list,
+ * on the sortie menu the map list, on 任務 a quest row, and on the 工廠 pages it is the
+ * build-dock column — pressing it there hits 「ドックを追加する」/ a dock.  The player has
+ * asked repeatedly that this point never be pressed on the factory screen.
+ *
+ * `factory` only became answerable once `api_get_member/preset_dev_items` was registered in
+ * `SCREEN_BY_API`: 工廠 announces nothing else, so the last event stayed `port` and every
+ * caller below believed it was home while the dock column was on screen.
+ */
+const BLANK_TAP_BLOCKED = new Set([
+  'quest',
+  'formation',
+  'remodel',
+  'dock',
+  'list',
+  'sortieMap',
+  'sortieMenu',
+  'factory',
+  'login',
+])
+
+/**
+ * The decision itself, separated from the two things that produce its inputs.
+ *
+ * Pure on purpose: this is the rule the player asked for ("never press that point on the factory
+ * screen"), so it has to be testable without a running client.
+ *
+ * @param {string} screen what `apiScreen()` last announced
+ * @param {boolean} portShowing whether the 出撃 template is visible
+ */
+function blankTapDecision(screen, portShowing) {
+  if (BLANK_TAP_BLOCKED.has(screen)) return { ok: false, reason: `screen:${screen}` }
+  if (screen === 'port') return { ok: true, via: 'api' }
+  if (portShowing) return { ok: true, via: 'template' }
+  return { ok: false, reason: 'screen:unknown' }
+}
+
+/**
+ * May the blank port spot be pressed right now?
+ *
+ * Two independent sources have to agree that the port is what is showing, because a wrong
+ * answer presses a real control on a screen full of them:
+ *
+ *   - the API's most recent screen announcement (authoritative while fresh)
+ *   - the 出撃 template, which is what `portIsShowing()` trusts
+ *
+ * A stale signal answers `unknown`, and that is *not* permission: it is exactly the state
+ * the factory screen leaves behind.  Being conservative here costs one dismissed report that
+ * a later pass will clear; being optimistic costs a stray press on another screen.
+ *
+ * @returns {Promise<{ok: boolean, via?: string, reason?: string}>}
+ */
+async function portBlankAllowed() {
+  const api = apiScreen()
+  // The template check costs a screenshot, so it is only paid when the API has nothing to say.
+  const showing = api.screen === 'port' ? false : await portIsShowing().catch(() => false)
+  return blankTapDecision(api.screen, showing)
+}
+
+/**
+ * Press the port's blank spot, but only while the port is actually showing.
+ *
+ * Every "dismiss whatever is covering the port" path goes through here so there is one
+ * place that decides it — the scattered copies are what let a press reach the factory
+ * screen.  Callers treat `tapped: false` as "nothing was there to dismiss", not as an
+ * error: the report may simply not have been drawn yet.
+ *
+ * @param {{source?: string, manual?: boolean}} [options]
+ * @returns {Promise<{tapped: boolean, reason?: string, via?: string}>}
+ */
+async function tapPortBlank(options = {}) {
+  const allowed = await portBlankAllowed()
+  if (!allowed.ok) {
+    log.debug(`跳过母港空白点击：${allowed.reason}`)
+    return { tapped: false, reason: allowed.reason }
+  }
+  await bridge
+    .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, {
+      source: options.source || '清除母港弹窗',
+      force: true,
+      manual: Boolean(options.manual),
+    })
+    .catch(() => {})
+  await bridge.hoverAway().catch(() => {})
+  return { tapped: true, via: allowed.via }
+}
 
 /**
  * The expedition result panel, as a template.
@@ -326,7 +420,7 @@ async function detectScreen() {
   //     their own — 任務 and 編成 look like an empty port by the "no 出撃" test — so the
   //     API signature is the only way to tell the navigator it is somewhere real and
   //     should not be tapped blindly.
-  if (api.screen === 'quest' || api.screen === 'dock' || api.screen === 'formation' || api.screen === 'remodel') {
+  if (api.screen === 'quest' || api.screen === 'dock' || api.screen === 'formation' || api.screen === 'remodel' || api.screen === 'factory') {
     return { screen: api.screen, scores: seen, via: api.path || 'api' }
   }
 
@@ -580,9 +674,9 @@ async function goToExpeditionList(options = {}) {
         // the overlay must actually be there; otherwise there is nothing to dismiss and
         // a tap would be a stray click on whatever happens to be underneath
         if (!(await reportOverlayUp())) break
-        await bridge
-          .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `清除报告弹窗 ${tap + 1}/3`, force: true })
-          .catch(() => {})
+        // eslint-disable-next-line no-await-in-loop
+        const cleared = await tapPortBlank({ source: `清除报告弹窗 ${tap + 1}/3` })
+        if (!cleared.tapped) break
         await pacing.pause(1200)
         const after = await detectScreen()
         if (after.screen !== 'unknown') {
@@ -1108,9 +1202,9 @@ async function returnToPort(maxSteps = 3) {
   // 1) an overlay (the expedition report) — tap it away, but only while it is there
   for (let tap = 0; tap < 6; tap += 1) {
     if (!(await reportOverlayUp())) break
-    await bridge
-      .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `清除报告 ${tap + 1}/6`, force: true })
-      .catch(() => {})
+    // eslint-disable-next-line no-await-in-loop
+    const cleared = await tapPortBlank({ source: `清除报告 ${tap + 1}/6` })
+    if (!cleared.tapped) break
     await pacing.pause(1200)
     if (await portIsShowing()) {
       log.info(`清除报告 ${tap + 1} 次后回到母港`)
@@ -1370,9 +1464,12 @@ async function dismissResultScreens() {
       log.info(`清除报告 ${tap} 次后回到母港`)
       return { ok: true, via: 'report taps', taps: tap }
     }
-    await bridge
-      .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, { source: `清除报告 ${tap + 1}/${MAX_TAPS}`, force: true })
-      .catch(() => {})
+    // "Press first and ask second" still needs the one question that matters: is the port the
+    // screen we are on?  Otherwise the press lands on whatever else is drawn at (900,430) — on
+    // 工廠 that is a build-dock row, which is a real control.
+    // eslint-disable-next-line no-await-in-loop
+    const cleared = await tapPortBlank({ source: `清除报告 ${tap + 1}/${MAX_TAPS}` })
+    if (!cleared.tapped) break
     await pacing.pause(1400)
   }
   if (await portIsShowing()) return { ok: true, via: 'report taps' }
@@ -1593,11 +1690,12 @@ async function clearPortOverlays(options = {}) {
     } else if (apiScreen().screen !== 'port') {
       // Not the port — so there is no port overlay here to clear, and REPORT_TAP is not blank
       // artwork on any other screen: on 編成 (900,430) is the roster list, on the sortie menu it
-      // is the map list.  The old code read "the port's buttons are not visible" as "a report is
-      // covering the port" and tapped four times per call, measured while the 編成 screen was up:
-      // it ate the navigation, the 出撃 refresh found nothing, and the cycle died on
-      // 「进出撃后状态没有刷新」 with a 60s cooldown.  A stale API signal lands here too — "don't
-      // know where we are" is not evidence that something is in the way.
+      // is the map list, on 工廠 it is the build-dock column.  The old code read "the port's
+      // buttons are not visible" as "a report is covering the port" and tapped four times per
+      // call, measured while the 編成 screen was up: it ate the navigation, the 出撃 refresh
+      // found nothing, and the cycle died on 「进出撃后状态没有刷新」 with a 60s cooldown.  A stale
+      // API signal lands here too — "don't know where we are" is not evidence that something is
+      // in the way.
       return { taps: 0, ok: false, skipped: true, reason: 'not-port' }
     }
     // announced `port` but its buttons are hidden: that *is* a report covering the port.
@@ -1612,19 +1710,15 @@ async function clearPortOverlays(options = {}) {
     // this cleared nothing, the 補給 press dismissed the report instead, the supply screen never opened
     // and the whole cycle failed.
     //
-    // The tap costs nothing: with no overlay it lands on the port's blank artwork, which the player
-    // confirmed is harmless, and it is well clear of every port button.
+    // What is still asked, every time, is the one question that keeps the press off other screens:
+    // is the port what is showing?  `knownCovered` says something is in the way, not that we are home.
+    // eslint-disable-next-line no-await-in-loop
+    const cleared = await tapPortBlank({
+      source: taps === 0 ? '清除母港弹窗' : `清除母港弹窗 ${taps + 1}`,
+      manual: Boolean(options.manual),
+    })
+    if (!cleared.tapped) return { taps, ok: false, skipped: true, reason: cleared.reason }
     taps += 1
-    // eslint-disable-next-line no-await-in-loop
-    await bridge
-      .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, {
-        source: taps === 1 ? '清除母港弹窗' : `清除母港弹窗 ${taps}`,
-        force: true,
-        manual: Boolean(options.manual),
-      })
-      .catch(() => {})
-    // eslint-disable-next-line no-await-in-loop
-    await bridge.hoverAway().catch(() => {})
     // eslint-disable-next-line no-await-in-loop
     await pacing.pause(1000)
 
@@ -1748,13 +1842,14 @@ async function recallInner(deckId) {
       // seventeen seconds of doing nothing.
       // eslint-disable-next-line no-await-in-loop
       const onResult = await resultScreenShowing().catch(() => ({ ok: false }))
+      // The report page is drawn over the port, so `portBlankAllowed()` sees `port` from the API and
+      // allows the press — which is exactly the state this loop needs.  On any other screen the press
+      // is refused and the loop stops instead of poking a control that happens to sit at (900,430).
       // eslint-disable-next-line no-await-in-loop
-      await bridge
-        .clickGameDirect(REPORT_TAP.gx, REPORT_TAP.gy, {
-          source: `远征报告 ${i + 1}/4${onResult.ok ? '（结果页）' : ''}`,
-          force: true,
-        })
-        .catch(() => {})
+      const pressed = await tapPortBlank({
+        source: `远征报告 ${i + 1}/4${onResult.ok ? '（结果页）' : ''}`,
+      })
+      if (!pressed.tapped) break
       // long enough for the report page to arrive and for the state to move after the press; a short
       // pause made the loop press again before the first press had been acted on
       // eslint-disable-next-line no-await-in-loop
@@ -1873,6 +1968,10 @@ module.exports = {
   sawPortRecently,
   forgetScreen,
   apiScreen,
+  tapPortBlank,
+  portBlankAllowed,
+  blankTapDecision,
+  REPORT_TAP,
   pressStep,
   WAIT_MS,
   readiness,

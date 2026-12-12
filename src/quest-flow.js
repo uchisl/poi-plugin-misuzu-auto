@@ -218,11 +218,17 @@ async function openQuestScreen() {
       // collected at 08:33:09, the port reported itself as showing, and three presses of 任務 went into
       // the result page without opening anything.
       //
-      // Tapping the port's blank spot closes whatever overlay is up and does nothing when there is none,
-      // so it is cheap to do unconditionally before retrying.
+      // Tapping the port's blank spot closes whatever overlay is up and does nothing when there is
+      // none — but only *on the port*.  This used to press (900,430) unconditionally, and the caller
+      // here is the factory chain: when 任務 did not answer from a 工廠 page, that press landed on
+      // the build-dock column instead.  `tapPortBlank` refuses on any screen that is not the port.
       log.debug(`任务界面没有响应（第 ${attempt + 1} 次），先清掉可能挡住的结果页`)
       // eslint-disable-next-line no-await-in-loop
-      await tap({ gx: 900, gy: 430 }, `清除结果页 ${attempt + 1}/3`)
+      const cleared = await expedition.tapPortBlank({ source: `清除结果页 ${attempt + 1}/3` })
+      if (!cleared.tapped) {
+        log.debug(`跳过清除结果页：${cleared.reason}`)
+        break
+      }
       // eslint-disable-next-line no-await-in-loop
       await pacing.pause(1500)
     }
