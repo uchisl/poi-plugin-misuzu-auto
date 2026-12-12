@@ -59,4 +59,13 @@ test('giving up still explains what happened', () => {
   assert.match(expSrc, /次后「開始」按钮仍在画面上/, 'the failure names the count')
 })
 
+test('turning the master switch off stops the loop between taps', () => {
+  // Measured: the switch was turned off mid-loop and the run kept pressing for another forty seconds,
+  // then reported "the 開始 button is still on screen" — a login failure that was really a stop request.
+  const at = expSrc.indexOf('async function clickGameStart')
+  const body = expSrc.slice(at, expSrc.indexOf('async function', at + 10))
+  assert.match(body, /settings[\s\S]{0,40}\.master/, 'it reads the switch')
+  assert.match(body, /总开关已关闭，停止点击登录页/, 'and says so when it leaves')
+})
+
 console.log(`\n${passed} tests passed`)

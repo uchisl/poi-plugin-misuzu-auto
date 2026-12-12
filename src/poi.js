@@ -60,12 +60,14 @@ function onResponse(listener) {
 }
 
 let busInstalled = false
+/** The handlers this module put on `window`, so a plugin reload can take them off again. */
+let busHandlers = null
 
 function installBus() {
   if (busInstalled) return
   if (typeof window === 'undefined') return
   busInstalled = true
-  window.addEventListener('game.response', event => {
+  const onResponseEvent = event => {
     const detail = event && event.detail
     if (!detail) return
     noteResponse(detail)
@@ -76,8 +78,8 @@ function installBus() {
         console.error('[kan-auto] response listener failed', err)
       }
     }
-  })
-  window.addEventListener('game.start', () => {
+  }
+  const onGameStart = () => {
     log.info('检测到游戏页面加载')
     // The store still holds the previous session's fleets; cleared so `getFleets()` reports nothing
     // until this session's `api_port/port` arrives.
@@ -89,7 +91,28 @@ function installBus() {
     } catch (err) {
       console.error('[kan-auto] quest cache reset failed', err)
     }
-  })
+  }
+  busHandlers = { response: onResponseEvent, start: onGameStart }
+  window.addEventListener('game.response', onResponseEvent)
+  window.addEventListener('game.start', onGameStart)
+}
+
+/**
+ * Take this module's `window` listeners off again.
+ *
+ * poi reloads a plugin by unloading it and requiring it afresh; the `window` listeners of the unloaded
+ * copy stay attached unless they are removed, so every reload left another handler behind — reading
+ * responses into a module nobody can reach any more, and resetting the quest cache of that dead copy.
+ * The new copy could not see the old one, so this has to be done from `pluginWillUnload`.
+ */
+function uninstallBus() {
+  if (typeof window !== 'undefined' && busHandlers) {
+    window.removeEventListener('game.response', busHandlers.response)
+    window.removeEventListener('game.start', busHandlers.start)
+  }
+  busHandlers = null
+  busInstalled = false
+  responseListeners.clear()
 }
 
 /**
@@ -147,17 +170,50 @@ function getResourceMap() {
  *
  * The flag is cleared when the game page loads and set by `api_port/port`, the packet that carries a
  * fresh set of fleets.
+ *
+ * It lives on `window` as well as in this module, because the two lifetimes differ.  poi can reload a
+ * single plugin without touching the game (the plugin manager's off/on, `reloadPlugin`), and a module
+ * that started from scratch answered "no fleets" for a game that was running: measured, it pressed the
+ * login button ten times into a live 母港 screen and every flow then refused to run until the player
+ * opened the game again.  The `window` marker survives that reload, while `game.start` — the game page
+ * itself reloading — still clears it, so the stale-fleet case the flag exists for stays covered.
+ *
+ * One case it cannot see: the game reloading while the plugin is unloaded, where nothing is listening
+ * for `game.start`.  The marker then survives with the old fleets, and the flows' own screen checks —
+ * which run before every press — are what catches it.
  */
+const PORT_SEEN_KEY = '__kanauto_port_seen'
 
 /** Note that this session's fleet data has arrived. Call for every response. */
 function noteResponse(detail) {
   const path = String((detail && detail.path) || '')
-  if (path.endsWith('api_port/port')) gotPortThisSession = true
+  if (!path.endsWith('api_port/port')) return
+  gotPortThisSession = true
+  if (typeof window !== 'undefined') {
+    try {
+      window[PORT_SEEN_KEY] = Date.now()
+    } catch (err) {
+      /* a frozen window object is not worth failing a response over */
+    }
+  }
 }
 
 /** Forget the previous session's data claim, e.g. when the game page reloads. */
 function forgetSession() {
   gotPortThisSession = false
+  if (typeof window === 'undefined') return
+  try {
+    delete window[PORT_SEEN_KEY]
+  } catch (err) {
+    window[PORT_SEEN_KEY] = 0
+  }
+}
+
+/** Has this game session's port been seen — including before a plugin reload? */
+function portSeen() {
+  if (gotPortThisSession) return true
+  if (typeof window === 'undefined') return false
+  return Boolean(window[PORT_SEEN_KEY])
 }
 
 /**
@@ -166,7 +222,7 @@ function forgetSession() {
  * @returns {object[]} empty until this session's `api_port/port` has been seen
  */
 function getFleets() {
-  if (!gotPortThisSession) return []
+  if (!portSeen()) return []
   const fleets = getStore('info.fleets')
   return Array.isArray(fleets) ? fleets.filter(Boolean) : []
 }
@@ -246,6 +302,7 @@ function getDockStatus() {
 
 module.exports = {
   installBus,
+  uninstallBus,
   onResponse,
   onceResponse,
   getStore,

@@ -53,6 +53,10 @@ function pluginWillUnload() {
     if (offResponse) offResponse()
     offResponse = null
     engine.stop()
+    // poi unloads a plugin by dropping it from `require.cache` and loading it again, so the `window`
+    // listeners this copy put there outlive it.  Take them off, or every reload leaves another handler
+    // behind feeding responses into a module nobody can reach.
+    poi.uninstallBus()
     log.info('自动提督已卸载')
   } catch (err) {
     log.error(`卸载失败：${err && err.message}`)

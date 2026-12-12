@@ -1319,6 +1319,13 @@ async function clickGameStart(maxTaps = 10, intervalMs = 4000) {
   // the first tap may only be needed to focus the window, so the sequence always
   // starts with a harmless move to the button
   for (let i = 0; i < maxTaps; i += 1) {
+    // The switch can be turned off during the four seconds between taps.  Every press after that is
+    // refused by the input gate, but the loop used to carry on for the full forty seconds and then
+    // report "the 開始 button is still on screen" — a failure that reads like a login problem while the
+    // real answer was "the player stopped it".  Check, and leave instead.
+    if (!bridge.isEmergencyStopped() && !require('./settings').settings.get().master) {
+      return { ok: false, taps: i, reason: '总开关已关闭，停止点击登录页' }
+    }
     await bridge.clickGameDirect(LOGIN_START.gx, LOGIN_START.gy, {
       source: `登录页開始 ${i + 1}/${maxTaps}`,
       force: true,
