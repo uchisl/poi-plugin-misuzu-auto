@@ -89,7 +89,14 @@ function statOf(ship, key) {
  */
 function solve(spec, pool, options = {}) {
   const issues = []
-  const byCheap = pool.slice().sort((a, b) => (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0))
+  // Ships the caller would rather not use — typically hulls parked in another fleet that were
+  // released only because the free ones cannot meet the expedition at all.  They stay usable but
+  // sort behind every free ship at each selection step, so borrowing is limited to what the
+  // composition genuinely needs instead of quietly emptying another fleet.
+  const deferred = options.deferred instanceof Set ? options.deferred : new Set()
+  const tierOf = ship => (deferred.has(Number(ship && ship.id)) ? 1 : 0)
+  const tiered = compare => (a, b) => tierOf(a) - tierOf(b) || compare(a, b)
+  const byCheap = pool.slice().sort(tiered((a, b) => (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0)))
   // When the expedition needs drums, spare slots matter more than a level or
   // two: a ship with no free slot simply cannot carry one.
   //
@@ -117,22 +124,24 @@ function solve(spec, pool, options = {}) {
   }
   // whether the caller wants the fleet built around landing craft at all
   const daihatsuWanted = Number(options.daihatsuBudget) > 0
-  const byFiller = pool.slice().sort((a, b) => {
-    // a free slot is mandatory when the success requirement needs drums
-    if (needSuccessDrumSlots) {
-      const slots = freeSlotOf(b) - freeSlotOf(a)
-      if (slots !== 0) return slots
-    }
-    if (daihatsuWanted) {
-      const dai = Number(canCarryDaihatsu(b)) - Number(canCarryDaihatsu(a))
-      if (dai !== 0) return dai
-    }
-    if (needDrumSlots) {
-      const slots = freeSlotOf(b) - freeSlotOf(a)
-      if (slots !== 0) return slots
-    }
-    return (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0)
-  })
+  const byFiller = pool.slice().sort(
+    tiered((a, b) => {
+      // a free slot is mandatory when the success requirement needs drums
+      if (needSuccessDrumSlots) {
+        const slots = freeSlotOf(b) - freeSlotOf(a)
+        if (slots !== 0) return slots
+      }
+      if (daihatsuWanted) {
+        const dai = Number(canCarryDaihatsu(b)) - Number(canCarryDaihatsu(a))
+        if (dai !== 0) return dai
+      }
+      if (needDrumSlots) {
+        const slots = freeSlotOf(b) - freeSlotOf(a)
+        if (slots !== 0) return slots
+      }
+      return (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0)
+    }),
+  )
   const used = new Set()
   let picks = []
 
@@ -153,19 +162,23 @@ function solve(spec, pool, options = {}) {
    * that needs three went unmet.
    */
   const levelAsc = (a, b) => (Number(a.api_lv) || 0) - (Number(b.api_lv) || 0)
-  const capable = pool.filter(canCarryDaihatsu).sort(levelAsc)
+  const capable = pool.filter(canCarryDaihatsu).sort(tiered(levelAsc))
   const budget = Math.min(4, Number(options.daihatsuBudget) || 0)
   let daihatsuPicks = capable.slice(0, budget)
   if (needSuccessDrumSlots) {
     // a drum that cannot be mounted fails the expedition; a missing daihatsu only costs payout
-    daihatsuPicks = daihatsuPicks.sort((a, b) => freeSlotOf(b) - freeSlotOf(a) || levelAsc(a, b))
+    daihatsuPicks = daihatsuPicks.sort(
+      tiered((a, b) => freeSlotOf(b) - freeSlotOf(a) || levelAsc(a, b)),
+    )
   }
   const rest = pool
     .filter(ship => !daihatsuPicks.includes(ship))
     .sort(
-      needSuccessDrumSlots
-        ? (a, b) => freeSlotOf(b) - freeSlotOf(a) || levelAsc(a, b)
-        : levelAsc,
+      tiered(
+        needSuccessDrumSlots
+          ? (a, b) => freeSlotOf(b) - freeSlotOf(a) || levelAsc(a, b)
+          : levelAsc,
+      ),
     )
   const byCompo = daihatsuPicks.concat(rest)
 
@@ -212,7 +225,27 @@ function solve(spec, pool, options = {}) {
         break
       }
     }
-    if (!chosen) issues.push('没有任何一种编成能满足（缺少所需舰种）')
+    if (!chosen) {
+      // Name what is actually missing.  "缺少所需舰种" alone left the player to work out
+      // which one, and the answer is usually "it is parked in another fleet" — the pool has
+      // already had every other deck's ships removed from it.
+      const wanted = new Set()
+      for (const option of viable) for (const key of Object.keys(option.compo)) wanted.add(key)
+      const missing = Array.from(wanted).filter(
+        key => !pool.some(ship => membersOf(key).includes(Number(ship.api_stype))),
+      )
+      issues.push(
+        `没有任何一种编成能满足（缺少所需舰种${missing.length ? `：${missing.join('、')}` : ''}）`,
+      )
+      // Do not fill the empty slots with whatever happens to be left over.
+      //
+      // A fleet that provably breaks the expedition's composition is worse than no fleet at
+      // all: the panel renders it as a 编队方案, and a caller that forgets to re-check
+      // `validation.ok` would apply it.  Measured on 遠征 132 西方潜水艦作戦 — flagship must be
+      // a 潜水母艦 — where the only AS sat in another fleet, so the solver offered six
+      // destroyers that the game would have refused.
+      return { picks: [], issues, compo: null }
+    }
   }
 
   /* --- 2. fill to the required ship count, DD first -------------------- */
@@ -251,7 +284,9 @@ function solve(spec, pool, options = {}) {
 
   const placeFlagship = list => {
     if (!needLevel && !needTypes) return list
-    const candidates = list.filter(qualifies).sort((a, b) => (a.api_lv || 0) - (b.api_lv || 0))
+    const candidates = list
+      .filter(qualifies)
+      .sort(tiered((a, b) => (a.api_lv || 0) - (b.api_lv || 0)))
     if (!candidates.length) return list
     const lead = candidates[0]
     return [lead].concat(list.filter(ship => ship !== lead))
@@ -263,9 +298,12 @@ function solve(spec, pool, options = {}) {
     if (picks.some(qualifies)) return false
     const spares = pool
       .filter(ship => !used.has(ship.id) && qualifies(ship))
-      .sort((a, b) => (a.api_lv || 0) - (b.api_lv || 0))
+      .sort(tiered((a, b) => (a.api_lv || 0) - (b.api_lv || 0)))
     for (const strong of spares) {
-      const weakestFirst = picks.slice().sort((a, b) => (a.api_lv || 0) - (b.api_lv || 0))
+      // drop a borrowed ship before a free one
+      const weakestFirst = picks
+        .slice()
+        .sort((a, b) => tierOf(b) - tierOf(a) || (a.api_lv || 0) - (b.api_lv || 0))
       for (const weak of weakestFirst) {
         const attempt = picks.filter(ship => ship !== weak).concat([strong])
         if (!satisfiesCompo(attempt, chosen)) continue
@@ -290,7 +328,7 @@ function solve(spec, pool, options = {}) {
       guard += 1
       const deficit = biggestDeficit(picks, numeric)
       if (!deficit) break
-      const swapped = tryUpgrade(picks, pool, used, chosen, deficit)
+      const swapped = tryUpgrade(picks, pool, used, chosen, deficit, tierOf)
       if (!swapped) break
       picks = swapped
       upgraded = true
@@ -364,11 +402,15 @@ function biggestDeficit(picks, targets) {
  * a full 1CL+5DD fleet is invalid the moment you take a DD out, so checking the
  * intermediate state would reject every possible upgrade.
  */
-function tryUpgrade(picks, pool, used, compo, deficit) {
-  const ascending = picks.slice().sort((a, b) => deficit.weight(a) - deficit.weight(b))
+function tryUpgrade(picks, pool, used, compo, deficit, tierOf = () => 0) {
+  // borrow-free first: a deferred ship is only swapped in when no free ship is stronger, and a
+  // deferred ship already in the fleet is the first one to be replaced
+  const ascending = picks
+    .slice()
+    .sort((a, b) => tierOf(b) - tierOf(a) || deficit.weight(a) - deficit.weight(b))
   const spare = pool
     .filter(ship => !used.has(ship.id))
-    .sort((a, b) => deficit.weight(b) - deficit.weight(a))
+    .sort((a, b) => tierOf(a) - tierOf(b) || deficit.weight(b) - deficit.weight(a))
   for (const weak of ascending) {
     const rest = picks.filter(ship => ship !== weak)
     for (const strong of spare) {

@@ -341,4 +341,55 @@ test('composition returns a great-success outlook', () => {
   assert.strictEqual(result.greatSuccess.chance, 100)
 })
 
+console.log('an impossible composition is reported, not papered over')
+
+// 遠征 132 西方潜水艦作戦: flagship must be a 潜水母艦, plus three submarines.
+const WESTERN_SUB_SPEC = spec({
+  minShips: 5,
+  compoOptions: [{ AS: 1, SSLike: 3 }],
+  fsLevel: 55,
+  fsTypeAbbr: 'AS',
+  levelSum: 270,
+  totals: { firepower: 60, antiAir: 80, asw: 50 },
+})
+
+test('no picks at all when the required hull type is missing from the pool', () => {
+  // Measured: the only 潜水母艦 sat in another fleet, so the pool held nothing but destroyers.
+  // The solver used to fill five slots with them and return that as a plan, which the panel
+  // rendered as a 编队方案 — 「编队方案里面给的 4dd」.  A fleet that provably breaks the
+  // requirement is worse than no fleet: the game refuses it.
+  const result = compose.compose({
+    mission: { api_id: 132, api_deck_num: 5 },
+    ships: [1, 2, 3, 4, 5, 6].map(id => ship(id, compose.STYPE.DD, 90, { firepower: 60 })),
+    excluded: new Set(),
+    equipment: [],
+    spec: WESTERN_SUB_SPEC,
+  })
+  assert.deepStrictEqual(result.picks, [], 'no fleet is proposed')
+  assert.ok(
+    result.warnings.some(text => /缺少所需舰种/.test(text) && /AS/.test(text)),
+    `the warning names the missing type, got: ${JSON.stringify(result.warnings)}`,
+  )
+})
+
+test('the same pool does produce a fleet once the 潜水母艦 is available', () => {
+  // 20 is 潜水母艦 (AS), which `compose.STYPE` does not carry — it is only used by rules.
+  const as = ship(99, 20, 59, { firepower: 30, antiAir: 27, asw: 19 })
+  const result = compose.compose({
+    mission: { api_id: 132, api_deck_num: 5 },
+    ships: [
+      as,
+      ship(1, compose.STYPE.SS, 60),
+      ship(2, compose.STYPE.SS, 60),
+      ship(3, compose.STYPE.SS, 60),
+      ship(4, compose.STYPE.DD, 90),
+    ],
+    excluded: new Set(),
+    equipment: [],
+    spec: WESTERN_SUB_SPEC,
+  })
+  assert.strictEqual(result.picks.length, 5, 'five ships')
+  assert.strictEqual(result.picks[0].shipId, 99, 'and the AS leads it')
+})
+
 console.log(`\n${passed} tests passed`)

@@ -15,6 +15,7 @@ const domain = require('./domain')
 const poi = require('./poi')
 const ezexped = require('./ezexped')
 const requirementCheck = require('./requirement-check')
+const { log } = require('./log')
 
 const DRUM_ITEM_ID = 75 // 輸送ドラム缶 master id
 const shipTypes = require('./data/ship-types')
@@ -130,10 +131,15 @@ function checkDeck(deckId, missionId, options = {}) {
 /**
  * Propose a fleet for one expedition.
  *
- * Ships already sitting in a *different* fleet are excluded: pulling a destroyer
- * out of the sortie fleet to run an expedition would silently break it.  The
- * deck being planned is the exception — its ships are exactly what the plan is
- * about to replace, so they must stay available.
+ * Ships sitting in a *different* fleet are avoided first: pulling a destroyer out of the sortie
+ * fleet to run an expedition would silently break it.  The deck being planned is the exception —
+ * its ships are exactly what the plan is about to replace, so they must stay available.
+ *
+ * That avoidance is a preference, not a rule.  When the free ships cannot meet the expedition at
+ * all, the plan is re-solved allowing ships parked in *idle* fleets to be borrowed: 遠征 132
+ * 西方潜水艦作戦 needs a 潜水母艦 in the flagship slot, and with the only AS sitting in another
+ * fleet the first pass had nothing to offer but destroyers.  Ships that are actually away on an
+ * expedition stay excluded — the game cannot recall them, so borrowing one is not an option.
  *
  * Results are cached briefly: the panel and the ticking task layer both plan for
  * several decks, and solving the same deck twice within one tick is pure waste.
@@ -142,6 +148,26 @@ function checkDeck(deckId, missionId, options = {}) {
  */
 const CACHE_TTL = 900
 const cache = new Map()
+
+/** Ship ids that are genuinely unavailable because their fleet is out on an expedition. */
+function shipsAwayOnExpedition() {
+  const out = new Set()
+  for (const deck of poi.getFleets() || []) {
+    const state = deck && deck.api_mission ? Number(deck.api_mission[0]) || 0 : 0
+    if (state !== 1) continue
+    for (const id of deck.api_ship || []) if (Number(id) > 0) out.add(Number(id))
+  }
+  return out
+}
+
+/** Which fleet a roster ship currently belongs to, 0 when it is free. */
+function deckOfShip(shipId) {
+  const wanted = Number(shipId)
+  for (const deck of poi.getFleets() || []) {
+    if ((deck.api_ship || []).some(id => Number(id) === wanted)) return Number(deck.api_id) || 0
+  }
+  return 0
+}
 
 function plan(missionId, options = {}) {
   const mission = domain.missionMaster(missionId)
@@ -165,42 +191,96 @@ function plan(missionId, options = {}) {
   if (hit && Date.now() - hit.at < CACHE_TTL) return hit.value
 
   const candidates = domain.candidateShips()
-  const pool = equipment.available({ forDeck: targetDeck })
-  const result = compose.compose({
-    mission: mission || { api_id: Number(missionId) },
-    ships: candidates,
-    excluded,
-    equipment: pool,
-    options: {
-      respectDamage: true,
-      minCond: options.minCond || 0,
-      minLevel: options.minLevel === undefined ? 30 : options.minLevel,
-      greatSuccess: Boolean(options.greatSuccess),
-    },
-  })
 
-  // validate the proposal against the authoritative requirements, so the panel
-  // never recommends a fleet that the checker would then reject
-  let validation = null
-  if (ezexped.available() && result.picks && result.picks.length) {
-    const byId = new Map(candidates.map(ship => [ship.id, ship]))
-    const ships = result.picks.map(pick => {
-      const ship = byId.get(pick.shipId) || {}
-      // the picks come in fleet order, and the flagship slot matters for FSLevel
-      return { ...ship, api_stype: pick.stype, api_lv: pick.level, cond: pick.cond }
+  /** Solve once with a given exclusion set; returns the plan pieces the caller needs. */
+  const solveWith = (excludedIds, deferredIds) => {
+    const pool = equipment.available({ forDeck: targetDeck })
+    const result = compose.compose({
+      mission: mission || { api_id: Number(missionId) },
+      ships: candidates,
+      excluded: excludedIds,
+      equipment: pool,
+      options: {
+        respectDamage: true,
+        minCond: options.minCond || 0,
+        minLevel: options.minLevel === undefined ? 30 : options.minLevel,
+        greatSuccess: Boolean(options.greatSuccess),
+        // usable, but only after every free ship has been passed over
+        deferred: deferredIds,
+      },
     })
-    validation = requirementCheck.evaluate(missionId, {
-      ships,
-      drums: result.drumsPlanned || 0,
-      drumCarriers: (result.picks || []).filter(pick => (pick.drums || 0) > 0).length,
-    })
+
+    // validate the proposal against the authoritative requirements, so the panel
+    // never recommends a fleet that the checker would then reject
+    let validation = null
+    if (ezexped.available() && result.picks && result.picks.length) {
+      const byId = new Map(candidates.map(ship => [ship.id, ship]))
+      const ships = result.picks.map(pick => {
+        const ship = byId.get(pick.shipId) || {}
+        // the picks come in fleet order, and the flagship slot matters for FSLevel
+        return { ...ship, api_stype: pick.stype, api_lv: pick.level, cond: pick.cond }
+      })
+      validation = requirementCheck.evaluate(missionId, {
+        ships,
+        drums: result.drumsPlanned || 0,
+        drumCarriers: (result.picks || []).filter(pick => (pick.drums || 0) > 0).length,
+      })
+    }
+    return { result, validation, pool }
+  }
+
+  // A plan is only usable when it actually satisfies the expedition.  Without ezexped the
+  // composition cannot be judged, so "the solver produced ships" has to be good enough.
+  const usable = ({ result, validation }) =>
+    Boolean(result.picks && result.picks.length) && (!validation || validation.ok !== false)
+
+  let attempt = solveWith(excluded)
+  let borrowed = []
+  if (!usable(attempt)) {
+    const away = shipsAwayOnExpedition()
+    // Ships that are actually out on an expedition cannot be recalled, so they stay excluded;
+    // the rest become *deferred* — allowed, but only after every free ship.
+    const relaxed = new Set(Array.from(excluded).filter(id => away.has(Number(id))))
+    const deferred = new Set(Array.from(excluded).filter(id => !away.has(Number(id))))
+    if (relaxed.size < excluded.size) {
+      const second = solveWith(relaxed, deferred)
+      if (usable(second)) {
+        attempt = second
+        borrowed = (second.result.picks || [])
+          .filter(pick => deferred.has(Number(pick.shipId)))
+          .map(pick => ({
+            shipId: Number(pick.shipId),
+            name: pick.shipName,
+            deckId: deckOfShip(pick.shipId),
+          }))
+        log.info(
+          `远征 ${missionId}：空闲舰娘不足，借用 ${borrowed
+            .map(item => `${item.name}（第 ${item.deckId} 舰队）`)
+            .join('、')}`,
+        )
+      }
+    }
+  }
+
+  const { result, validation, pool } = attempt
+  const warnings = (result.warnings || []).slice()
+  if (borrowed.length) {
+    warnings.unshift(
+      `借用其他舰队：${borrowed.map(item => `${item.name}（第 ${item.deckId} 舰队）`).join('、')}`,
+    )
   }
 
   const value = {
     ...result,
+    warnings,
+    // An empty plan is a *result*, not a missing one: the solver refused because no fleet in
+    // the pool can meet the composition.  Carry the reason so the panel can say why instead of
+    // the unhelpful "没有编队方案".
+    error: (result.picks || []).length ? undefined : warnings.join('；') || '无法生成编成方案',
     missionName: mission ? mission.api_name : `远征 ${missionId}`,
     available: candidates.length,
     excluded: excluded.size,
+    borrowed,
     equipmentAvailable: pool.length,
     // how much daihatsu the plan could use, and how much is locked up on ships
     // that belong to other fleets (the usual reason a plan looks daihatsu-poor)

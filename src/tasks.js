@@ -406,7 +406,14 @@ const TASKS = [  /* ---------------------------- repair ------------------------
             // the 编队 page.  When the anchors are not ready the old behaviour is kept —
             // write the draft and let the player apply it.
             if (cfg.autoCompose && !ctx.composeWarned?.has(key)) {
-              const plan = fleet.plan(missionId, { deckId: deck.deckId, greatSuccess: wantGreat })
+              // Same exclusion set the panel plans with, so the fleet that gets applied is the
+              // fleet the player was shown.  Free ships come first; a hull parked in another
+              // fleet is borrowed only when nothing free can meet the expedition.
+              const plan = fleet.plan(missionId, {
+                deckId: deck.deckId,
+                excluded: Array.from(domain.fleetRosterIds()),
+                greatSuccess: wantGreat,
+              })
               if (plan && plan.validation && plan.validation.ok) {
                 if (ctx.composeWarned) ctx.composeWarned.add(key)
                 const composition = compositionFromPlan(plan)

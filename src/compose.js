@@ -208,6 +208,8 @@ function compose(input) {
     greatSuccess: wantGreat,
     // only build the fleet around daihatsu we can actually mount
     daihatsuBudget: Math.min(4, daihatsuCount),
+    // ships the caller released only as a last resort: usable, but behind every free ship
+    deferred: options.deferred,
   })
   const warnings = (solved.issues || []).slice()
   const picked = solved.picks || []
