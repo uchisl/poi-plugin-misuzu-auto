@@ -299,7 +299,14 @@ async function dismissArtworkIfCovering() {
   await pacing.pause(questUi.QUEST_SETTLE_MS)
 }
 
-async function readTab(key) {
+/**
+ * @param {string} key tab key from `quest-ui`
+ * @param {{waitMs?: number}} [options] how long to wait for a list packet.  Switching to the tab
+ *   that is already showing sends nothing, so a caller that is *reusing* an open screen knows the
+ *   wait will end in a stale read and can ask for a shorter one.
+ */
+async function readTab(key, options = {}) {
+  const waitMs = Number(options.waitMs) || 5000
   const entry = questUi.tab(key)
   if (!entry) return { ok: false, quests: [], reason: `没有「${key}」这个分类` }
   installQuestWatcher()
@@ -335,7 +342,7 @@ async function readTab(key) {
     return all.filter(quest => Number(quest.type) === Number(entry.type))
   }
 
-  const deadline = Date.now() + 5000
+  const deadline = Date.now() + waitMs
   while (Date.now() < deadline) {
     if (lastList && lastList.at >= before) return { ok: true, quests: local() }
     await sleep(250)

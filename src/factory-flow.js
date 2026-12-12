@@ -788,12 +788,17 @@ function questByNo(no) {
  */
 async function questListForStep(questFlow) {
   if (questFlow.screenOpen && questFlow.screenOpen()) {
-    const read = await questFlow.readTab('daily')
-    if (read.ok && !read.stale) {
-      log.debug('复用已打开的任务界面')
+    const read = await questFlow.readTab('daily', { waitMs: 1500 })
+    if (read.ok) {
+      // `read.stale` means "no new packet arrived", not "wrong data": switching to the tab that is
+      // already showing sends nothing, so a step that pressed nothing (an already-collected claim,
+      // a skipped Fd) always reads back stale — and the board it returns is still the live one.
+      // Every press that *does* change the board raises a packet, and `claimReward` / `acceptQuest`
+      // both wait for the state change, so the list is current by the time we re-read it.
+      log.debug(`复用已打开的任务界面${read.stale ? '（无新数据包，列表未变）' : ''}`)
       return { ok: true, quests: read.quests, reused: true }
     }
-    log.debug('任务列表没有刷新，重新打开任务界面')
+    log.debug('读不到任务列表，重新打开任务界面')
   }
   return questFlow.refreshQuestList()
 }
