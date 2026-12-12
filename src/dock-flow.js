@@ -512,6 +512,32 @@ function dockedShipIds() {
   return new Set(docks.map(dock => Number(dock.shipId)).filter(Boolean))
 }
 
+/**
+ * Finish a repair that is already running, with 高速修復材.
+ *
+ * A ship in a dock cannot sail: the client refuses the sortie, and the flow then waits for a 舰队选择
+ * screen that never appears.  Waiting is the answer when buckets are off — but with them on the player
+ * has already said "do not wait", so one is spent here and the fleet can go.
+ *
+ * The button only exists while a ship occupies a dock, and it is level with that dock's row, so its y
+ * is the same arithmetic as the slot.  Its confirmation is the 入渠 dialog, which is why `confirm2` is
+ * pressed again — exactly what `dockShip` does after a fresh docking.
+ *
+ * @param {number} slot 1..4
+ * @returns {Promise<{ok: boolean, reason?: string}>}
+ */
+async function speedUpDock(slot, label) {
+  const row = Number(slot)
+  if (!row) return { ok: false, reason: '入渠栏位数据异常' }
+  const point = { gx: DOCK_UI.speedup.gx, gy: DOCK_UI.slot1.gy + (row - 1) * DOCK_UI.slotPitch }
+  await tap(point, label || `高速修復 栏位 ${row}`)
+  await pacing.pause(1200)
+  await tap(DOCK_UI.confirm2, '确认高速修復（二次确认）')
+  // the animation owns the row until it ends; the caller re-reads the dock afterwards
+  await pacing.pause(SPEEDUP_ANIMATION_MS)
+  return { ok: true }
+}
+
 /** Wait until poi reports the ship occupying a dock. */
 async function waitForDockStart(shipId, before, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs
@@ -605,4 +631,5 @@ module.exports = {
   refreshDockState,
   detectDockScreen,
   goToDock,
+  speedUpDock,
 }

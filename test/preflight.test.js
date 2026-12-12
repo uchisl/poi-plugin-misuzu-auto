@@ -837,4 +837,98 @@ test('a failed reading means "do not press"', () => {
   assert.match(body, /catch\(\(\) => \(\{ ok: false, score: 0 \}\)\)/, 'a miss falls back to not pressing')
 })
 
+/* ------------------------------------------------------------------ *
+ * a ship in a dock cannot sail
+ * ------------------------------------------------------------------ */
+
+console.log('\n入渠中的舰娘不能出击')
+
+const sortiePlan = require('../src/sortie-plan')
+
+test('the docked ships are the ones poi reports, with their slot', () => {
+  const ships = [{ id: 1, name: '甲' }, { id: 2, name: '乙' }, { id: 3, name: '丙' }]
+  const docks = [{ id: 1, shipId: 2 }, { id: 2, shipId: 0 }, { id: 3, shipId: 0 }, { id: 4, shipId: 0 }]
+  const out = sortiePlan.dockedInFleet(ships, docks)
+  assert.deepStrictEqual(out.map(s => s.name), ['乙'], 'only the docked one')
+  assert.strictEqual(out[0].slot, 1, 'and it knows which dock holds it')
+})
+
+test('an empty dock list, or a fleet with nobody in it, is nobody docked', () => {
+  assert.deepStrictEqual(sortiePlan.dockedInFleet([{ id: 1 }], []), [])
+  assert.deepStrictEqual(sortiePlan.dockedInFleet([], [{ id: 1, shipId: 5 }]), [])
+  // empty dock records are the normal state of the other three slots
+  assert.deepStrictEqual(sortiePlan.dockedInFleet([{ id: 1 }], [{ id: 1, shipId: 0 }, { id: 2, shipId: null }]), [])
+})
+
+test('a docked ship is not judged by its stale HP — it is a separate gate', () => {
+  // decideBeforeSortie keeps its 大破 rule; the sortie flow filters docked ships out of that input.
+  // If the dock gate were folded into it, a docked ship would be reported as 大破 instead of
+  // "waiting for a repair", and the run would stop instead of waiting.
+  const verdict = sortiePlan.decideBeforeSortie({
+    ships: [{ id: 1, name: '甲', hp: 1, maxHp: 30 }],
+    minCond: 60,
+    condFloor: 49,
+  })
+  assert.strictEqual(verdict.action, 'skip', 'the 大破 rule is unchanged for ships that are really hurt')
+  assert.match(verdict.reason, /大破/)
+})
+
+test('beforeSortie gates on the dock after the repair pass', () => {
+  const at = preflightSrc.indexOf('async function beforeSortie')
+  const body = preflightSrc.slice(at, preflightSrc.indexOf('module.exports', at))
+  const repairAt = body.indexOf('await repairFleet(')
+  const dockAt = body.indexOf('dockedFleetShips(deckId)')
+  const readyAt = body.indexOf("action: 'ready'")
+  assert.ok(repairAt > 0 && dockAt > 0 && readyAt > 0, 'all three steps are there')
+  assert.ok(repairAt < dockAt, 'the repair runs first — it is what puts ships in the dock')
+  assert.ok(dockAt < readyAt, 'and the fleet is only ready after the dock gate')
+})
+
+test('a rotation caller is told, so it can sail another entry', () => {
+  const at = preflightSrc.indexOf('async function beforeSortie')
+  const body = preflightSrc.slice(at, preflightSrc.indexOf('module.exports', at))
+  const gate = body.slice(body.indexOf('dockedFleetShips(deckId)'))
+  assert.match(gate, /if \(options\.allowPending\)/, 'the pending answer comes first')
+  assert.match(gate, /pendingIds: ids/, 'with the ids the rotation waits on')
+})
+
+test('buckets on means the repair is finished now, not waited out', () => {
+  const at = preflightSrc.indexOf('async function beforeSortie')
+  const body = preflightSrc.slice(at, preflightSrc.indexOf('module.exports', at))
+  const gate = body.slice(body.indexOf('dockedFleetShips(deckId)'))
+  assert.match(gate, /options\.useBucket !== false/, 'only when the player allowed buckets')
+  assert.match(gate, /speedUpDockedFleet/, 'and then the repair is sped up')
+  const helperAt = preflightSrc.indexOf('async function speedUpDockedFleet')
+  const helper = preflightSrc.slice(helperAt, preflightSrc.indexOf('\n}\n', helperAt))
+  assert.match(helper, /bucketCount\(\) <= 0/, 'never presses 高速修復 without a bucket in hand')
+  assert.match(helper, /speedUpDock/, 'it presses the dock row')
+  assert.match(helper, /stillDocked/, 'and checks the press worked before moving on')
+})
+
+test('a run started by hand spends nothing and does not block', () => {
+  const at = preflightSrc.indexOf('async function beforeSortie')
+  const body = preflightSrc.slice(at, preflightSrc.indexOf('module.exports', at))
+  const gate = body.slice(body.indexOf('dockedFleetShips(deckId)'))
+  const manualAt = gate.indexOf('options.manual')
+  const speedAt = gate.indexOf('speedUpDockedFleet')
+  assert.ok(manualAt > 0, 'the manual case is handled')
+  assert.ok(manualAt < speedAt, 'before any bucket is spent')
+  assert.match(gate.slice(manualAt, speedAt), /action: 'repair-pending'/, 'and it reports instead of waiting')
+})
+
+test('without a bucket the sortie waits instead of sailing', () => {
+  const at = preflightSrc.indexOf('async function beforeSortie')
+  const body = preflightSrc.slice(at, preflightSrc.indexOf('module.exports', at))
+  const gate = body.slice(body.indexOf('dockedFleetShips(deckId)'))
+  assert.match(gate, /waitForShipsRepaired/, 'it waits for those ships')
+  assert.match(gate, /入渠中，无法出击/, 'and says so if the wait gives up')
+  assert.match(gate, /what: '出击编成'/, 'the log names the right reason for the wait')
+})
+
+test('the speed-up presses the measured dock row', () => {
+  assert.match(dockSrc, /async function speedUpDock\(slot, label\)/)
+  assert.match(dockSrc, /gy: DOCK_UI\.slot1\.gy \+ \(row - 1\) \* DOCK_UI\.slotPitch/, 'same arithmetic as a docking')
+  assert.match(dockSrc, /DOCK_UI\.confirm2/, 'the confirmation dialog is the same one')
+})
+
 console.log(`\n${passed} tests passed`)

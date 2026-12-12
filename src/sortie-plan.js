@@ -227,4 +227,29 @@ function decideBeforeSortie(input = {}) {
   return { action: 'sortie', reason: '条件满足，出击' }
 }
 
-module.exports = { BATTLE, MAX_BATTLE_NODES, NIGHT_POLICY, decideAfterBattle, decideNightFight, decideBeforeSortie, formationForNode, smokeForNode }
+/**
+ * Ships of a deck that are sitting in a dock right now.
+ *
+ * A docked ship cannot sail whatever its HP says: the client refuses the whole sortie, and a flow that
+ * presses 出撃 anyway waits for a 舰队选择 screen that never appears.  That is a different question from
+ * 大破 — which is why it is not part of `decideBeforeSortie`, whose input already has the docked ships
+ * filtered out.
+ *
+ * Pure: `ships` are the fleet's ships (`{id, name}`), `docks` are poi's dock records (`{id, shipId}`).
+ *
+ * @param {Array<{id: number, name?: string}>} ships
+ * @param {Array<{id: number, shipId: number}>} docks
+ * @returns {Array<object>} the docked ships, each carrying the `slot` it occupies
+ */
+function dockedInFleet(ships, docks) {
+  const slotOf = new Map()
+  for (const dock of docks || []) {
+    const shipId = Number(dock && dock.shipId)
+    if (shipId) slotOf.set(shipId, Number(dock.id) || 0)
+  }
+  return (ships || [])
+    .filter(ship => slotOf.has(Number(ship.id)))
+    .map(ship => ({ ...ship, slot: slotOf.get(Number(ship.id)) }))
+}
+
+module.exports = { BATTLE, MAX_BATTLE_NODES, NIGHT_POLICY, decideAfterBattle, decideNightFight, decideBeforeSortie, dockedInFleet, formationForNode, smokeForNode }

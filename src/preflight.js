@@ -21,6 +21,7 @@ const domain = require('./domain')
 const dockFlow = require('./dock-flow')
 const sparkleRun = require('./sparkle-run')
 const sortieFlow = require('./sortie-flow')
+const sortiePlan = require('./sortie-plan')
 const { log } = require('./log')
 
 /**
@@ -313,7 +314,8 @@ async function repairFleetInner(deckId, options = {}) {
   // "already in the dock" still means this fleet cannot sail yet — and a rotation caller must know
   // that so it can try another entry. Without the pending ids the fleet looks ready and the rotation
   // sails it (or waits on it) instead of moving on. Only report them when the caller asked for the
-  // non-blocking pending mode; a plain caller waits in waitForDocks as before.
+  // non-blocking pending mode; the plain caller is caught by `beforeSortie`'s dock gate, which waits
+  // (or spends a bucket) before letting the fleet out.
   if (!todo.length) {
     if (options.allowPending && skipped.length) {
       return {
@@ -577,7 +579,8 @@ async function waitForShipsRepaired(shipIds, options = {}) {
     if (!announced) {
       announced = true
       const minutes = Math.ceil(remain / 60000)
-      log.info(`轮换编成的船都在修理，等待 ${docks.length} 艘完成，预计 ${minutes} 分钟`)
+      const what = options.what || '轮换编成的船'
+      log.info(`${what}都在修理，等待 ${docks.length} 艘完成，预计 ${minutes} 分钟`)
     }
     if (typeof options.onWait === 'function') {
       try {
@@ -680,6 +683,90 @@ async function refreshPortStateInner() {
   return { ok: true }
 }
 /**
+ * Ships of a deck that are sitting in a dock right now.
+ *
+ * The rule itself lives in `sortie-plan` so it can be tested without a client; this is the client-side
+ * wrapper that reads the fleet and the dock list.
+ *
+ * @param {number} deckId
+ * @returns {Array<object>} the docked ships, each carrying the `slot` it occupies
+ */
+function dockedFleetShips(deckId) {
+  return sortiePlan.dockedInFleet(sortieFlow.fleetShips(deckId), require('./poi').getDockStatus() || [])
+}
+
+/** How many 高速修復材 are in hand (0 when the client has not been read yet). */
+function bucketCount() {
+  try {
+    const map = require('./poi').getResourceMap() || {}
+    return Number(map['桶'] || 0)
+  } catch (_) {
+    return 0
+  }
+}
+
+/**
+ * Spend 高速修復材 on this deck's running repairs, so the fleet can sail now.
+ *
+ * Only used when the player allowed buckets for pre-sortie repairs.  A time bar (`bucketRepairMinutes`)
+ * still applies: a repair shorter than the bar is left to the timer, which is the whole point of 省桶.
+ *
+ * @returns {Promise<Array<object>>} whatever is still docked afterwards — empty when every repair finished
+ */
+async function speedUpDockedFleet(deckId, docked, options = {}) {
+  const bar = Number(options.bucketRepairMinutes) || 0
+  const docks = require('./poi').getDockStatus() || []
+  const targets = docked.filter(ship => {
+    if (!bar) return true
+    const dock = docks.find(record => Number(record.shipId) === Number(ship.id))
+    return Boolean(dock) && Number(dock.remain) >= bar * 60000
+  })
+  if (!targets.length) {
+    log.info(
+      `入渠中的 ${docked.map(ship => ship.name).join('、')} 剩余时间不到 ${bar} 分钟，按「省桶」设置等它修完`,
+    )
+    return docked
+  }
+  const entered = await dockFlow.goToDock().catch(err => ({ ok: false, reason: err && err.message }))
+  if (!entered.ok) {
+    log.warn(`打不开入渠界面，没法用高速修復材：${entered.reason || '未知原因'}`)
+    return docked
+  }
+  for (const ship of targets) {
+    if (bucketCount() <= 0) {
+      log.warn('高速修復材不够了，剩下的只能等它修完')
+      break
+    }
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await dockFlow.speedUpDock(ship.slot, `高速修復 ${ship.name}`)
+    } catch (err) {
+      // A refused press (master switch off, emergency stop, a screen that moved) must not take the
+      // sortie down with it — the caller falls back to waiting, which is the answer anyway.
+      log.warn(`高速修復 ${ship.name} 失败：${err && err.message}，改为等它修完`)
+      break
+    }
+    // the dock list only moves when the client refetches it, and the animation ends before that
+    // eslint-disable-next-line no-await-in-loop
+    await refreshDockStateLight().catch(() => {})
+    const stillDocked = (require('./poi').getDockStatus() || []).some(
+      record => Number(record.shipId) === Number(ship.id),
+    )
+    if (stillDocked) {
+      // the press did nothing — no bucket left, or the row was busy.  Stop rather than press the
+      // confirmation dialog blind on the remaining slots.
+      log.warn(`高速修復 ${ship.name} 没有生效，停止加速`)
+      break
+    }
+    log.info(`已用高速修復材完成 ${ship.name} 的入渠`)
+  }
+  // the docks are a detour; the caller expects to carry on from the 母港 with fresh numbers
+  await require('./expedition-flow').returnToPort().catch(() => {})
+  await refreshPortStateInner().catch(() => {})
+  return dockedFleetShips(deckId)
+}
+
+/**
  * May this fleet leave port?  Repairs first, then the roster gate.
  *
  * Order matters: repairing brings a ship *back* to the dock, which does not change the roster count,
@@ -749,6 +836,59 @@ async function beforeSortie(deckId, options = {}) {
     }
   }
 
+  // 3) A ship in a dock cannot sail at all — whatever its HP says.
+  //
+  //    The client refuses the sortie and the flow then waits for a 舰队选择 screen that never appears:
+  //    measured, six identical "「決定」 后没有出现「舰队选择」" failures at 60-second intervals, each one
+  //    preceded by 「已在入渠中，跳过：対馬改」.  The repair pass had called the fleet ready because the only
+  //    damaged ship was already in a dock, so the sortie sailed into a refusal and burned the cooldown.
+  //
+  //    A rotation caller wants the pending answer, so it can sail another entry instead of blocking on
+  //    this one.  Everyone else either finishes the repair now with a bucket — the player who turned
+  //    buckets on has already said "do not wait" — or waits for the timer, which is the same rule a
+  //    repair this flow started itself follows.
+  let dockedNow = dockedFleetShips(deckId)
+  if (dockedNow.length) {
+    const names = dockedNow.map(ship => ship.name)
+    const ids = dockedNow.map(ship => Number(ship.id))
+    if (options.allowPending) {
+      return { ok: false, action: 'repair-pending', reason: `修理中：${names.join('、')}`, pending: names, pendingIds: ids }
+    }
+    // A run the player started by hand is watched: spend nothing on their behalf, and do not sit on
+    // the client for half an hour either — say what is in the way and let them decide.
+    if (options.manual) {
+      return {
+        ok: false,
+        action: 'repair-pending',
+        reason: `入渠中，无法出击：${names.join('、')}`,
+        pending: names,
+        pendingIds: ids,
+      }
+    }
+    if (options.useBucket !== false) {
+      dockedNow = await speedUpDockedFleet(deckId, dockedNow, options)
+    }
+    if (dockedNow.length) {
+      const waiting = dockedNow.map(ship => ship.name)
+      log.info(`入渠中的舰娘不能出击，等它修好：${waiting.join('、')}`)
+      const waited = await waitForShipsRepaired(dockedNow.map(ship => Number(ship.id)), {
+        onWait: options.onWait,
+        what: '出击编成',
+      })
+      if (!waited.ok) {
+        return {
+          ok: false,
+          action: 'repair-pending',
+          reason: `入渠中，无法出击：${waiting.join('、')}（${waited.reason}）`,
+          pending: waiting,
+          pendingIds: dockedNow.map(ship => Number(ship.id)),
+        }
+      }
+      // the fleet's HP comes from the port snapshot, so read it again before the sortie judges it
+      await refreshPortStateInner().catch(() => {})
+    }
+  }
+
   return { ok: true, action: 'ready', room }
 }
 
@@ -763,6 +903,8 @@ module.exports = {
   planDocking,
   repairTimes,
   waitForShipsRepaired,
+  dockedFleetShips,
+  speedUpDockedFleet,
   refreshPortState,
   isBusy: () => Boolean(preflightRunning),
   beforeSortie,
