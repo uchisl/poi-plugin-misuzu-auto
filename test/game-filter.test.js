@@ -450,6 +450,108 @@ test('it refuses to install outside the game frame', () => {
   }
 })
 
+console.log('runtime: which screen the client is showing')
+
+/**
+ * Put a stage in front of the runtime the way the client's renderer does, then ask what is on it.
+ *
+ * The stage is captured from `render()`, so nothing is known until one render has happened — which
+ * is exactly the order the real page runs in.
+ */
+function screenOf(stage) {
+  const { page } = runRuntime({ version: 'test-screen', enabled: false, ships: [] })
+  page.window.PIXI.WebGLRenderer.prototype.render.call({}, stage)
+  return page.window.__kanauto_filter.screen()
+}
+
+test('a bare stage reports no overlay', () => {
+  const res = screenOf({ children: [] })
+  assert.strictEqual(res.ok, true)
+  assert.strictEqual(res.overlay, '')
+})
+
+test('the organizer reports 編成', () => {
+  const organizer = { children: [], deckLayer: {}, _onClickShipChange() {} }
+  const res = screenOf({ children: [{ children: [organizer] }] })
+  assert.strictEqual(res.overlay, 'organize')
+  assert.strictEqual(res.organize, true)
+})
+
+test('the 改装 view reports 改装', () => {
+  const remodel = { children: [], _onClickKindaika() {}, _changeSlotItem() {} }
+  const res = screenOf({ children: [remodel] })
+  assert.strictEqual(res.overlay, 'remodel')
+  assert.strictEqual(res.remodel, true)
+})
+
+test('an overlay the client has hidden is not reported', () => {
+  // The port keeps its furniture and its ring menu alive behind every sub-screen, so presence alone
+  // would report two screens at once; only what is actually drawn counts.
+  const hidden = { children: [], deckLayer: {}, _onClickShipChange() {}, worldVisible: false }
+  const res = screenOf({ children: [hidden] })
+  assert.strictEqual(res.overlay, '')
+})
+
+test('with no stage yet it says so instead of guessing', () => {
+  const { page } = runRuntime({ version: 'test-screen', enabled: false, ships: [] })
+  const res = page.window.__kanauto_filter.screen()
+  assert.strictEqual(res.ok, false)
+  assert.strictEqual(res.reason, 'no-stage')
+})
+
+console.log('the flows address ships and equipment by plan position')
+
+test('the picker rows are the plan minus what is already in the deck', () => {
+  const formation = require('../src/formation-flow')
+  // deck 4 currently holds 11 and 22
+  const deckShipIds = [11, 22, -1, -1, -1, -1]
+  const original = require('../src/poi').getFleets
+  require('../src/poi').getFleets = () => [
+    { api_id: 1 },
+    { api_id: 2 },
+    { api_id: 3 },
+    { api_id: 4, api_ship: deckShipIds },
+  ]
+  try {
+    // 22 is in the deck, so the picker never lists it: rows are 11? no — 11 too.
+    const order = formation.filteredOrder(4, [11, 22, 33, 44], 33)
+    assert.deepStrictEqual(order, [33, 44], 'only the plan ships the picker can still offer')
+    // the target itself being in the deck means the row is meaningless: fall back
+    assert.strictEqual(formation.filteredOrder(4, [11, 33], 22), null)
+    // and a target that is not in the plan at all falls back too
+    assert.strictEqual(formation.filteredOrder(4, [33, 44], 99), null)
+  } finally {
+    require('../src/poi').getFleets = original
+  }
+})
+
+test('applyDeck skips the sort check and the type tabs when the filter is up', () => {
+  const src = fs.readFileSync(path.join(SRC, 'formation-flow.js'), 'utf8')
+  const applyDeck = src.slice(src.indexOf('async function applyDeck'), src.indexOf('module.exports'))
+  assert.match(applyDeck, /beginForApply\(deckId, shipIds/, 'the plan goes up before the picker')
+  assert.match(applyDeck, /if \(!planOrder\) \{/, 'the old path survives as the fallback')
+  // forceSortOrder and setFilters must sit inside that fallback, not before it
+  const fallback = applyDeck.slice(applyDeck.indexOf('if (!planOrder) {'))
+  assert.match(fallback.slice(0, 900), /forceSortOrder/, 'sort verification only when not filtered')
+  assert.match(applyDeck, /finally \{[^}]*endApply/, 'and the player\'s own filter is put back')
+})
+
+test('the equipment picker is row 1 of page 1 when the filter is up', () => {
+  const src = fs.readFileSync(path.join(SRC, 'remodel-flow.js'), 'utf8')
+  const slot = src.slice(src.indexOf('const attempt = async index =>'), src.indexOf('let targetIndex = target'))
+  assert.match(slot, /equipMeta/, 'it asks the page what it actually filtered')
+  assert.match(slot, /meta\.memShipId === Number\(ship\.id\)/, 'for this ship')
+  assert.match(slot, /meta\.slotIndex === slotIndex/, 'and this slot')
+  assert.match(slot, /rowInPage = 0/, 'then row 1')
+  assert.match(slot, /if \(!filtered\) \{[\s\S]*setShowEquipped/, 'the 他艦装備中 toggle only on the old path')
+  assert.match(src, /beginForApply\(id, ships, desiredEquips\)/, 'the loadout goes up first')
+})
+
+test('endApply with nothing held is a no-op', async () => {
+  await gameFilter.endApply()
+  assert.ok(true)
+})
+
 Promise.all(pending).then(() => {
   console.log(`\n${passed} tests passed`)
 })

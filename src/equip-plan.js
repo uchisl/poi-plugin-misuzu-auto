@@ -405,7 +405,12 @@ function planDeckLoadout(input) {
     const hasSameShipSwap = slotPlans.some(
       s => s.action === 'equip' && item.current.some(cur => cur.instanceId === s.instanceId && cur.slot !== s.slot),
     )
-    const useUnsetAll = hasChanges && (removeCount > 0 || changeCount > 1 || hasSameShipSwap)
+    // Clearing is destructive and the slots marked `keep` are never written back, so it is only
+    // safe when nothing on the ship has to survive: a `keep` slot that still holds an item would
+    // be stripped and then left empty.  Measured with the old rule: a ship whose slot 1 already
+    // matched would have lost it, because slot 1 was `keep` while slot 3 was `remove`.
+    const keepWithEquip = slotPlans.some(s => s.action === 'keep' && s.instanceId > 0)
+    const useUnsetAll = hasChanges && !keepWithEquip && (removeCount > 0 || changeCount > 1 || hasSameShipSwap)
 
     steps.push({
       slotIndex: item.slotIndex,

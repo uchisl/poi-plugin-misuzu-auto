@@ -74,7 +74,9 @@ async function pressAnchor(name, label, options = {}) {
   if (!anchor) throw new Error(`改装锚点未校准：${name}`)
   let target = { gx: anchor.gx, gy: anchor.gy }
   if (options.verify) {
-    const check = await uiAnchors.verify(bridge, name, { local: true }).catch(() => ({ ok: false }))
+    const check = await uiAnchors
+      .verify(bridge, name, { local: true, marginX: options.marginX, marginY: options.marginY })
+      .catch(() => ({ ok: false }))
     if (check.ok && check.gx !== undefined && check.gy !== undefined) {
       target = { gx: check.gx, gy: check.gy }
     } else if (options.strict) {
@@ -82,6 +84,37 @@ async function pressAnchor(name, label, options = {}) {
     }
   }
   return tap(target, label || name)
+}
+
+/**
+ * Press the × at the left of the equipment slot list, which takes every item off the ship.
+ *
+ * Its height is not fixed: the × hangs at the bottom of the slot list, so a 6-slot ship draws it
+ * about a hundred pixels lower than a 3-slot one.  A recorded coordinate therefore only fits the
+ * ship it was recorded on, and a hard-coded one put the press in the middle of a slot row instead —
+ * measured, the press landed on the equipment list and opened a 変更確認 dialog for the wrong item.
+ *
+ * So the × is *found*, not assumed: the anchor holds a patch of the glyph and the search window is
+ * tall enough to cover every slot count.  The recorded coordinate is only the centre of that
+ * window.  When nothing is equipped the client does not draw the × at all — callers check that
+ * first, and a miss here is reported rather than clicked blind.
+ *
+ * @returns {Promise<{ok: boolean, gx?: number, gy?: number, reason?: string}>}
+ */
+async function clearAllEquipment(label) {
+  if (uiAnchors.ready('remodel.clearAll')) {
+    const hit = await uiAnchors
+      .verify(bridge, 'remodel.clearAll', { local: true, marginX: 30, marginY: 220 })
+      .catch(() => ({ ok: false }))
+    if (hit.ok) {
+      await tap({ gx: hit.gx, gy: hit.gy }, label)
+      return { ok: true, gx: hit.gx, gy: hit.gy, score: hit.score }
+    }
+    log.warn(`改装：没找到装备槽左侧的 ×（匹配 ${hit.score || 0}），改用「全解除」坐标`)
+  }
+  if (!uiAnchors.ready('remodel.unsetAll')) return { ok: false, reason: '未校准「全解除」×' }
+  await pressAnchor('remodel.unsetAll', label)
+  return { ok: true, via: 'unsetAll' }
 }
 
 /**
@@ -148,13 +181,33 @@ function readiness(options = {}) {
     ok: missing.length === 0,
     missing,
     canPage: Boolean(anchors['remodel.pager1'] && anchors['remodel.pager5']),
-    canUnsetAll: Boolean(anchors['remodel.unsetAll']),
+    // Either the × at the left of the slot list (image-located, see `clearAllEquipment`) or the
+    // older 「全解除」 coordinate.
+    canUnsetAll: Boolean(anchors['remodel.clearAll'] || anchors['remodel.unsetAll']),
     canRemove: Boolean(anchors['remodel.equipRemove']),
     canDeprive: Boolean(anchors['remodel.showEquipped'] && anchors['remodel.depriveConfirm']),
   }
 }
 
-/** Row centre for a 0-based row in the current equipment picker page. */
+/**
+ * Where the × of one equipment slot sits.
+ *
+ * The × is drawn on the slot row itself, at the right end of the 艦船ステータス panel, and every
+ * row uses the same column — so the row pitch of the slot anchors is all that is needed.  The
+ * calibrated `remodel.equipRemove` is the × of slot 1 and doubles as the column.
+ */
+function slotRemovePoint(slotIndex, anchors = uiAnchors.load()) {
+  const base = anchors['remodel.equipRemove']
+  if (!base) return null
+  const s1 = anchors['remodel.slot1']
+  const s2 = anchors['remodel.slot2']
+  const pitch = s1 && s2 ? Math.max(20, Math.round(s2.gy - s1.gy)) : 46
+  return { gx: base.gx, gy: base.gy + Number(slotIndex) * pitch }
+}
+
+/**
+ * Row centre for a 0-based row in the current equipment picker page.
+ */
 function equipRowPoint(rowInPage, anchors = uiAnchors.load()) {
   const row1 = anchors['remodel.equipRow1']
   const row2 = anchors['remodel.equipRow2']
@@ -187,8 +240,20 @@ function pagerLayout(anchors = uiAnchors.load()) {
   }
 }
 
+/**
+ * Is the 改装 screen showing?
+ *
+ * The scene graph answers first for the same reason it does in `formation-flow`: a run that starts
+ * with 改装 already open has no packet to wait for, and pressing 「改装」 at the port's coordinate
+ * while on 改装 lands on the ship portrait instead of opening anything.
+ */
 async function detectRemodelScreen() {
   const { apiScreen } = require('./expedition-flow')
+  const page = await require('./game-filter').screen().catch(() => null)
+  if (page && page.ok) {
+    if (page.overlay === 'remodel') return { screen: 'remodel', via: 'scene' }
+    if (page.overlay) return { screen: 'unknown', via: 'scene', overlay: page.overlay }
+  }
   if (apiScreen().screen === 'remodel') return { screen: 'remodel', via: 'api' }
   if (uiAnchors.ready('remodel.deck1')) {
     const hit = await uiAnchors.verify(bridge, 'remodel.deck1', { local: true }).catch(() => ({ ok: false }))
@@ -205,6 +270,12 @@ async function goToRemodel(maxSteps = 3) {
     if (state.screen === 'remodel') return { ok: true }
     if (i === 0) {
       await expeditionFlow.clearPortOverlays({ manual: manualRun }).catch(() => {})
+    }
+    // 改装 is opened from the port, and every sub-screen (編成, 補給…) is drawn over that button:
+    // pressing its coordinate from 編成 lands on a ship portrait.  Going home is a precondition.
+    if (!(await expeditionFlow.portIsShowing())) {
+      await expeditionFlow.returnToPort(3, { manual: manualRun }).catch(() => ({}))
+      await pacing.pause(800)
     }
     await pressAnchor('port.remodel', '母港「改装」')
     await pacing.pause(2400)
@@ -338,9 +409,12 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
       }
       return { ok: false, reason: `第 ${slotIndex + 1} 槽需要卸下装备，但未校准 remodel.equipRemove` }
     }
-    await pressAnchor(`remodel.slot${slotIndex + 1}`, `改装：第 ${slotIndex + 1} 装备槽`)
-    await pacing.pause(1100)
-    await pressAnchor('remodel.equipRemove', `卸下第 ${slotIndex + 1} 槽装备`)
+    // The × sits on the slot row, and the drawer that `remodel.slot{n}` opens covers it — so the
+    // drawer stays shut here.  Measured: opening it first put the press on the equipment list and
+    // opened a 変更確認 dialog offering the wrong item.
+    const removePoint = slotRemovePoint(slotIndex)
+    if (!removePoint) return { ok: false, reason: '未校准 remodel.equipRemove' }
+    await tap(removePoint, `卸下第 ${slotIndex + 1} 槽装备`)
     await pacing.pause(1100)
     const waited = await waitForSlotChange(ship.id, slotIndex, previousInstanceId)
     if (!waited.ok || waited.observed.instanceId !== 0) {
@@ -373,22 +447,45 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
   const attempt = async index => {
     const before = readShipSlot(ship.id, slotIndex)
     const prevId = before ? before.instanceId : 0
-    const page = Math.floor(index / EQUIP_ROWS_PER_PAGE) + 1
-    const rowInPage = index % EQUIP_ROWS_PER_PAGE
-    const rowPt = equipRowPoint(rowInPage)
-    if (!rowPt) return { ok: false, reason: '未校准 remodel.equipRow1 / remodel.equipRow2' }
+    let page = Math.floor(index / EQUIP_ROWS_PER_PAGE) + 1
+    let rowInPage = index % EQUIP_ROWS_PER_PAGE
+    if (!equipRowPoint(rowInPage)) return { ok: false, reason: '未校准 remodel.equipRow1 / remodel.equipRow2' }
 
     await pressAnchor(`remodel.slot${slotIndex + 1}`, `改装：打开第 ${slotIndex + 1} 装备槽`)
     await pacing.pause(1200)
 
-    // Match the picker's list to the row model: free-only for a plain equip, other-ship
-    // equipment only when the item has to be taken off another ship.
-    await setShowEquipped(useDeprive)
+    // With the page filter on, the picker holds only the items this slot needs — the plan's item
+    // and nothing else — so it is row 1 of page 1, and neither the 他艦装備中 toggle nor the pager
+    // has any say.  The filter is asked what it actually produced rather than assumed: if it is
+    // not filtering this ship and slot (page reloaded, another plugin took over), the old
+    // paging path below runs instead of pressing row 1 blind.
+    let filtered = false
+    if (options.useFilter) {
+      // eslint-disable-next-line global-require
+      const st = await require('./game-filter')
+        .status()
+        .catch(() => null)
+      const meta = st && st.ok ? st.equipMeta : null
+      filtered = Boolean(meta && meta.memShipId === Number(ship.id) && meta.slotIndex === slotIndex && meta.shown > 0)
+      if (filtered) {
+        page = 1
+        rowInPage = 0
+      } else {
+        log.warn(`改装：${ship.name || `#${ship.id}`} 第 ${slotIndex + 1} 槽筛选未生效，改用逐页查找`)
+      }
+    }
 
-    const paged = await goToEquipPage(page)
-    if (!paged.ok) return { ok: false, reason: paged.reason }
+    if (!filtered) {
+      // Match the picker's list to the row model: free-only for a plain equip, other-ship
+      // equipment only when the item has to be taken off another ship.
+      await setShowEquipped(useDeprive)
 
-    await tap(rowPt, `选装备第 ${rowInPage + 1} 行（第 ${page} 页）`)
+      const paged = await goToEquipPage(page)
+      if (!paged.ok) return { ok: false, reason: paged.reason }
+    }
+
+    const rowPt = equipRowPoint(rowInPage)
+    await tap(rowPt, `选装备第 ${rowInPage + 1} 行（第 ${page} 页）${filtered ? '·筛选' : ''}`)
     await pacing.pause(800)
     await pressAnchor('remodel.equipConfirm', '确认装備')
     await pacing.pause(1000)
@@ -508,6 +605,10 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
   takeLock()
   manualRun = Boolean(options.manual)
   let changed = 0
+  // The equipment half of the plan goes to the game page before the first slot is opened, so each
+  // picker lists only the item that slot needs — one row, one page, no 他艦装備中 toggle.
+  const gameFilter = require('./game-filter')
+  const useFilter = options.useFilter === false ? false : await gameFilter.beginForApply(id, ships, desiredEquips)
   try {
     const entered = await goToRemodel()
     if (!entered.ok) return { ok: false, changed, reason: entered.reason, warnings: plan.warnings }
@@ -526,11 +627,18 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
         const hasAny = Array.from({ length: step.slotCount }, (_, idx) => readShipSlot(ship.id, idx))
           .some(slot => slot && slot.instanceId > 0)
         if (hasAny) {
-          await pressAnchor('remodel.unsetAll', `改装：全解除 ${step.shipName}`)
+          // Clear first, then mount: an empty slot list is the one state the picker cannot get
+          // wrong, and it is what the player does by hand.  The × only exists while something is
+          // equipped, which is what `hasAny` above is for.
+          const clearedBy = await clearAllEquipment(`改装：清空 ${step.shipName} 的装备`)
           await pacing.pause(1100)
-          const cleared = await waitForAllCleared(ship.id, step.slotCount, 6000)
-          if (!cleared.ok) {
-            log.warn(`改装：${step.shipName} 全解除未立即生效，继续逐槽覆盖`)
+          if (!clearedBy.ok) {
+            log.warn(`改装：${step.shipName} 清空装备失败（${clearedBy.reason}），继续逐槽覆盖`)
+          } else {
+            const cleared = await waitForAllCleared(ship.id, step.slotCount, 6000)
+            if (!cleared.ok) {
+              log.warn(`改装：${step.shipName} 全解除未立即生效，继续逐槽覆盖`)
+            }
           }
         }
       }
@@ -538,7 +646,11 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
       for (const slotPlan of step.slots) {
         if (slotPlan.action === 'keep' || slotPlan.action === 'missing') continue
         // eslint-disable-next-line no-await-in-loop
-        const res = await equipOneSlot(ship, slotPlan, caps, options)
+        // `useFilter` is decided here, not by the caller: the plan was pushed above and the slot
+        // picker's answer is what decides the row.  Forgetting to pass it made every slot fall
+        // through to the paging path with the filter plainly on — measured, 40 presses of the
+        // pager looking for page 39 of a list that had one item on page 1.
+        const res = await equipOneSlot(ship, slotPlan, caps, { ...options, useFilter })
         if (!res.ok) {
           return { ok: false, changed, reason: `${step.shipName} ${res.reason}`, warnings: plan.warnings }
         }
@@ -548,13 +660,14 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
     }
 
     const home = await require('./expedition-flow')
-      .returnToPort()
+      .returnToPort(3, { manual: manualRun })
       .catch(err => ({ ok: false, reason: err && err.message }))
     if (!home.ok) {
       log.warn(`换装完成，但没能回到母港：${home.reason || home.via || '未知原因'}`)
     }
     return { ok: true, changed, warnings: plan.warnings, home }
   } finally {
+    if (useFilter) await gameFilter.endApply().catch(() => {})
     releaseLock()
     manualRun = false
   }

@@ -445,14 +445,24 @@ async function selectFleet(deckId) {
 /**
  * Is the 編成 screen showing?
  *
- * The client announces it: opening 編成 requests `api_get_member/preset_deck`.  That
- * is far more reliable than a template, because the screen has no element unique
- * enough to recognise — the bottom bar is drawn on several screens and the slots look
- * like any other ship card.  The template stays as a fallback for the case where the
- * request scrolled out of the event window.
+ * Three answers, in order of how much they can be trusted when they say yes:
+ *
+ *   1. the client's own scene graph — it knows exactly which overlay it drew.  This is the only
+ *      signal that works when the run *starts* on 編成: the packet below is sent once, when the
+ *      screen opens, and a screen that was already open sends nothing.  Measured: a second run
+ *      while sitting on 編成 pressed 「編成」 at the port's coordinate (a ship card there), nothing
+ *      happened, and the flow reported 「没有进入编成界面」 about a screen it was already on.
+ *   2. `api_get_member/preset_deck`, which the client requests when 編成 is opened.
+ *   3. the template, for when the request scrolled out of the event window.
  */
 async function detectFormationScreen() {
   const { apiScreen } = require('./expedition-flow')
+  const page = await require('./game-filter').screen().catch(() => null)
+  if (page && page.ok) {
+    if (page.overlay === 'organize') return { screen: 'formation', via: 'scene' }
+    // A different overlay is on screen, so whatever the packet says is stale.
+    if (page.overlay) return { screen: 'unknown', via: 'scene', overlay: page.overlay }
+  }
   if (apiScreen().screen === 'formation') return { screen: 'formation', via: 'api_get_member/preset_deck' }
   if (!uiAnchors.ready('formation.slot1')) return { screen: 'unknown', reason: 'formation.slot1 未校准' }
   const hit = await uiAnchors.verify(bridge, 'formation.slot1', { local: true }).catch(() => ({ ok: false }))
@@ -475,7 +485,7 @@ async function goToFormation(maxSteps = 4) {
     // anywhere in the click audit trail, while (300,200) was opening 編成 correctly by hand.
     // `portIsShowing()` is the check `returnToPort()` itself trusts, so ask it directly.
     if (!(await expeditionFlow.portIsShowing())) {
-      await expeditionFlow.returnToPort().catch(() => ({}))
+      await expeditionFlow.returnToPort(3, { manual: manualRun }).catch(() => ({}))
       await pacing.pause(1000)
     }
     // Always press: going home is a precondition, not the goal, and a failed returnToPort must
@@ -487,20 +497,42 @@ async function goToFormation(maxSteps = 4) {
 }
 
 /**
+ * The picker's rows while the page filter is on: the plan's ships, in plan order, minus the ones
+ * already in the deck — because the client never lists a ship that is already in the fleet.
+ *
+ * Returns null when the target ship itself is already in the deck: the picker will not list it, so
+ * the filtered row means nothing and the caller falls back to the roster path.
+ */
+function filteredOrder(deckId, shipIds, targetId) {
+  const inDeck = new Set(deckShipIds(deckId))
+  if (inDeck.has(Number(targetId))) return null
+  const order = (shipIds || []).map(Number).filter(id => id > 0 && !inDeck.has(id))
+  return order.includes(Number(targetId)) ? order : null
+}
+
+/**
  * Place one ship into one slot, correcting the row mapping as it goes.
  *
  * @param {number} deckId deck being edited
  * @param {number} slotIndex 0-based slot
  * @param {number} shipId target ship
  * @param {number[]|null} typeFilter api_stype values the picker is currently showing
- * @param {{pickerOpen?: boolean}} [options] set when the caller already opened the picker
+ * @param {{pickerOpen?: boolean, planOrder?: number[]}} [options] `pickerOpen` when the caller
+ *   already opened the picker; `planOrder` when the in-game filter is showing only the plan's
+ *   ships, in which case that list — not the roster — is what the rows refer to.
  * @returns {Promise<{ok: boolean, row?: number, reason?: string}>}
  */
 async function placeShip(deckId, slotIndex, shipId, typeFilter, options = {}) {
   const slot = FORMATION_UI.slots[slotIndex]
   if (!slot) return { ok: false, reason: `没有第 ${slotIndex + 1} 号位的坐标` }
 
-  const order = rosterOrder(typeFilter)
+  // With the page filter on, the picker holds exactly the plan's ships in plan order — no sorting,
+  // no type filter, no paging — so the row is the ship's index in that list.  Without it the row is
+  // the ship's index in the roster after the type filter, which is what the old path computed.
+  const planOrder = Array.isArray(options.planOrder) ? options.planOrder.map(Number) : null
+  const order = planOrder
+    ? planOrder.map(id => ({ id }))
+    : rosterOrder(typeFilter)
   const target = order.findIndex(item => Number(item.id) === Number(shipId))
   if (target < 0) return { ok: false, reason: `舰娘 #${shipId} 不在筛选后的名单里` }
 
@@ -685,7 +717,7 @@ async function clearSlots(deckId, options = {}) {
       return { ok: false, reason: `清空后仍有 ${after.length} 艘（预期只剩旗舰）`, kept: after.length }
     }
     log.info(`第 ${deckId} 舰队已清空：${before.length} 艘 → ${after.length} 艘`)
-    await require('./expedition-flow').returnToPort().catch(() => {})
+    await require('./expedition-flow').returnToPort(3, { manual: manualRun }).catch(() => {})
     return { ok: true, kept: after.length }
   } finally {
     busy = false
@@ -714,6 +746,10 @@ async function applyDeck(deckId, shipIds, options = {}) {
   busy = true
   manualRun = Boolean(options.manual)
   const placed = []
+  // Show the plan in the game page before the picker opens, so each ship is at a known row instead
+  // of at a row computed from a 293-entry roster.  `endApply` puts the player's own filter back.
+  const gameFilter = require('./game-filter')
+  const useFilter = options.useFilter === false ? false : await gameFilter.beginForApply(deckId, shipIds, null)
   try {
     const entered = await goToFormation()
     if (!entered.ok) return { ok: false, placed, reason: entered.reason }
@@ -774,23 +810,38 @@ async function applyDeck(deckId, shipIds, options = {}) {
       const opened = await openPicker(i)
       if (!opened.ok) return { ok: false, placed, reason: opened.reason }
 
-      // Confirm the picker's order before computing a row number.
-      //
-      // The player can change the sort at any time by clicking the button, and a row index only
-      // means something relative to a known order.  Assuming it was 等级降序 is what wrote the
-      // wrong ship: the client was sorting by 新着, so slot 2 came out as 阿武隈改二 instead of
-      // 球磨改.  The order is read from the button's picture and corrected if needed.  Filtering
-      // does not change it, so this only has to be done once per picker.
-      const sorted = await formationSort.forceSortOrder({ manual: manualRun })
-      if (!sorted.ok) {
-        log.warn(`编成失败（第 ${i + 1} 号位）：${sorted.reason}`)
-        return { ok: false, placed, reason: sorted.reason }
+      let planOrder = null
+      if (useFilter) {
+        // The picker is showing the plan's ships, in plan order, minus the ones already in the
+        // deck — so the row is an index into that short list, and the sort order, the type tabs
+        // and the pager all stop mattering.  Checking the list against the plan is what keeps
+        // this honest: if the page filter is not actually up (the frame was reloaded under us),
+        // the fallback below computes the row the old way instead of pressing row 1 blindly.
+        planOrder = filteredOrder(deckId, shipIds, shipId)
       }
 
-      // filters and paging only exist inside the picker
-      if (group) await setFilters([group.key])
+      if (!planOrder) {
+        // Confirm the picker's order before computing a row number.
+        //
+        // The player can change the sort at any time by clicking the button, and a row index only
+        // means something relative to a known order.  Assuming it was 等级降序 is what wrote the
+        // wrong ship: the client was sorting by 新着, so slot 2 came out as 阿武隈改二 instead of
+        // 球磨改.  The order is read from the button's picture and corrected if needed.  Filtering
+        // does not change it, so this only has to be done once per picker.
+        const sorted = await formationSort.forceSortOrder({ manual: manualRun })
+        if (!sorted.ok) {
+          log.warn(`编成失败（第 ${i + 1} 号位）：${sorted.reason}`)
+          return { ok: false, placed, reason: sorted.reason }
+        }
 
-      const result = await placeShip(deckId, i, shipId, group ? group.types : null, { pickerOpen: true })
+        // filters and paging only exist inside the picker
+        if (group) await setFilters([group.key])
+      }
+
+      const result = await placeShip(deckId, i, shipId, group ? group.types : null, {
+        pickerOpen: true,
+        planOrder,
+      })
       if (!result.ok) {
         log.warn(`编成失败（第 ${i + 1} 号位）：${result.reason}`)
         return { ok: false, placed, reason: result.reason }
@@ -822,13 +873,14 @@ async function applyDeck(deckId, shipIds, options = {}) {
     // fine; the caller then pressed 補給 and 補給 on a screen that had neither, produced no charge,
     // and the whole session stopped with a message about the supply rather than about navigation.
     const home = await require('./expedition-flow')
-      .returnToPort()
+      .returnToPort(3, { manual: manualRun })
       .catch(err => ({ ok: false, reason: err && err.message }))
     if (!home.ok) {
       log.warn(`编成完成，但没能回到母港：${home.reason || home.via || '未知原因'}`)
     }
     return { ok: true, placed, home }
   } finally {
+    if (useFilter) await gameFilter.endApply().catch(() => {})
     busy = false
     manualRun = false
   }
@@ -858,6 +910,7 @@ module.exports = {
   openPicker,
   clearSlot,
   placeShip,
+  filteredOrder,
   applyDeck,
   clearSlots,
   isBusy,

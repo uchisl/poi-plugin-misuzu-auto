@@ -108,6 +108,9 @@ async function applyComposition(deckId, composition, options = {}) {
   const ships = (composition && Array.isArray(composition.ships) ? composition.ships : []).slice(0, 6)
   const equips = composition && Array.isArray(composition.equips) ? composition.equips : null
 
+  // Both flows put the plan up in the game page themselves — `applyDeck` for the ships, then
+  // `applyDeckEquipment` for the loadout — so that every caller of either one gets the short,
+  // plan-ordered list, not just this one.
   const formationFlow = require('./formation-flow')
   const shipRes = await formationFlow.applyDeck(id, ships, {
     manual: Boolean(options.manual),

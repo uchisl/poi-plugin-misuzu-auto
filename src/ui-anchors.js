@@ -153,6 +153,14 @@ const CATALOG = [
   { name: 'remodel.slot4', screen: '改装', label: '装备槽 4（可选）', w: 180, h: 36, optional: true },
   { name: 'remodel.slot5', screen: '改装', label: '装备槽 5（可选）', w: 180, h: 36, optional: true },
   { name: 'remodel.unsetAll', screen: '改装', label: '「全解除」卸装按钮（可选）', w: 100, h: 32, optional: true },
+  {
+    name: 'remodel.clearAll',
+    screen: '改装',
+    label: '装备槽列表左侧的 × （一键卸下全部，位置随格数变化）',
+    w: 30,
+    h: 30,
+    optional: true,
+  },
   { name: 'remodel.equipRow1', screen: '改装（选装备）', label: '装备列表 1 行目', w: 240, h: 36 },
   { name: 'remodel.equipRow2', screen: '改装（选装备）', label: '装备列表 2 行目（行距基准）', w: 240, h: 36 },
   { name: 'remodel.equipConfirm', screen: '改装（选装备）', label: '「装備する / 変更」确认按钮', w: 120, h: 36 },
@@ -617,7 +625,12 @@ async function click(bridge, name, options = {}) {
     }
   }
   lastClickAt.set(name, Date.now())
-  await bridge.clickGameDirect(target.gx, target.gy, { source: `锚点 ${name}` })
+  // `manual` has to be forwarded: without it the master switch's gate rejects the press, the
+  // rejection is swallowed by every caller that guards with `.catch(() => {})`, and a manual run
+  // ends up unable to navigate at all.  Measured: a manual composition pressed 母港 three times
+  // from 編成, moved nothing, and reported 「没能确认回到母港」 — the coordinate was right the whole
+  // time (pressing it by hand goes home immediately).
+  await bridge.clickGameDirect(target.gx, target.gy, { source: `锚点 ${name}`, manual: options.manual })
   // Park the pointer before returning.  A button left under the cursor keeps animating, and that
   // animation is what makes the *next* template match fail on a screen that is plainly there.
   //

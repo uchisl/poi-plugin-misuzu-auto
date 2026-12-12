@@ -643,6 +643,60 @@ function gameFilterRuntime(payload) {
     }
   }
 
+  /**
+   * Which screen the client is showing, read from its own scene graph.
+   *
+   * This exists because the screens are otherwise unrecognisable: 編成 has no artwork unique
+   * enough to template-match (the bottom bar is shared with other screens and the ship cards look
+   * like any other card), and the packet that announces it is sent once, when the screen is
+   * *opened*.  A run that starts while the player is already sitting on 編成 therefore has no
+   * signal at all: measured, the navigation loop pressed 「編成」 at the port's coordinate (which on
+   * 編成 is a ship card), nothing happened, and the flow gave up with 「没有进入编成界面」 while the
+   * screen it wanted was the one it was on.
+   *
+   * The overlay views are unmistakable instead, and the properties used here are ones the client
+   * never renames — the same assumption the filter itself already relies on:
+   *   編成  owns `deckLayer` and the ship-change handler `_onClickShipChange`
+   *   改装  owns the 近代化改修 / 改造 handlers and the slot writer `_changeSlotItem`
+   *
+   * `worldVisible` is the filter for "is this overlay actually on screen": the port keeps its
+   * furniture layer and its ring menu alive (and `visible`) behind every sub-screen, so presence
+   * alone would report two screens at once.
+   */
+  function screen() {
+    var stage = state.stage
+    if (!stage || !Array.isArray(stage.children)) return { ok: false, reason: 'no-stage' }
+    var found = { organize: false, remodel: false }
+    var stack = [stage]
+    var visited = 0
+    while (stack.length > 0 && visited < 1500) {
+      var node = stack.pop()
+      if (!node || typeof node !== 'object' || node._destroyed) continue
+      visited += 1
+      if (node.worldVisible !== false) {
+        if (!found.organize && node.deckLayer && typeof node._onClickShipChange === 'function') {
+          found.organize = true
+        } else if (
+          !found.remodel &&
+          typeof node._onClickKindaika === 'function' &&
+          typeof node._changeSlotItem === 'function'
+        ) {
+          found.remodel = true
+        }
+        if (found.organize && found.remodel) break
+      }
+      if (Array.isArray(node.children)) {
+        for (var i = 0; i < node.children.length; i += 1) stack.push(node.children[i])
+      }
+    }
+    return {
+      ok: true,
+      overlay: found.organize ? 'organize' : found.remodel ? 'remodel' : '',
+      organize: found.organize,
+      remodel: found.remodel,
+    }
+  }
+
   function installPixiHooks() {
     var PIXI = W.PIXI
     if (!PIXI) return
@@ -832,6 +886,7 @@ function gameFilterRuntime(payload) {
       return status()
     },
     status: status,
+    screen: screen,
     rescan: function () {
       scanStage()
       return status()

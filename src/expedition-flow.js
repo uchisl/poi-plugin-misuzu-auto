@@ -1169,9 +1169,11 @@ async function finishAtPort(options = {}) {
  * landed on the bare port and opened whatever happened to be under the cursor, so the
  * flow started wandering into random screens after every returning fleet.
  *
+ * @param {number} [maxSteps]
+ * @param {{manual?: boolean}} [options] `manual` reaches the press itself — see `uiAnchors.click`.
  * @returns {Promise<{ok: boolean, via?: string}>}
  */
-async function returnToPort(maxSteps = 3) {
+async function returnToPort(maxSteps = 3, options = {}) {
   if (await portIsShowing()) {
     log.info('已在母港')
     await finishAtPort()
@@ -1221,7 +1223,7 @@ async function returnToPort(maxSteps = 3) {
   // 2) an ordinary sub-screen: the 「母港」 button works there
   for (let i = 0; i < maxSteps; i += 1) {
     if (!uiAnchors.ready('port.home')) break
-    await uiAnchors.click(bridge, 'port.home', { verify: false }).catch(() => {})
+    await uiAnchors.click(bridge, 'port.home', { verify: false, manual: options.manual }).catch(() => {})
     await pacing.pause(1400)
     // the 「母港」 click leaves the pointer sitting on the button, and the port
     // highlights whatever it rests on — a highlighted neighbour stopped the 出撃

@@ -229,6 +229,66 @@ async function applyDraft(draft, options = {}) {
   return push(plan, { enabled, silent: options.silent })
 }
 
+/**
+ * Push a deck's ships and equipment, resolving the master ids and names from the live roster.
+ *
+ * This is the entry point for the automation: `applyComposition` hands it the composition it is
+ * about to write, and the flows then address ships and equipment by their position in the plan
+ * instead of by a row computed from the whole roster.
+ *
+ * @param {number} deckId deck whose equipment the plan describes
+ * @param {Array<number>} ships roster ids, in deck-slot order
+ * @param {Array<Array<number>>|null} equips per-slot master ids, or null
+ * @param {{enabled?: boolean, silent?: boolean}} [options]
+ */
+async function pushForDeck(deckId, ships, equips, options = {}) {
+  let masterIdOf = () => 0
+  let nameOf = () => ''
+  try {
+    // eslint-disable-next-line global-require
+    const domain = require('./domain')
+    const byId = new Map(domain.candidateShips().map(ship => [ship.id, ship]))
+    masterIdOf = id => (byId.get(Number(id)) || {}).mstId || 0
+    nameOf = id => (byId.get(Number(id)) || {}).name || ''
+  } catch (_) {
+    // poi is not up yet; the plan still matches on roster ids, the names are cosmetic
+  }
+  const plan = buildPlan({ ships, equips, masterIdOf, nameOf })
+  const enabled = options.enabled !== undefined ? Boolean(options.enabled) : true
+  return push(plan, { enabled, silent: options.silent !== false })
+}
+
+/**
+ * Put the filter up for one composition/equipment run.
+ *
+ * Called by `formation-flow.applyDeck` and `remodel-flow.applyDeckEquipment` themselves rather than
+ * by their callers, so every path that writes a deck or a loadout gets it: the panel buttons, the
+ * engine's scheduled runs, fleet rotation and the sparkle restore.
+ *
+ * The player's own switch and plan are remembered and put back by `endApply`, so a run leaves the
+ * page exactly as it found it — an automation that silently left a filter on would be a surprise
+ * the next time the player opened 編成 by hand.
+ */
+let savedState = null
+
+async function beginForApply(deckId, ships, equips) {
+  if (!savedState) savedState = read()
+  const res = await pushForDeck(deckId, ships, equips, { enabled: true, silent: true })
+  return Boolean(res.ok)
+}
+
+async function endApply() {
+  const previous = savedState
+  savedState = null
+  if (!previous) return
+  try {
+    if (previous.enabled && previous.plan.length) await push(previous.plan, { enabled: true, silent: true })
+    else await setEnabled(false)
+  } catch (_) {
+    // the page may be gone; nothing to restore in that case
+  }
+}
+
 /** Status of the in-game side, or `{ok:false}` when the page is not there. */
 async function status() {
   const frame = findGameFrame()
@@ -240,6 +300,68 @@ async function status() {
   } catch (err) {
     return { ok: false, reason: err && err.message }
   }
+}
+
+/**
+ * Ask every frame of the game webview one question and take the first real answer.
+ *
+ * This is how the sibling plugin `poi-plugin-brainoff` reaches the client, and it is the better
+ * way round: the plugin never has to guess which frame is the game.  DMM wraps the client in
+ * frames of its own, the client's own path has changed before, and a frame that is *not* the game
+ * answers `{ok:false, reason:'not-game-frame'}` by itself — the runtime's entry guard does that,
+ * so a broadcast costs one cheap evaluation per frame and cannot pick the wrong one.
+ *
+ * `install` runs once per frame that does not have this exact runtime yet.
+ */
+async function queryGame(script, install) {
+  let bridge
+  try {
+    // eslint-disable-next-line global-require
+    bridge = require('./bridge')
+  } catch (_) {
+    return null
+  }
+  const contents = bridge.getGameWebContents()
+  const frames = framesOf(contents)
+  for (const frame of frames) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      if (install && !(await isAlive(frame))) await evaluate(frame, install)
+    } catch (_) {
+      // a frame that refuses script is not the game frame; keep looking
+    }
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await evaluate(frame, script)
+      if (res && typeof res === 'object' && res.ok) return res
+    } catch (_) {
+      // same: keep looking
+    }
+  }
+  return null
+}
+
+/**
+ * Which screen the client is on, as the client itself sees it.
+ *
+ * The runtime is installed on demand here, with whatever plan is already remembered, so this is
+ * a passive read: it never pushes a plan and never changes the filter's switch.  A run that starts
+ * with the player sitting on 編成 or 改装 gets an answer instead of a packet it will never receive.
+ *
+ * @returns {Promise<{ok: boolean, overlay?: string, organize?: boolean, remodel?: boolean, reason?: string}>}
+ */
+async function screen() {
+  const saved = read()
+  const install = `(${gameFilterRuntime.toString()})(${JSON.stringify(payloadFor(saved.plan, saved.enabled))})`
+  const script = 'window.__kanauto_filter && window.__kanauto_filter.screen ? window.__kanauto_filter.screen() : null'
+
+  const first = await queryGame(script, install)
+  if (first) return first
+  // The stage is captured from the renderer, so the very first call after an install has no scene
+  // graph to walk yet.  One short retry covers that one frame.
+  await new Promise(resolve => setTimeout(resolve, 150))
+  const second = await queryGame(script, null)
+  return second || { ok: false, reason: '找不到游戏画面' }
 }
 
 /**
@@ -288,9 +410,13 @@ module.exports = {
   buildPlan,
   findGameFrame,
   applyDraft,
+  pushForDeck,
+  beginForApply,
+  endApply,
   push,
   setEnabled,
   status,
+  screen,
   tick,
   read,
   dispose,
