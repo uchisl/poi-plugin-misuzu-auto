@@ -733,8 +733,18 @@ async function acceptByNo(no) {
   // accept an unrelated quest — the old code fell back to row 0 when the index was missing.
   const found = fresh.quests.find(item => Number(item.no) === Number(no))
   if (!found) {
+    // Not on the board at all, so there is nothing to accept *today*: either it was already
+    // submitted (the daily chain submits them one after another, and a previous run or the player
+    // may have done this one) or it has not been unlocked yet.  Both mean "skip this Fd and look
+    // at the next", and the caller does exactly that when the answer is `collected`.
+    //
+    // Failing here instead is what wedged the chain at 01:06: FD1 had just been submitted, Fd2 had
+    // been submitted earlier so #606 was simply gone from the board, and every retry reported
+    // 「任务列表里没有 #606」 on a 60 s cooldown — while Fd3 sat there 達成未提交, which is the quest
+    // the player was actually waiting for.
     await questFlow.leaveQuestScreen()
-    return { ok: false, reason: `任务列表里没有 #${no}` }
+    log.info(`#${no} 不在任务板上（今天已提交或尚未开放），跳过这个日常`)
+    return { ok: true, state: 'collected', skipped: 'not-on-board' }
   }
   const state = Number(found.state)
   if (state === questData.STATE.IN_PROGRESS) {

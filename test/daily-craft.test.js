@@ -63,9 +63,14 @@ stub('quest-data.js', {
 })
 stub('settings.js', { settings: { get: () => ({ master: false }) } })
 let refreshCalls = 0
+// __freshQuests / __tabQuests let one test hand the flow an exact board — the stub below is
+// call-count based, which cannot express "this quest is simply not there".
+global.__freshQuests = null
+global.__tabQuests = null
 stub('quest-flow.js', {
   refreshQuestList: async () => {
     refreshCalls += 1
+    if (global.__freshQuests) return { ok: true, quests: global.__freshQuests }
     if (refreshCalls === 1) {
       // resume(): Fd3 still unaccepted so detection lands on fd3-accept.
       return { ok: true, quests: [{ no: 607, state: 1, type: 3 }] }
@@ -83,7 +88,7 @@ stub('quest-flow.js', {
   locate: () => ({ tab: 'daily' }),
   readTab: async () => ({
     ok: true,
-    quests: [
+    quests: global.__tabQuests || [
       { no: 607, state: 3, type: 3 },
       { no: 608, state: 1, type: 3 },
     ],
@@ -493,6 +498,60 @@ test('an already-completed Fd is submitted at its accept step and the chain jump
   assert.strictEqual(second.step, 'fd4-accept')
   assert.strictEqual(factory.progress().step, 'fd4-build1')
 })
+
+test('an Fd that is gone from the board is skipped, and the chain still reaches the next one', () =>
+  // Declared last, and deliberately deferred: every async test in this file mutates the same
+  // stubs, and a test body runs synchronously up to its first `await`.  Setting `__quests` here
+  // while the previous test was still in flight is exactly how this one first failed (the older
+  // test read this board and resumed at fd1-claim).  Wait for the earlier ones to settle first.
+  Promise.all(pending.slice()).then(async () => {
+  // Live 01:06 — the player's report: 「fd3 已经完成 没有提交，进行日常工厂任务时提示 fd2 接取不到」.
+  // Fd1 had just been submitted, Fd2 had been submitted earlier so #606 was no longer on the board
+  // at all, and the accept step failed with 「任务列表里没有 #606」.  The engine then put the whole
+  // chain on a 60 s cooldown, and Fd3 — 達成未提交, the one the player was actually waiting for —
+  // was never collected.  "Not on the board" means there is nothing to accept today, not an error.
+  global.__quests = [
+    { no: 605, state: 3, type: 1 },
+    { no: 606, state: 3, type: 1 },
+    { no: 607, state: 3, type: 1 },
+  ]
+  // The board as the client really has it: #606 is gone, #607 is 達成.
+  global.__freshQuests = [
+    { no: 605, state: 3, type: 1 },
+    { no: 607, state: 3, type: 1 },
+  ]
+  global.__tabQuests = [
+    { no: 605, state: 3, type: 1 },
+    { no: 607, state: 3, type: 1 },
+  ]
+  refreshCalls = 0
+  factory.reset()
+  try {
+    const claim1 = await factory.runStep({ manual: true })
+    assert.strictEqual(claim1.ok, true, claim1.reason)
+    assert.strictEqual(claim1.step, 'fd1-claim')
+    assert.strictEqual(factory.progress().step, 'fd2-accept')
+
+    const missing = await factory.runStep({ manual: true })
+    assert.strictEqual(missing.ok, true, `#606 缺席不该失败：${missing.reason}`)
+    assert.strictEqual(missing.step, 'fd2-accept')
+    assert.strictEqual(missing.skipped, 'collected', 'reported as done so the guard jumps over 建造/提交')
+    // fd2-claim is index 5, so the next step is fd3-accept (6) — never fd2-build.
+    assert.strictEqual(factory.progress().index, 6)
+    assert.strictEqual(factory.progress().step, 'fd3-accept')
+
+    // And the next tick must submit Fd3 instead of failing again.
+    const claim3 = await factory.runStep({ manual: true })
+    assert.strictEqual(claim3.ok, true, claim3.reason)
+    assert.strictEqual(claim3.step, 'fd3-accept')
+    assert.strictEqual(claim3.skipped, 'collected')
+    assert.strictEqual(factory.progress().step, 'fd4-accept')
+  } finally {
+    global.__freshQuests = null
+    global.__tabQuests = null
+  }
+  }),
+)
 
 Promise.all(pending)
   .then(() => {
