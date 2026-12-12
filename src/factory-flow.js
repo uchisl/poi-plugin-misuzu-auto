@@ -48,7 +48,7 @@ const UI = {
   /** Factory popups (dev/build result, ship-acquisition) are dismissed here. */
   dismissPopup: { gx: 300, gy: 180 },
   /** 「戻る」 at the bottom-left of the 任務 screen, which returns to the port. */
-  questReturn: { gx: 60, gy: 685 },
+  questReturn: { gx: 84, gy: 685 },
   /** 開発開始 / 建造開始, bottom-right of both screens. */
   start: { gx: 1044, gy: 650 },
   /**
@@ -169,18 +169,39 @@ async function goToFactory() {
  */
 async function leaveFactory() {
   const expeditionFlow = require('./expedition-flow')
+  const questUi = require('./quest-ui')
   if (await expeditionFlow.portIsShowing().catch(() => false)) return { ok: true, via: 'already-port' }
   // Every popup on the 工廠 screens — 開発/建造 result, material confirmation — is dismissed at
   // (300,180); these screens have no battle-report overlay, so the generic report taps must not
   // be used here (they aim at empty ground and can select a build dock).
+  //
+  // The 開発 result is a *full-screen page* (「装備の開発に失敗しました……」 / the item on success)
+  // with a 「帰」 button in its bottom-right corner.  (300,180) closes it — measured on a live
+  // 開発, after which the client was back on the 工廠 hub — because the whole page is one hit
+  // area, so the 「帰」 button never has to be aimed at.  That matters: on the 工廠 hub that same
+  // corner is inside the dock column.
   await tap(UI.dismissPopup, '关闭工廠弹窗').catch(() => {})
   await pacing.pause(800)
   // 工廠 is a port tab with no 母港 of its own: go out through 任務, which has one.
   await tap({ gx: 835, gy: 70 }, '顶部「任務」').catch(() => {})
-  await pacing.pause(1800)
-  // The 任務 screen returns to port via the bottom-left 「戻る」 button.  The old
-  // (100,695) point sat on the edge of that button and intermittently missed, leaving
-  // the flow stuck on 任務 with "没能确认回到母港" — measured (60,685) hits its centre.
+  if (!(await waitForQuestScreen(2500))) {
+    // The press went nowhere, which means something was still covering the screen — a result page
+    // that had not finished animating in when the first tap landed.  Repeating (300,180) is the
+    // safe retry: it is blank artwork on every 工廠 screen, while the 「帰」 corner is not.
+    await tap(UI.dismissPopup, '关闭工廠弹窗（重试）').catch(() => {})
+    await pacing.pause(900)
+    await tap({ gx: 835, gy: 70 }, '顶部「任務」重试').catch(() => {})
+    await waitForQuestScreen(2500)
+  }
+  // The 任務 screen paints a full-screen 立絵 over everything the moment its list arrives, and
+  // that artwork eats the next press wherever it lands.  Measured twice: 戻る at (60,685) did
+  // nothing, and the *same* point worked a moment later — because the failed press had dismissed
+  // the artwork.  So the artwork is dismissed on purpose here, and only then is 戻る pressed.
+  await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘').catch(() => {})
+  await pacing.pause(questUi.QUEST_DISMISS_MS)
+  // The 任務 screen returns to port via the bottom-left 「戻る」 button.  Measured box: x 2–165,
+  // y 652–717, so (84,685) is its centre.  The old (100,695) and (60,685) both sat inside it —
+  // the misses blamed on the coordinate were the artwork above.
   await tap(UI.questReturn, '任务页「戻る」').catch(() => {})
   await pacing.pause(1500)
   if (await expeditionFlow.portIsShowing().catch(() => false)) return { ok: true, via: 'quest home' }
@@ -190,6 +211,23 @@ async function leaveFactory() {
   await pacing.pause(1500)
   const atPort = await expeditionFlow.portIsShowing().catch(() => false)
   return atPort ? { ok: true, via: 'quest home retry' } : { ok: false, reason: '没能确认回到母港' }
+}
+
+/**
+ * Did the 任務 screen actually open?
+ *
+ * The quest list is the proof: pressing 任務 sends `api_get_member/questlist`, and `apiScreen()`
+ * records it.  Asking costs nothing and catches the case where the press was swallowed.
+ */
+async function waitForQuestScreen(timeoutMs = 2500) {
+  const expeditionFlow = require('./expedition-flow')
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (expeditionFlow.apiScreen().screen === 'quest') return true
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(250)
+  }
+  return false
 }
 
 /**
@@ -312,6 +350,21 @@ function findConcentrateSwitch(frame) {
   if (bestStart < 0 || bestLen < 90) return { ok: false, reason: '「集中開発」开关形状不像预期' }
   const capLeft = left + bestStart
   const capRight = left + bestStart + bestLen - 1
+
+  // 2b. Does the box actually look like the switch?
+  //
+  //     Colour alone is not enough: measured on the 母港, a grey stretch of the port artwork in the
+  //     same band matched "flat dark grey" and produced a box 177 wide and 55 tall.  The switch is
+  //     137×31 (measured 621–757 × 579–609), so anything much taller than a capsule is another
+  //     control — and clicking it would be a stray press, which is the whole reason this function
+  //     exists.  Width is checked both ways for the same reason: a narrow grey line is a panel
+  //     edge, a wide one is a bar.
+  if (capHeight < 20 || capHeight > 42) {
+    return { ok: false, reason: `「集中開発」开关高度不对（${capHeight}px）` }
+  }
+  if (bestLen < 100 || bestLen > 180) {
+    return { ok: false, reason: `「集中開発」开关宽度不对（${bestLen}px）` }
+  }
 
   // 3. State = capsule colour.  The teal body is unmistakable next to the grey one, and the knob
   //    (bright cyan either way) is a small part of the capsule, so counting cannot be fooled by it.

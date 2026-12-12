@@ -91,12 +91,16 @@ test('the login screen is recognised and never mistaken for a report', () => {
 
 console.log('expedition report dismissal')
 test('the result screens are tapped away until the port is really showing', () => {
-  // The report is walked through with unconditional taps on the report advance area.
+  // The report is walked through with taps on the report advance area.
   // reportOverlayUp() was removed because it was unreliable across different expedition
   // artwork; the function now taps first, then checks portIsShowing() afterwards.
+  //
+  // The press itself goes through `tapPortBlank`, which is the one place that knows (900,430)
+  // is blank on the port *and nowhere else* — on 工廠 that point is the build-dock column.
   assert.strictEqual(typeof flow.dismissResultScreens, 'function')
   const source = flow.dismissResultScreens.toString()
-  assert.match(source, /REPORT_TAP/, 'must tap the report advance area, not an arbitrary point')
+  assert.match(source, /tapPortBlank/, 'must tap the report advance area, not an arbitrary point')
+  assert.match(source, /tapped/, 'and stop as soon as the press is refused')
   assert.match(source, /portIsShowing/, 'must verify the port after the taps')
   assert.match(source, /for \(/, 'must loop rather than tap a fixed number of times')
   assert.match(source, /ok: (?:false|!1)/, 'must be able to report failure')

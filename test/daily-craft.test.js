@@ -394,8 +394,11 @@ test('a missed speedchange response falls through to the dock-state check', () =
   assert.doesNotMatch(catchBlock, /return \{ ok: false \}/)
 })
 
-test('the quest screen returns to port via the measured 戻る button (60,685)', () => {
-  assert.deepStrictEqual(factory.UI.questReturn, { gx: 60, gy: 685 })
+test('the quest screen returns to port via the measured 戻る button', () => {
+  // Measured box: x 2–165, y 652–717 → centre (84,685).  (60,685) and (100,695) are both inside
+  // it too; the presses that "missed" there were being eaten by the 任務 screen's artwork, which
+  // leaveFactory now dismisses on purpose before pressing.
+  assert.deepStrictEqual(factory.UI.questReturn, { gx: 84, gy: 685 })
   const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
   const fn = src.slice(src.indexOf('async function leaveFactory'), src.indexOf('/** 開発 once'))
   assert.match(fn, /tap\(UI\.questReturn, '任务页「戻る」'\)/)
@@ -493,7 +496,42 @@ test('an already-completed Fd is submitted at its accept step and the chain jump
 
 Promise.all(pending)
   .then(() => {
-    console.log('the 集中開発 switch is read off the screen, not assumed')
+    console.log('leaving the factory after a 開発')
+function leaveFactoryBody() {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const at = src.indexOf('async function leaveFactory')
+  return src.slice(at, src.indexOf('async function waitForQuestScreen'))
+}
+
+test('the 任務 screen artwork is dismissed before 「戻る」 is pressed', () => {
+  // The artwork paints over everything the moment the list arrives and eats the next press
+  // wherever it lands.  Measured twice: 戻る at (60,685) did nothing, and the same point worked a
+  // moment later — because the failed press had dismissed the artwork.  Relying on that meant the
+  // exit only worked because of the retry at the end.
+  const body = leaveFactoryBody()
+  const art = body.indexOf('QUEST_DISMISS_TAP')
+  const back = body.indexOf('UI.questReturn')
+  assert.ok(art > 0, 'the artwork is dismissed explicitly')
+  assert.ok(back > 0, 'and 戻る is still pressed')
+  assert.ok(art < back, 'in that order')
+})
+
+test('「任務」 opening is verified, and the retry stays on blank artwork', () => {
+  const body = leaveFactoryBody()
+  assert.match(body, /waitForQuestScreen/, 'the questlist is the proof the press landed')
+  // The 開発結果 page has its 「帰」 button in the bottom-right corner — which on the 工廠 hub is
+  // inside the dock column.  So the retry repeats (300,180), blank on every factory screen,
+  // instead of reaching for that corner.
+  assert.doesNotMatch(body, /1133|resultReturn|帰「/, 'no press at the 帰 corner')
+  assert.ok(body.indexOf('关闭工廠弹窗（重试）') > 0, 'the retry repeats the blank point')
+})
+
+test('「戻る」 is aimed at the measured centre of the button', () => {
+  // Measured box: x 2–165, y 652–717.
+  assert.deepStrictEqual(factory.UI.questReturn, { gx: 84, gy: 685 })
+})
+
+console.log('the 集中開発 switch is read off the screen, not assumed')
 /**
  * A 1200×720 frame filled with the 開発 screen's paper colour, so a test can paint one
  * control onto it and ask the detector what it sees.
@@ -552,6 +590,17 @@ test('a screen without the switch is reported as missing, not clicked blind', ()
   const read = factory.findConcentrateSwitch(paperFrame())
   assert.strictEqual(read.ok, false)
   assert.ok(/没有|不像|看不清/.test(read.reason), read.reason)
+})
+
+test('a grey band that is the wrong shape is not mistaken for the switch', () => {
+  // Measured on the 母港: a grey stretch of the port artwork in the same band matched "flat dark
+  // grey" and produced a box 177 wide and 55 tall.  The switch is 137×31, so a press there would
+  // have been a stray click on the port — exactly what this recognition is meant to prevent.
+  const frame = paperFrame()
+  paint(frame, 555, 566, 743, 620, [65, 65, 65])
+  const read = factory.findConcentrateSwitch(frame)
+  assert.strictEqual(read.ok, false)
+  assert.match(read.reason, /高度|宽度|不像/)
 })
 
 test('開発 sets the mode explicitly and never presses the old blind coordinate', () => {

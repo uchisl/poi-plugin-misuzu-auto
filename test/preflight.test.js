@@ -769,7 +769,10 @@ test('every pass through the loop presses', () => {
   const body = src.slice(at, src.indexOf('async function clearPendingReports', at))
   const loopAt = body.indexOf('for (let i = 0; i < 4')
   const loop = body.slice(loopAt, loopAt + 2400)
-  assert.match(loop, /clickGameDirect\(REPORT_TAP\.gx/, 'it presses the report')
+  // Through `tapPortBlank`: the point is blank on the port and a real control elsewhere, so the
+  // press is refused rather than redirected when the screen is not the port.
+  assert.match(loop, /tapPortBlank\(\{/, 'it presses the report')
+  assert.match(loop, /if \(!pressed\.tapped\) break/, 'and stops when the press is refused')
   assert.match(loop, /pacing\.pause\(2000\)/, 'and gives the press time to land')
 })
 
