@@ -21,6 +21,7 @@ const expeditionFlow = require('../expedition-flow')
 const expeditionAreas = require('../data/expedition-areas')
 const presetFile = require('../preset-file')
 const { fleetDraft } = require('../fleet-draft')
+const gameFilter = require('../game-filter')
 const shipTypes = require('../data/ship-types')
 const sparkle = require('../sparkle')
 const bridge = require('../bridge')
@@ -2240,6 +2241,61 @@ function FleetTab() {
   const [presets, setPresets] = React.useState(() => loadPresets())
   /** true while the composition is being written into the game */
   const [applying, setApplying] = React.useState(false)
+  /** in-game page filter: switch, last push result, and what the game page reports */
+  const [filterOn, setFilterOn] = React.useState(() => gameFilter.read().enabled)
+  const [filterNote, setFilterNote] = React.useState('')
+  const [filterState, setFilterState] = React.useState(null)
+
+  /** Push the draft into the game page so 編成/改装 list only what the plan needs. */
+  async function pushFilter(enabled) {
+    if (!draft.some(n => Number(n) > 0)) {
+      log.warn('配队是空的，没有可推送的方案')
+      return
+    }
+    const res = await gameFilter.applyDraft(
+      {
+        ships: draft,
+        equips: equipDraft,
+        masterIdOf: id => (byId.get(Number(id)) || {}).mstId || 0,
+        nameOf: id => (byId.get(Number(id)) || {}).name || '',
+      },
+      { enabled },
+    )
+    if (res.ok) {
+      setFilterNote(res.installed ? `已注入，${res.count} 舰` : `已更新，${res.count} 舰`)
+      setFilterState(res.status || null)
+    } else {
+      setFilterNote(res.reason || '推送失败')
+    }
+  }
+
+  async function toggleFilter(next) {
+    setFilterOn(next)
+    if (!next) {
+      await gameFilter.setEnabled(false)
+      setFilterNote('已关闭')
+      setFilterState(null)
+      return
+    }
+    await pushFilter(true)
+  }
+
+  /** Ask the game page what it is filtering right now. */
+  async function refreshFilterState() {
+    const res = await gameFilter.status()
+    setFilterState(res.ok ? res : null)
+    if (!res.ok) setFilterNote(res.reason || '游戏画面未打开')
+  }
+
+  React.useEffect(() => {
+    let alive = true
+    gameFilter.status().then(res => {
+      if (alive && res && res.ok) setFilterState(res)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   /**
    * Write the draft into the game's deck (ships on 編成, and equipment on 改装 when calibrated).
@@ -2619,6 +2675,42 @@ function FleetTab() {
         h(
           'div',
           { style: { flex: '1 1 40%', minWidth: 280 } },
+          h(
+            Section,
+            {
+              title: '游戏内筛选',
+              right: h(
+                Badge,
+                { color: filterState && filterState.enabled ? C.green : C.dim },
+                filterState && filterState.enabled
+                  ? `游戏中：${filterState.plan} 舰${filterState.shipMeta ? ` · 列表 ${filterState.shipMeta.shown}/${filterState.shipMeta.total}` : ''}`
+                  : '游戏中：未开启',
+              ),
+            },
+            h(
+              'div',
+              { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              h(Switch, { checked: filterOn, onChange: toggleFilter, label: '编成/装备只显示方案' }),
+              h(
+                Button,
+                {
+                  small: true,
+                  disabled: !draft.some(n => Number(n) > 0),
+                  title: '把左侧这支舰队与装备推到游戏页面，游戏里打开编成选船或改装选装备时只留方案内的',
+                  onClick: () => pushFilter(filterOn),
+                },
+                '推送当前方案',
+              ),
+              h(Button, { small: true, onClick: refreshFilterState }, '查看状态'),
+            ),
+            h(
+              Hint,
+              null,
+              '在游戏里打开「編成」选船时列表只留方案内的舰娘（按方案顺序），「改装」换装备时只留该槽位需要的那件。' +
+                '纯界面过滤，不发送任何请求；关掉开关即刻恢复原样。' +
+                (filterNote ? `　${filterNote}` : ''),
+            ),
+          ),
           h(
             Section,
             { title: '保存方案' },

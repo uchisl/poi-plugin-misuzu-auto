@@ -1,0 +1,297 @@
+'use strict'
+
+/**
+ * The in-game page filter: pushes a plan into the client's `/kcs2` frame, where
+ * `game-filter-runtime` makes the 編成 ship picker show only the ships the plan needs and the
+ * 改装 equipment list show only the items that slot needs.
+ *
+ * Everything here is page-side: the runtime wraps two of the client's own filter functions, so
+ * there is no game request, no API call, and nothing the server can see.  The automation keeps
+ * clicking exactly as before — the list it clicks on is simply shorter and ordered by plan.
+ *
+ * The plan is remembered in `settings` data so a poi restart, or a game page reload, puts the
+ * filter back without the player having to do anything.
+ */
+
+const crypto = require('crypto')
+const { log } = require('./log')
+const { settings } = require('./settings')
+const { gameFilterRuntime } = require('./game-filter-runtime')
+
+/**
+ * The version is derived from the runtime's own source.
+ *
+ * A hand-maintained number gets forgotten, and a stale runtime keeps its old hooks installed —
+ * two copies of the wrapper then filter each other's output.  Deriving it means any edit to
+ * `game-filter-runtime` replaces the copy in the page on the next push.
+ */
+const VERSION = `kanauto-${crypto.createHash('sha1').update(gameFilterRuntime.toString()).digest('hex').slice(0, 8)}`
+
+const DATA_KEY = 'gameFilter'
+
+/** How often the page is re-checked while the filter is on, in ms. */
+const REPOLL_MS = 6000
+
+let lastPollAt = 0
+let lastPush = null
+let lastError = ''
+let lastErrorAt = 0
+
+function noteError(message) {
+  const now = Date.now()
+  if (message !== lastError || now - lastErrorAt > 60000) {
+    lastError = message
+    lastErrorAt = now
+    log.warn(`游戏内筛选：${message}`)
+  }
+}
+
+function framesOf(contents) {
+  try {
+    if (contents && contents.mainFrame && contents.mainFrame.framesInSubtree) {
+      return Array.from(contents.mainFrame.framesInSubtree)
+    }
+    return contents && contents.mainFrame ? [contents.mainFrame] : []
+  } catch (_) {
+    return []
+  }
+}
+
+/**
+ * The frame that renders the client.
+ *
+ * The game is not the webview's own page: DMM wraps it, and `/kcs2/index.php` lives in a child
+ * frame on another origin.  Only that child has the canvas and the PIXI stage, so the frame — not
+ * the webContents — is what the runtime is evaluated in.
+ */
+function findGameFrame() {
+  if (typeof document === 'undefined') return null
+  let bridge
+  try {
+    // eslint-disable-next-line global-require
+    bridge = require('./bridge')
+  } catch (_) {
+    return null
+  }
+  const contents = bridge.getGameWebContents()
+  if (!contents) return null
+  for (const frame of framesOf(contents)) {
+    const url = String((frame && frame.url) || '')
+    if (/\/kcs2\//.test(url) || /kcs2\/index\.php/.test(url)) return frame
+  }
+  return null
+}
+
+/**
+ * Turn a deck draft into the runtime's payload.
+ *
+ * `equips` is indexed by deck slot and holds equipment *master* ids, which is the shape the 編成
+ * and 編隊 tabs already work in.  Index 6 is 補強増設, so the list is padded to seven.
+ *
+ * @param {{ships?: Array<number>, equips?: Array<Array<number>>, masterIdOf?: Function, nameOf?: Function}} input
+ */
+function buildPlan(input) {
+  const ships = Array.isArray(input && input.ships) ? input.ships : []
+  const equips = Array.isArray(input && input.equips) ? input.equips : []
+  const masterIdOf = (input && input.masterIdOf) || (() => 0)
+  const nameOf = (input && input.nameOf) || (() => '')
+  const out = []
+  for (let i = 0; i < ships.length; i += 1) {
+    // `api_ship` pads an empty slot with -1, so "filled" is `> 0`, not "truthy".
+    const rosterId = Number(ships[i]) > 0 ? Number(ships[i]) : 0
+    if (!rosterId) continue
+    const list = (Array.isArray(equips[i]) ? equips[i] : []).map(n => Number(n) || 0)
+    while (list.length < 7) list.push(0)
+    out.push({
+      rosterId,
+      masterId: Number(masterIdOf(rosterId)) || 0,
+      name: String(nameOf(rosterId) || ''),
+      slot: out.length + 1,
+      equips: list.slice(0, 7),
+    })
+  }
+  return out
+}
+
+/**
+ * How long one evaluation may take.
+ *
+ * `executeJavaScript` into a webview can hang (the game's own webview is known to), and this runs
+ * from the engine tick — a hang there would freeze the whole scheduler, so every call is raced
+ * against a timer and gives up instead.
+ */
+const EVAL_TIMEOUT_MS = 3000
+
+async function evaluate(frame, script) {
+  if (!frame || typeof frame.executeJavaScript !== 'function') throw new Error('该画面不可执行脚本')
+  let timer = null
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('执行超时')), EVAL_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([frame.executeJavaScript(script, true), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Is a runtime of this exact version already installed in the frame? */
+async function isAlive(frame) {
+  const probe = `!!(window.__kanauto_filter && window.__kanauto_filter.version === ${JSON.stringify(VERSION)})`
+  try {
+    return Boolean(await evaluate(frame, probe))
+  } catch (_) {
+    return false
+  }
+}
+
+function payloadFor(ships, enabled) {
+  return { version: VERSION, enabled: Boolean(enabled), ships: Array.isArray(ships) ? ships : [] }
+}
+
+/**
+ * Install (or update) the runtime and hand it a plan.
+ *
+ * @param {Array} ships output of `buildPlan`
+ * @param {{enabled?: boolean, silent?: boolean}} [options]
+ */
+async function push(ships, options = {}) {
+  const frame = findGameFrame()
+  if (!frame) {
+    noteError('找不到游戏画面（/kcs2 尚未打开）')
+    return { ok: false, reason: '找不到游戏画面（/kcs2 尚未打开）' }
+  }
+  const payload = payloadFor(ships, options.enabled !== false)
+  try {
+    const alive = await isAlive(frame)
+    const script = alive
+      ? `window.__kanauto_filter.setPlan(${JSON.stringify(payload)})`
+      : `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
+    const status = await evaluate(frame, script)
+    lastPush = { at: Date.now(), plan: payload.ships, enabled: payload.enabled }
+    lastError = ''
+    const count = payload.ships.length
+    if (!options.silent) {
+      log.info(`游戏内筛选：${payload.enabled ? `已推送 ${count} 舰的方案` : '已关闭'}`)
+    }
+    return { ok: true, installed: !alive, count, status }
+  } catch (err) {
+    noteError(`注入失败：${err && err.message}`)
+    return { ok: false, reason: `注入失败：${err && err.message}` }
+  }
+}
+
+/** Turn the filter off without forgetting the plan. */
+async function setEnabled(on) {
+  const saved = read()
+  const next = { ...saved, enabled: Boolean(on) }
+  write(next)
+  if (!next.enabled) {
+    // Best effort: the game page may be closed, and a closed page is already "off".
+    try {
+      const frame = findGameFrame()
+      if (frame && (await isAlive(frame))) {
+        await evaluate(frame, 'window.__kanauto_filter.setEnabled(false)')
+      }
+    } catch (_) {}
+    log.info('游戏内筛选：已关闭')
+    return { ok: true, enabled: false }
+  }
+  const res = await push(next.plan, { enabled: true })
+  return { ok: res.ok, enabled: true, reason: res.reason, count: res.count }
+}
+
+/** Current plan and switch, as remembered on disk. */
+function read() {
+  const raw = settings.readData(DATA_KEY, null)
+  const plan = raw && Array.isArray(raw.plan) ? raw.plan : []
+  return { enabled: Boolean(raw && raw.enabled), plan }
+}
+
+function write(next) {
+  try {
+    settings.writeData(DATA_KEY, { enabled: Boolean(next && next.enabled), plan: (next && next.plan) || [] })
+  } catch (err) {
+    log.warn(`游戏内筛选：方案保存失败：${err && err.message}`)
+  }
+}
+
+/**
+ * Push a deck draft and remember it.
+ *
+ * @param {{ships?: Array<number>, equips?: Array<Array<number>>, masterIdOf?: Function, nameOf?: Function}} draft
+ * @param {{enabled?: boolean, silent?: boolean}} [options]
+ */
+async function applyDraft(draft, options = {}) {
+  const plan = buildPlan(draft)
+  const enabled = options.enabled !== undefined ? Boolean(options.enabled) : read().enabled
+  write({ enabled, plan })
+  return push(plan, { enabled, silent: options.silent })
+}
+
+/** Status of the in-game side, or `{ok:false}` when the page is not there. */
+async function status() {
+  const frame = findGameFrame()
+  if (!frame) return { ok: false, reason: '找不到游戏画面' }
+  if (!(await isAlive(frame))) return { ok: false, reason: '未注入' }
+  try {
+    const res = await evaluate(frame, 'window.__kanauto_filter.status()')
+    return res && typeof res === 'object' ? { ...res, ok: true } : { ok: false, reason: '无响应' }
+  } catch (err) {
+    return { ok: false, reason: err && err.message }
+  }
+}
+
+/**
+ * Keep the filter alive across game page reloads.
+ *
+ * Called from the engine tick, which runs whether or not the automation is switched on: this is a
+ * page-side convenience, not a game action, and it must keep working while `master` is off.
+ */
+async function tick() {
+  const saved = read()
+  if (!saved.enabled || !saved.plan.length) return { ok: true, skipped: 'off' }
+  const now = Date.now()
+  if (now - lastPollAt < REPOLL_MS) return { ok: true, skipped: 'interval' }
+  lastPollAt = now
+  const frame = findGameFrame()
+  if (!frame) return { ok: true, skipped: 'no-frame' }
+  if (await isAlive(frame)) {
+    // Already there.  Only re-send when the plan changed, so a steady state costs one probe.
+    const same =
+      lastPush &&
+      lastPush.enabled === saved.enabled &&
+      lastPush.plan.length === saved.plan.length &&
+      lastPush.plan.every((ship, i) => JSON.stringify(ship) === JSON.stringify(saved.plan[i]))
+    if (same) return { ok: true, skipped: 'unchanged' }
+    return push(saved.plan, { enabled: saved.enabled, silent: true })
+  }
+  // The page reloaded (or was just opened): re-install from the remembered plan.
+  return push(saved.plan, { enabled: saved.enabled, silent: true })
+}
+
+/** Remove the runtime and forget the plan. */
+async function dispose() {
+  write({ enabled: false, plan: [] })
+  lastPush = null
+  try {
+    const frame = findGameFrame()
+    if (frame && (await isAlive(frame))) {
+      await evaluate(frame, 'window.__kanauto_filter.dispose()')
+    }
+  } catch (_) {}
+}
+
+module.exports = {
+  VERSION,
+  DATA_KEY,
+  buildPlan,
+  findGameFrame,
+  applyDraft,
+  push,
+  setEnabled,
+  status,
+  tick,
+  read,
+  dispose,
+}

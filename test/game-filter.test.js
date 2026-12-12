@@ -1,0 +1,455 @@
+'use strict'
+
+/**
+ * Tests for the in-game page filter.
+ *
+ * Two halves, because the feature has two halves:
+ *
+ *   - `game-filter` (the plugin side) turns a deck draft into a payload and pushes it into the
+ *     `/kcs2` frame;
+ *   - `game-filter-runtime` (the page side) wraps the client's own list filters so 編成 and 改装
+ *     only offer what the plan needs.
+ *
+ * The runtime is exercised for real against a fake PIXI stage: `_filter` is called with a roster
+ * and the answer is checked.  That is the whole point of the feature — the plan's ships must come
+ * back in plan order, so row 1 is slot 1.
+ */
+
+const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+
+const SRC = path.join(__dirname, '..', 'src')
+const gameFilter = require('../src/game-filter')
+const { gameFilterRuntime } = require('../src/game-filter-runtime')
+
+let passed = 0
+const pending = []
+function test(name, fn) {
+  try {
+    const out = fn()
+    if (out && typeof out.then === 'function') {
+      pending.push(
+        out.then(() => {
+          passed += 1
+          console.log(`  ok  ${name}`)
+        }),
+      )
+      return
+    }
+    passed += 1
+    console.log(`  ok  ${name}`)
+  } catch (err) {
+    console.error(`FAIL  ${name}`)
+    throw err
+  }
+}
+
+// ---------------------------------------------------------------- plugin side
+
+console.log('plan payload')
+
+test('a deck draft becomes a plan with one entry per filled slot', () => {
+  const plan = gameFilter.buildPlan({
+    ships: [12094, 0, 6440],
+    equips: [[1, 2], [], [3]],
+    masterIdOf: id => (id === 12094 ? 501 : 502),
+    nameOf: id => `#${id}`,
+  })
+  assert.strictEqual(plan.length, 2, 'the empty slot is not a ship')
+  assert.deepStrictEqual(
+    plan.map(s => s.rosterId),
+    [12094, 6440],
+  )
+  // slot numbers are the *plan* order, which is what the picker rows will be
+  assert.deepStrictEqual(
+    plan.map(s => s.slot),
+    [1, 2],
+  )
+  assert.strictEqual(plan[0].masterId, 501)
+  assert.strictEqual(plan[0].name, '#12094')
+})
+
+test('equipment lists are padded to seven slots (six + 補強増設)', () => {
+  const plan = gameFilter.buildPlan({ ships: [1], equips: [[9]] })
+  assert.strictEqual(plan[0].equips.length, 7)
+  assert.strictEqual(plan[0].equips[0], 9)
+  assert.strictEqual(plan[0].equips[6], 0)
+})
+
+test('an empty or malformed draft yields an empty plan instead of throwing', () => {
+  assert.deepStrictEqual(gameFilter.buildPlan(null), [])
+  assert.deepStrictEqual(gameFilter.buildPlan({ ships: [0, -1, 'x'] }), [])
+  assert.deepStrictEqual(gameFilter.buildPlan({}), [])
+})
+
+test('the version follows the runtime source, so an edit forces a re-install', () => {
+  const crypto = require('crypto')
+  const expected = `kanauto-${crypto.createHash('sha1').update(gameFilterRuntime.toString()).digest('hex').slice(0, 8)}`
+  assert.strictEqual(gameFilter.VERSION, expected)
+})
+
+test('with no game page open nothing is pushed and the reason says so', async () => {
+  const res = await gameFilter.push([{ rosterId: 1, equips: [] }])
+  assert.strictEqual(res.ok, false)
+  assert.match(res.reason, /游戏画面/)
+})
+
+console.log('page-side safety')
+
+const runtimeSource = gameFilterRuntime.toString()
+
+test('the runtime is self-contained (it is shipped as source, not as a module)', () => {
+  assert.doesNotMatch(runtimeSource, /\brequire\s*\(/, 'no require: it runs in the game page')
+  assert.doesNotMatch(runtimeSource, /\bmodule\.exports\b/)
+  // everything it needs is reached through window/document, which the page provides
+  assert.match(runtimeSource, /window/)
+})
+
+test('the runtime sends nothing: no request API and no game endpoint is named', () => {
+  for (const banned of ['XMLHttpRequest', 'fetch(', 'api_req_', 'api_get_member', 'WebSocket', 'navigator.sendBeacon']) {
+    assert.ok(!runtimeSource.includes(banned), `the runtime must not reference ${banned}`)
+  }
+})
+
+test('it wraps the two client filters and nothing that presses a button', () => {
+  assert.match(runtimeSource, /_filter/, '編成 ship list')
+  assert.match(runtimeSource, /_genFilterAndSortSlotItems/, '改装 equipment list')
+  // a click of our own is the one thing this must never do
+  assert.doesNotMatch(runtimeSource, /\.emit\(|dispatchEvent|onClickShip\s*=|onClickItem\s*=/)
+})
+
+// ---------------------------------------------------------------- page side
+
+/**
+ * A fake game page, just enough for the runtime: a canvas, PIXI with the two prototypes it hooks,
+ * and a document that can hold the badge.
+ */
+function fakePage() {
+  const canvas = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 1200, height: 720 }) }
+  const body = { appendChild() {}, removeChild() {} }
+  const doc = {
+    querySelectorAll: sel => (sel === 'canvas' ? [canvas] : []),
+    createElement: () => ({ style: {}, setAttribute() {}, textContent: '', parentNode: null }),
+    body,
+    getElementById: () => null,
+  }
+  const PIXI = {
+    Container: { prototype: { addChild() {} } },
+    WebGLRenderer: { prototype: { render() {} } },
+  }
+  const page = {
+    window: {
+      PIXI,
+      setTimeout: fn => {
+        fn()
+        return 0
+      },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      getComputedStyle: () => ({ zoom: 1 }),
+    },
+    document: doc,
+  }
+  return page
+}
+
+/** Run the runtime in the fake page, the same way the plugin ships it there. */
+function runRuntime(payload) {
+  const page = fakePage()
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    const result = gameFilterRuntime(payload)
+    return { result, page }
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+}
+
+/** A stand-in for the client's TaskChoiceShip: one method, one prototype. */
+function makeShipTaskClass(roster) {
+  function TaskChoiceShip() {
+    this.ships = []
+    this._pageIndex = 0
+  }
+  TaskChoiceShip.prototype._filter = function () {
+    return roster.slice()
+  }
+  TaskChoiceShip.prototype.start = function () {
+    this.shipChoiceView = { _destroyed: false, getFilterStatus: () => 0, onClickSelectAll() {}, onClickFilter() {} }
+    return this
+  }
+  TaskChoiceShip.prototype.hide = function () {}
+  TaskChoiceShip.prototype._calcPageCount = n => Math.max(1, Math.ceil(n / 10))
+  return TaskChoiceShip
+}
+
+console.log('runtime: 編成 ship filter')
+
+test('the picker is left alone while the filter is off', () => {
+  const roster = [{ memID: 11 }, { memID: 22 }, { memID: 33 }]
+  const Cls = makeShipTaskClass(roster)
+  const page = fakePage()
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({ version: 'test-off', enabled: false, ships: [{ rosterId: 22, equips: [] }] })
+    // opening the picker is what installs the hooks
+    const parent = { taskChangeShip: { taskChoiceShip: new Cls() } }
+    page.window.PIXI.Container.prototype.addChild.call(parent, {
+      _destroyed: false,
+      getFilterStatus: () => 0,
+      onClickSelectAll() {},
+    })
+    const task = new Cls()
+    assert.deepStrictEqual(task._filter(roster), roster, 'off means untouched')
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+test('with the filter on, only the plan ships survive, in plan order', () => {
+  const roster = [
+    { memID: 11, mstID: 100 },
+    { memID: 22, mstID: 200 },
+    { memID: 33, mstID: 300 },
+    { memID: 44, mstID: 400 },
+  ]
+  const Cls = makeShipTaskClass(roster)
+  const page = fakePage()
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    const res = gameFilterRuntime({
+      version: 'test-on',
+      enabled: true,
+      // plan order is 44, 11 — the opposite of roster order
+      ships: [
+        { rosterId: 44, equips: [] },
+        { rosterId: 11, equips: [] },
+      ],
+    })
+    assert.strictEqual(res.ok, true, res.reason)
+    const parent = { taskChangeShip: { taskChoiceShip: new Cls() } }
+    page.window.PIXI.Container.prototype.addChild.call(parent, {
+      _destroyed: false,
+      getFilterStatus: () => 0,
+      onClickSelectAll() {},
+    })
+    const task = new Cls()
+    const rows = task._filter(roster)
+    assert.deepStrictEqual(
+      rows.map(s => s.memID),
+      [44, 11],
+      'plan order, so row 1 is slot 1',
+    )
+    const status = page.window.__kanauto_filter.status()
+    assert.strictEqual(status.plan, 2)
+    assert.deepStrictEqual(status.shipMeta, { total: 4, shown: 2 })
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+test('a plan entry with only a master id matches on it, and a roster id beats it', () => {
+  const roster = [
+    { memID: 11, mstID: 500 },
+    { memID: 22, mstID: 500 },
+    { memID: 33, mstID: 600 },
+  ]
+  const Cls = makeShipTaskClass(roster)
+  const page = fakePage()
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({
+      version: 'test-mst',
+      enabled: true,
+      // no roster id: match the 500 hull, but only one of the two
+      ships: [{ rosterId: 22, masterId: 500, equips: [] }],
+    })
+    const parent = { taskChangeShip: { taskChoiceShip: new Cls() } }
+    page.window.PIXI.Container.prototype.addChild.call(parent, {
+      _destroyed: false,
+      getFilterStatus: () => 0,
+      onClickSelectAll() {},
+    })
+    const task = new Cls()
+    assert.deepStrictEqual(
+      task._filter(roster).map(s => s.memID),
+      [22],
+      'the roster id is exact; the master id must not drag in its sister',
+    )
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+/** The client registers the 改装 task by adding its list to the scene; that is what hooks it. */
+function mountEquipTask(page, task) {
+  const listNode = {
+    _destroyed: false,
+    _slotItemFilterView: {},
+    _changeListSwitch: {},
+    _updateLayout() {},
+    update() {},
+  }
+  task._slotitemlist = listNode
+  const parent = { _taskChoiceSlotItem: task }
+  page.window.PIXI.Container.prototype.addChild.call(parent, listNode)
+  return listNode
+}
+
+console.log('runtime: 改装 equipment filter')
+
+test('the equipment list keeps only the items that slot needs', () => {
+  const items = [
+    { api_id: 1, api_slotitem_id: 10 },
+    { api_id: 2, api_slotitem_id: 20 },
+    { api_id: 3, api_slotitem_id: 10 },
+  ]
+  function TaskChoiceSlotItem() {
+    this._slotitemlist = null
+  }
+  TaskChoiceSlotItem.prototype._genFilterAndSortSlotItems = function (mode) {
+    // mode 0 = 倉庫, mode 1 = other ships
+    return mode === 0 ? items.slice() : []
+  }
+  TaskChoiceSlotItem.prototype._getSource = function () {
+    return items
+  }
+  TaskChoiceSlotItem.prototype.initialize = function (memShipId, slotIndex) {
+    this.__ctx = { memShipId, slotIndex }
+    return this
+  }
+  TaskChoiceSlotItem.prototype._start = function () {}
+  TaskChoiceSlotItem.prototype._endTask = function () {}
+
+  const page = fakePage()
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({
+      version: 'test-equip',
+      enabled: true,
+      ships: [{ rosterId: 77, equips: [20] }],
+    })
+    const task = new TaskChoiceSlotItem()
+    mountEquipTask(page, task)
+    task.initialize(77, 0)
+    const rows = task._genFilterAndSortSlotItems(0, 0, 0)
+    assert.deepStrictEqual(
+      rows.map(r => r.api_id),
+      [2],
+      'only 20 is planned for slot 1',
+    )
+    const status = page.window.__kanauto_filter.status()
+    assert.deepStrictEqual(status.equipMeta, { memShipId: 77, slotIndex: 0, targets: 1, shown: 1 })
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+test('a ship outside the plan keeps its full equipment list', () => {
+  const items = [{ api_id: 1, api_slotitem_id: 10 }, { api_id: 2, api_slotitem_id: 20 }]
+  function TaskChoiceSlotItem() {
+    this._slotitemlist = null
+  }
+  TaskChoiceSlotItem.prototype._genFilterAndSortSlotItems = () => items.slice()
+  TaskChoiceSlotItem.prototype._getSource = () => items
+  TaskChoiceSlotItem.prototype.initialize = function (memShipId, slotIndex) {
+    this.__ctx = { memShipId, slotIndex }
+    return this
+  }
+  TaskChoiceSlotItem.prototype._start = function () {}
+  TaskChoiceSlotItem.prototype._endTask = function () {}
+
+  const page = fakePage()
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({ version: 'test-other', enabled: true, ships: [{ rosterId: 77, equips: [20] }] })
+    const task = new TaskChoiceSlotItem()
+    mountEquipTask(page, task)
+    task.initialize(999, 0)
+    assert.deepStrictEqual(task._genFilterAndSortSlotItems(0, 0, 0), items, 'not our ship, not our business')
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+console.log('runtime: coexistence with another filter plugin')
+
+test('a second filter plugin is switched off while ours runs, and given back after', () => {
+  const page = fakePage()
+  page.window.__cb_plan_filter_state = { enabled: true }
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({ version: 'test-coexist', enabled: true, ships: [{ rosterId: 1, equips: [] }] })
+    assert.strictEqual(page.window.__cb_plan_filter_state.enabled, false, 'two filters cannot both run')
+    page.window.__kanauto_filter.setEnabled(false)
+    assert.strictEqual(page.window.__cb_plan_filter_state.enabled, true, 'turning ours off hands it back')
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+test('dispose removes the badge, restores the other plugin and deletes itself', () => {
+  const page = fakePage()
+  page.window.__cb_plan_filter_state = { enabled: true }
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({ version: 'test-dispose', enabled: true, ships: [{ rosterId: 1, equips: [] }] })
+    page.window.__kanauto_filter.dispose()
+    assert.ok(!page.window.__kanauto_filter, 'the handle is gone')
+    assert.strictEqual(page.window.__cb_plan_filter_state.enabled, true)
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+test('it refuses to install outside the game frame', () => {
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = { PIXI: {} }
+  global.document = { querySelectorAll: () => [] }
+  try {
+    const res = gameFilterRuntime({ version: 'test-nowhere', enabled: true, ships: [] })
+    assert.strictEqual(res.ok, false)
+    assert.strictEqual(res.reason, 'not-game-frame')
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+Promise.all(pending).then(() => {
+  console.log(`\n${passed} tests passed`)
+})

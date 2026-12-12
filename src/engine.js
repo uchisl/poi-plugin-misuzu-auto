@@ -17,6 +17,7 @@ const bossWatch = require('./boss-watch')
 const sparkleFlow = require('./sparkle-flow')
 const resupplyFlow = require('./resupply-flow')
 const uiAnchors = require('./ui-anchors')
+const gameFilter = require('./game-filter')
 const poi = require('./poi')
 const bridge = require('./bridge')
 
@@ -222,6 +223,16 @@ class Engine {
     } catch (err) {
       // learned stats are a nicety; never let them stop the engine
       log.warn(`记录远征统计失败：${err && err.message}`)
+    }
+
+    // The in-game page filter is page-side only — it wraps two of the client's own list filters
+    // and never presses anything — so it runs before the master switch: a player who keeps
+    // automation off still wants the 編成 list to show the ships they picked.  It also has to
+    // survive a game page reload, which is what re-injecting from the remembered plan does.
+    try {
+      await gameFilter.tick()
+    } catch (err) {
+      log.debug(`游戏内筛选同步失败：${err && err.message}`)
     }
 
     if (!cfg.master) {
