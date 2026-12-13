@@ -435,6 +435,22 @@ const DEFAULTS = {
     devSteel: 10,
     devBauxite: 10,
   },
+  modernize: {
+    enabled: false,
+    /** all | firepower | torpedo | antiAir | armor */
+    category: 'all',
+    /** queue | fleets | all */
+    scope: 'queue',
+    targetIds: [],
+    workingDeck: 1,
+    autoComposeTarget: false,
+    lockedTargetsOnly: true,
+    maxFodderLevel: 1,
+    protectSingleCopy: true,
+    excludeMaruyu: true,
+    minBatchSize: 1,
+    onlyCategoryFodder: false,
+  },
 }
 
 class Settings {

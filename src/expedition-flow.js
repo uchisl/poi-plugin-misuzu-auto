@@ -66,9 +66,10 @@ const SCREEN_BY_API = [
   // combination used to be read as "an expedition report is covering the port" — so the
   // navigator tapped the middle of the screen three times and lost its place.
   ['api_get_member/questlist', 'quest'],
-  // Opening 改装 or switching ships / equipment picker requests ship3 and unsetslot.
+  // Opening 改装 or switching ships / equipment picker requests ship3 and unsetslot; powerup stays on 改装.
   ['api_get_member/ship3', 'remodel'],
   ['api_get_member/unsetslot', 'remodel'],
+  ['api_req_kaisou/powerup', 'remodel'],
   // Opening 工廠 refetches the 開発 presets.  This one is load-bearing: 工廠 has no other
   // announcement, so without it the last event stayed `port` while the build-dock column was
   // on screen — and (900,430), which is blank artwork on the 母港, is a dock row there.

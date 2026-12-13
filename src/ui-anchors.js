@@ -169,6 +169,25 @@ const CATALOG = [
   { name: 'remodel.pager5', screen: '改装（选装备）', label: '装备页码第 5 格（可选）', w: 32, h: 30, optional: true },
   { name: 'remodel.showEquipped', screen: '改装（选装备）', label: '「他艦装備」切换按钮（可选）', w: 100, h: 32, optional: true },
   { name: 'remodel.depriveConfirm', screen: '改装（选装备）', label: '跨船拆装确认按钮（可选）', w: 120, h: 36, optional: true },
+
+  /* 近代化改修 (modernization on 改装 screen). */
+  { name: 'modernize.tab', screen: '改装（近代化改修）', label: '「近代化改修」标签/按钮', w: 120, h: 36, optional: true },
+  { name: 'modernize.slot1', screen: '改装（近代化改修）', label: '近代化素材槽 1（第1个＋号）', w: 160, h: 42, optional: true },
+  {
+    name: 'modernize.slot2',
+    screen: '改装（近代化改修）',
+    label: '近代化素材槽 2（第2个＋号，行距推算 3–5）',
+    w: 160,
+    h: 42,
+    optional: true,
+  },
+  { name: 'modernize.start', screen: '改装（近代化改修）', label: '「近代化改修開始」按钮', w: 150, h: 40, optional: true },
+  { name: 'modernize.confirm', screen: '改装（近代化改修）', label: '改修确认弹窗「はい」按钮', w: 120, h: 38, optional: true },
+  { name: 'modernize.shipRow1', screen: '改装（选素材舰）', label: '素材舰列表 1 行目', w: 240, h: 36, optional: true },
+  { name: 'modernize.shipRow2', screen: '改装（选素材舰）', label: '素材舰列表 2 行目（行距基准）', w: 240, h: 36, optional: true },
+  { name: 'modernize.shipConfirm', screen: '改装（选素材舰）', label: '素材舰列表「決定」确认按钮', w: 120, h: 36, optional: true },
+  { name: 'modernize.pager1', screen: '改装（选素材舰）', label: '素材舰页码第 1 格（可选）', w: 32, h: 30, optional: true },
+  { name: 'modernize.pager5', screen: '改装（选素材舰）', label: '素材舰页码第 5 格（可选）', w: 32, h: 30, optional: true },
 ]
 
 function storeDir() {

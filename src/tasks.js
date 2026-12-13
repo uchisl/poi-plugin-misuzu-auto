@@ -188,6 +188,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           (ctx.settings.sortie && ctx.settings.sortie.enabled) ||
           (ctx.settings.sparkle && ctx.settings.sparkle.enabled) ||
           (ctx.settings.repair && ctx.settings.repair.enabled) ||
+          (ctx.settings.modernize && ctx.settings.modernize.enabled) ||
           (ctx.settings.quest && ctx.settings.quest.enabled),
       )
       if (!anyEnabled) return null
@@ -621,6 +622,29 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         // spinning; the flow itself decides when the fleet is done.
         cooldownMs: 5000,
         meta: { deckId, sparkled: status.sparkled, target },
+      }
+    },
+  },
+
+  /* -------------------------- modernize --------------------------- */
+  {
+    id: 'modernize',
+    title: '近代化改修',
+    // After expeditions & repairs, ahead of sortie so drops are consumed before sailing again.
+    priority: 48,
+    evaluate(ctx) {
+      const cfg = ctx.settings.modernize
+      if (!cfg || !cfg.enabled) return null
+      if (!ctx.modernizeReady) return null
+      const modernizePlan = require('./modernize-plan')
+      const plan = modernizePlan.planNextAction(cfg)
+      if (!plan || !plan.ok) return null
+      return {
+        taskId: 'modernize',
+        label: `近代化改修：${plan.target.name}（素材 ${plan.batch.length} 艘）`,
+        flow: { type: 'modernize', plan },
+        cooldownMs: 12000,
+        meta: { targetId: plan.target.id, batchCount: plan.batch.length },
       }
     },
   },

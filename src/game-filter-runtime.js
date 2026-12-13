@@ -71,6 +71,8 @@ function gameFilterRuntime(payload) {
   var state = {
     enabled: Boolean(payload && payload.enabled),
     ships: [],
+    fodderIds: [],
+    label: '',
     // Roster ids the client will refuse if pressed: the ships already in the deck being edited.
     // The picker's own list leaves them out, but this filter rebuilds the list from the raw roster,
     // so they have to be dropped here — otherwise row 1 of a filtered list is the ship that was
@@ -80,6 +82,7 @@ function gameFilterRuntime(payload) {
     ctx: { TaskChoiceShip: null, ShipChoiceView: null, RemodelSlotTasks: [], SlotItemLists: [] },
     shipTask: null,
     shipView: null,
+    kindaikaTask: null,
     equipTask: null,
     equipList: null,
     shipMeta: null,
@@ -162,8 +165,18 @@ function gameFilterRuntime(payload) {
     return out
   }
 
+  function normalizeIds(raw) {
+    var out = []
+    if (!Array.isArray(raw)) return out
+    for (var i = 0; i < raw.length; i += 1) {
+      var id = Number(raw[i]) || 0
+      if (id > 0 && out.indexOf(id) < 0) out.push(id)
+    }
+    return out
+  }
+
   function hasPlan() {
-    return state.ships.length > 0
+    return state.ships.length > 0 || state.fodderIds.length > 0
   }
 
   /** Roster ids the plan may not offer, as a lookup the filter can test cheaply. */
@@ -293,10 +306,28 @@ function gameFilterRuntime(payload) {
     return cur || fn
   }
 
+  function findShipTaskOn(obj) {
+    if (!obj || typeof obj !== 'object') return null
+    if (obj.taskChangeShip && obj.taskChangeShip.taskChoiceShip) return obj.taskChangeShip.taskChoiceShip
+    if (obj._taskChoiceShip && isShipTaskClass(obj._taskChoiceShip.constructor)) return obj._taskChoiceShip
+    if (obj.taskChoiceShip && isShipTaskClass(obj.taskChoiceShip.constructor)) return obj.taskChoiceShip
+    return null
+  }
+
   function findAncestorShipTask(node) {
     var p = node
     for (var d = 0; p && d < 6; d += 1, p = p.parent) {
-      if (p.taskChangeShip && p.taskChangeShip.taskChoiceShip) return p.taskChangeShip.taskChoiceShip
+      var direct = findShipTaskOn(p)
+      if (direct) return direct
+      try {
+        var keys = Object.keys(p)
+        for (var k = 0; k < keys.length; k += 1) {
+          var v = p[keys[k]]
+          if (v && typeof v === 'object' && v.shipChoiceView && v.constructor && isShipTaskClass(v.constructor)) {
+            return v
+          }
+        }
+      } catch (_e) {}
     }
     return null
   }
@@ -328,14 +359,16 @@ function gameFilterRuntime(payload) {
         else if (Array.isArray(base)) source = base
         if (!source || !source.length) return base
 
+        var useFodder = state.fodderIds.length > 0 && (!state.ships.length || screen().remodel)
         var hits = []
+        var ids = []
         for (var i = 0; i < source.length; i += 1) {
           var mem = shipMemId(source[i])
           // Already in this deck: the client will not accept it a second time, so it must not
           // take a row.  Row 1 of the filtered list has to be the first ship that can actually
           // be placed, or the caller presses a ship it already has.
           if (mem && state.exclude[mem]) continue
-          var at = findPlanIndex(mem, shipMstId(source[i]))
+          var at = useFodder ? state.fodderIds.indexOf(mem) : findPlanIndex(mem, shipMstId(source[i]))
           if (at >= 0) hits.push({ ship: source[i], at: at, seq: i })
         }
         // Plan order, so row 1 is slot 1 — that is the whole point: the caller can address a
@@ -344,8 +377,16 @@ function gameFilterRuntime(payload) {
           return a.at - b.at || a.seq - b.seq
         })
         var out = []
-        for (var k = 0; k < hits.length; k += 1) out.push(hits[k].ship)
-        state.shipMeta = { total: source.length, shown: out.length, excluded: countKeys(state.exclude) }
+        for (var k = 0; k < hits.length; k += 1) {
+          out.push(hits[k].ship)
+          ids.push(shipMemId(hits[k].ship))
+        }
+        var meta = { total: source.length, shown: out.length, excluded: countKeys(state.exclude) }
+        if (useFodder) {
+          meta.mode = 'fodder'
+          meta.ids = ids
+        }
+        state.shipMeta = meta
         return out
       }
       wrappedFilter.__kanauto_ver = VER
@@ -580,6 +621,50 @@ function gameFilterRuntime(payload) {
 
   // -------------------------------------------------------------- discovery
 
+  /**
+   * The 近代化改修 fodder list, in the order the picker is drawing it.
+   *
+   * The 改装 screen's powerup tab has a ship-choice task of its own — `taskKindaika.taskShipChoice`,
+   * a different class from the 編成 picker's `TaskChoiceShip`: it has no `_filter`, it builds
+   * `targets` and hands them to the list view, which draws them ten to a page.  Reading that array
+   * is enough to address a row exactly, and it changes nothing on screen.
+   *
+   * This matters because the order is not reproducible from the roster.  Sorting by level leaves
+   * ties, and the client breaks them by rules of its own: a five-fodder run that guessed consumed
+   * 満潮/曙/敷波/多摩/千歳 while the plan named 長良/多摩/満潮/黒潮/如月.
+   */
+  function fodderOrder() {
+    var task = state.kindaikaTask
+    if (!task || task._destroyed) {
+      task = findKindaikaTask()
+      state.kindaikaTask = task
+    }
+    var choice = task && task.taskShipChoice
+    if (!choice || !Array.isArray(choice.targets)) return { ok: false, reason: 'no-fodder-list' }
+    var ids = []
+    var names = []
+    for (var i = 0; i < choice.targets.length; i += 1) {
+      ids.push(shipMemId(choice.targets[i]))
+      names.push(shipMstId(choice.targets[i]))
+    }
+    return { ok: true, count: ids.length, ids: ids, mstIds: names }
+  }
+
+  function findKindaikaTask() {
+    var stack = [state.stage]
+    var visited = 0
+    while (stack.length > 0 && visited < 4000) {
+      var node = stack.pop()
+      if (!node || typeof node !== 'object' || node._destroyed) continue
+      visited += 1
+      if (node._taskKindaika && node._taskKindaika.taskShipChoice) return node._taskKindaika
+      if (Array.isArray(node.children)) {
+        for (var i = 0; i < node.children.length; i += 1) stack.push(node.children[i])
+      }
+    }
+    return null
+  }
+
   function onShipView(task, view) {
     if (!view || view._destroyed) return
     if (view.constructor && !state.ctx.ShipChoiceView) state.ctx.ShipChoiceView = view.constructor
@@ -644,9 +729,9 @@ function gameFilterRuntime(payload) {
       onEquipList(findAncestorEquipTask(parent), node)
       return
     }
-    if (node.taskChangeShip && node.taskChangeShip.taskChoiceShip) {
-      var tcs = node.taskChangeShip.taskChoiceShip
-      if (tcs.shipChoiceView && !tcs.shipChoiceView._destroyed) onShipView(tcs, tcs.shipChoiceView)
+    var foundTask = findShipTaskOn(node)
+    if (foundTask && foundTask.shipChoiceView && !foundTask.shipChoiceView._destroyed) {
+      onShipView(foundTask, foundTask.shipChoiceView)
     }
     if (node._taskChoiceSlotItem && node._taskChoiceSlotItem._slotitemlist) {
       onEquipList(node._taskChoiceSlotItem, node._taskChoiceSlotItem._slotitemlist)
@@ -787,7 +872,13 @@ function gameFilterRuntime(payload) {
       }
       return ''
     }
-    if (state.shipView) return '筛选：' + state.ships.length + ' 舰（方案顺序）'
+    if (state.shipView) {
+      if (state.label) {
+        var cnt = state.fodderIds.length || state.ships.length
+        return '筛选：' + state.label + '（' + cnt + ' 舰）'
+      }
+      return '筛选：' + state.ships.length + ' 舰（方案顺序）'
+    }
     return ''
   }
 
@@ -873,6 +964,8 @@ function gameFilterRuntime(payload) {
 
   function setPlan(next) {
     state.ships = normalizeShips(next && next.ships)
+    state.fodderIds = normalizeIds(next && next.fodderIds)
+    state.label = String((next && next.label) || '')
     state.exclude = excludeSet(next && next.exclude)
     if (next && typeof next.enabled === 'boolean') state.enabled = next.enabled
     installShipHooks()
@@ -918,6 +1011,7 @@ function gameFilterRuntime(payload) {
     },
     status: status,
     screen: screen,
+    fodderOrder: fodderOrder,
     rescan: function () {
       scanStage()
       return status()

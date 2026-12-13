@@ -1,0 +1,403 @@
+'use strict'
+
+/**
+ * Tests for src/modernize-plan.js and src/modernize-flow.js:
+ * stat room calculation, 火力/雷装/对空/装甲 filtering, fodder safety rules,
+ * batch optimization, mocked UI flow execution, and engine/task/anchor wiring.
+ */
+
+const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+
+const SRC = path.join(__dirname, '..', 'src')
+
+const storage = {}
+global.window = {
+  config: {
+    get: (key, fallback) => (key in storage ? storage[key] : fallback),
+    set: (key, value) => {
+      storage[key] = value
+    },
+  },
+  addEventListener() {},
+}
+
+let mockAnchors = {}
+let mockShips = {}
+let mockEquips = {}
+let mockFleets = []
+let mockDocks = []
+let mockMasters = {}
+const clicks = []
+let onConfirmPowerup = null
+
+const poiFile = path.join(SRC, 'poi.js')
+require.cache[poiFile] = {
+  id: poiFile,
+  filename: poiFile,
+  loaded: true,
+  exports: {
+    getStore: p => {
+      if (p === 'info.equips') return mockEquips
+      if (p === 'const.$ships') return mockMasters
+      if (p === 'const.$shipTypes') {
+        return {
+          2: { api_id: 2, api_name: '駆逐艦' },
+          3: { api_id: 3, api_name: '軽巡洋艦' },
+          8: { api_id: 8, api_name: '巡洋戦艦' },
+          13: { api_id: 13, api_name: '潜水艦' },
+        }
+      }
+      return {}
+    },
+    getShips: () => mockShips,
+    getFleets: () => mockFleets,
+    getDockStatus: () => mockDocks,
+    fleetMission: () => ({ state: 0, id: 0, remain: 0 }),
+    onResponse: () => () => {},
+  },
+}
+
+const uiAnchorsFile = path.join(SRC, 'ui-anchors.js')
+require.cache[uiAnchorsFile] = {
+  id: uiAnchorsFile,
+  filename: uiAnchorsFile,
+  loaded: true,
+  exports: {
+    load: () => mockAnchors,
+    ready: name => Boolean(mockAnchors[name]),
+    verify: async (_b, name) => ({ ok: Boolean(mockAnchors[name]), score: 0.99, gx: mockAnchors[name]?.gx, gy: mockAnchors[name]?.gy }),
+    grabFrame: async () => null,
+    CATALOG: [],
+  },
+}
+
+const bridgeFile = path.join(SRC, 'bridge.js')
+require.cache[bridgeFile] = {
+  id: bridgeFile,
+  filename: bridgeFile,
+  loaded: true,
+  exports: {
+    assertNotStopped() {},
+    clickGameDirect: async (gx, gy, opts) => {
+      clicks.push({ gx, gy, source: opts && opts.source })
+      if (opts && opts.source === '确认执行近代化改修' && onConfirmPowerup) {
+        onConfirmPowerup()
+      }
+      return { x: gx, y: gy }
+    },
+    hoverAway: async () => {},
+  },
+}
+
+const pacingFile = path.join(SRC, 'pacing.js')
+require.cache[pacingFile] = {
+  id: pacingFile,
+  filename: pacingFile,
+  loaded: true,
+  exports: { pause: async () => {} },
+}
+
+const expFlowFile = path.join(SRC, 'expedition-flow.js')
+require.cache[expFlowFile] = {
+  id: expFlowFile,
+  filename: expFlowFile,
+  loaded: true,
+  exports: {
+    apiScreen: () => ({ screen: 'remodel', at: Date.now() }),
+    clearPortOverlays: async () => {},
+    returnToPort: async () => ({ ok: true, via: 'stub' }),
+  },
+}
+
+const modernizePlan = require('../src/modernize-plan')
+const modernizeFlow = require('../src/modernize-flow')
+const { settings, DEFAULTS } = require('../src/settings')
+
+let passed = 0
+async function test(name, fn) {
+  await fn()
+  passed += 1
+  console.log(`  ok  ${name}`)
+}
+
+function setupSampleRoster() {
+  mockMasters = {
+    1: {
+      api_id: 1,
+      api_name: '吹雪',
+      api_yomi: 'ふぶき',
+      api_stype: 2,
+      api_sort_id: 11,
+      api_houg: [10, 29],
+      api_raig: [27, 69],
+      api_tyku: [10, 39],
+      api_souk: [5, 19],
+      api_powup: [1, 1, 0, 0],
+    },
+    2: {
+      api_id: 2,
+      api_name: '五十鈴改二',
+      api_yomi: 'いすず',
+      api_stype: 3,
+      api_sort_id: 22,
+      api_houg: [16, 59],
+      api_raig: [24, 79],
+      api_tyku: [34, 84],
+      api_souk: [15, 59],
+      api_powup: [1, 1, 4, 1],
+    },
+    3: {
+      api_id: 3,
+      api_name: '扶桑',
+      api_yomi: 'ふそう',
+      api_stype: 8,
+      api_sort_id: 40,
+      api_houg: [74, 94],
+      api_raig: [0, 0],
+      api_tyku: [23, 79],
+      api_souk: [59, 89],
+      api_powup: [4, 0, 1, 3],
+    },
+    4: {
+      api_id: 4,
+      api_name: 'まるゆ',
+      api_yomi: 'まるゆ',
+      api_stype: 13,
+      api_sort_id: 163,
+      api_houg: [0, 0],
+      api_raig: [0, 0],
+      api_tyku: [0, 0],
+      api_souk: [3, 12],
+      api_powup: [0, 0, 0, 0],
+    },
+    5: {
+      api_id: 5,
+      api_name: '大潮',
+      api_yomi: 'おおしお',
+      api_stype: 2,
+      api_sort_id: 15,
+      api_houg: [10, 29],
+      api_raig: [27, 69],
+      api_tyku: [10, 39],
+      api_souk: [5, 19],
+      api_powup: [1, 1, 0, 0],
+    },
+  }
+  mockFleets = [{ api_id: 1, api_ship: [101, 102, -1, -1, -1, -1] }]
+  mockDocks = [{ id: 1, shipId: 103 }]
+  mockEquips = {
+    900: { api_id: 900, api_slotitem_id: 2, api_locked: 1 },
+    901: { api_id: 901, api_slotitem_id: 2, api_locked: 0 },
+  }
+  mockShips = {
+    // Target 1: 吹雪 (needs FP +10, TP +12, AA +0 maxed, AR +4) in Deck 1 #1
+    101: { api_id: 101, api_ship_id: 1, api_lv: 45, api_locked: 1, api_kyouka: [9, 30, 29, 10], api_slot: [-1] },
+    // Target 2: 扶桑 (max TP 0, needs FP +10, AA +0, AR +5) in Deck 1 #2
+    102: { api_id: 102, api_ship_id: 3, api_lv: 60, api_locked: 1, api_kyouka: [10, 0, 56, 25], api_slot: [-1] },
+    // Docked ship (needs FP +3, TP +5, AA +10, AR +4)
+    103: { api_id: 103, api_ship_id: 2, api_lv: 70, api_locked: 1, api_kyouka: [40, 50, 40, 40], api_slot: [-1] },
+    // Maxed locked ship (should never appear in modernizable lists)
+    104: { api_id: 104, api_ship_id: 1, api_lv: 80, api_locked: 1, api_kyouka: [19, 42, 29, 14], api_slot: [-1] },
+    // Safe fodder Lv1 duplicates (吹雪 with unlocked stock gun, 吹雪 empty, 五十鈴改二)
+    201: { api_id: 201, api_ship_id: 1, api_lv: 1, api_locked: 0, api_kyouka: [0, 0, 0, 0], api_slot: [901] },
+    202: { api_id: 202, api_ship_id: 1, api_lv: 1, api_locked: 0, api_kyouka: [0, 0, 0, 0], api_slot: [-1] },
+    203: { api_id: 203, api_ship_id: 2, api_lv: 1, api_locked: 0, api_kyouka: [0, 0, 0, 0], api_slot: [-1] },
+    // Unsafe fodder: locked equip, Lv5, Maruyu, single-copy unlocked 大潮
+    204: { api_id: 204, api_ship_id: 1, api_lv: 1, api_locked: 0, api_locked_equip: 1, api_kyouka: [0, 0, 0, 0], api_slot: [900] },
+    205: { api_id: 205, api_ship_id: 1, api_lv: 5, api_locked: 0, api_kyouka: [0, 0, 0, 0], api_slot: [-1] },
+    206: { api_id: 206, api_ship_id: 4, api_lv: 1, api_locked: 0, api_kyouka: [0, 0, 0, 0], api_slot: [-1] },
+    207: { api_id: 207, api_ship_id: 5, api_lv: 1, api_locked: 0, api_kyouka: [0, 0, 0, 0], api_slot: [-1] },
+  }
+}
+
+function fullModernizeAnchors() {
+  return {
+    'port.remodel': { gx: 400, gy: 540 },
+    'remodel.deck1': { gx: 120, gy: 120 },
+    'remodel.ship1': { gx: 160, gy: 200 },
+    'remodel.ship2': { gx: 160, gy: 245 },
+    'modernize.tab': { gx: 420, gy: 630 },
+    'modernize.slot1': { gx: 560, gy: 230 },
+    'modernize.slot2': { gx: 560, gy: 295 },
+    'modernize.start': { gx: 1020, gy: 645 },
+    'modernize.confirm': { gx: 680, gy: 580 },
+    'modernize.shipRow1': { gx: 820, gy: 210 },
+    'modernize.shipRow2': { gx: 820, gy: 252 },
+    'modernize.shipConfirm': { gx: 1030, gy: 660 },
+  }
+}
+
+async function main() {
+  console.log('modernize-plan: ship inspection & category filters')
+  await test('computes remaining capacity per stat and excludes maxed ships', () => {
+    setupSampleRoster()
+    const all = modernizePlan.listModernizableShips({ lockedOnly: true })
+    const ids = all.map(s => s.id)
+    assert.ok(ids.includes(101), '吹雪 has room')
+    assert.ok(ids.includes(102), '扶桑 has room')
+    assert.ok(!ids.includes(104), 'fully maxed 吹雪 is excluded')
+
+    const s101 = all.find(s => s.id === 101)
+    assert.strictEqual(s101.stats.firepower.remaining, 10)
+    assert.strictEqual(s101.stats.torpedo.remaining, 12)
+    assert.strictEqual(s101.stats.antiAir.remaining, 0)
+    assert.strictEqual(s101.stats.armor.remaining, 4)
+
+    // 扶桑 has api_raig: [0,0], so torpedo filter must exclude her while firepower & armor include her.
+    const tp = modernizePlan.listModernizableShips({ category: '雷装', lockedOnly: true })
+    assert.deepStrictEqual(tp.map(s => s.id), [103, 101])
+
+    const aa = modernizePlan.listModernizableShips({ category: '对空', lockedOnly: true })
+    assert.deepStrictEqual(aa.map(s => s.id), [103])
+
+    const fp = modernizePlan.listModernizableShips({ category: '火力', lockedOnly: true, inFleetOnly: true })
+    assert.deepStrictEqual(fp.map(s => s.id), [102, 101])
+  })
+
+  await test('counts categories and filters by name, pinyin initials, type abbr, and Lv query', () => {
+    setupSampleRoster()
+    const all = modernizePlan.listAllShips()
+    const counts = modernizePlan.countByCategory(all, { lockedOnly: true })
+    assert.deepStrictEqual(counts, { all: 3, firepower: 3, torpedo: 2, antiAir: 1, armor: 3 })
+
+    assert.deepStrictEqual(
+      modernizePlan.listModernizableShips({ query: 'cx', lockedOnly: true }).map(s => s.id),
+      [101],
+    )
+    assert.deepStrictEqual(
+      modernizePlan.listModernizableShips({ query: 'Lv60+', lockedOnly: true }).map(s => s.id),
+      [103, 102],
+    )
+    assert.deepStrictEqual(
+      modernizePlan.listModernizableShips({ query: 'CL', lockedOnly: true }).map(s => s.id),
+      [103],
+    )
+  })
+
+  console.log('modernize-plan: fodder safety & batch picking')
+  await test('eligibleFodder enforces lock, lockedEquip, fleet, dock, level, Maruyu, and single-copy protections', () => {
+    setupSampleRoster()
+    const pool = modernizePlan.eligibleFodder({
+      maxFodderLevel: 1,
+      protectSingleCopy: true,
+      excludeMaruyu: true,
+      excludeShipIds: [101],
+    })
+    assert.deepStrictEqual(
+      pool.map(s => s.id),
+      [201, 202, 203],
+      'locked, locked-equip, Lv5, Maruyu, and single-copy unlocked 大潮 are all protected; stock unlocked gun Lv1 dupes allowed',
+    )
+  })
+
+  await test('pickFodderBatch avoids zero-gain fodder and stops once capped', () => {
+    setupSampleRoster()
+    const all = modernizePlan.listAllShips()
+    const targetAA = all.find(s => s.id === 103) // only needs AA? Actually 103 needs all, test AA-only fodder
+    const pool = modernizePlan.eligibleFodder()
+    const aaBatch = modernizePlan.pickFodderBatch(targetAA, pool, {
+      category: 'antiAir',
+      onlyCategoryFodder: true,
+    })
+    assert.strictEqual(aaBatch.ok, true)
+    // Only 203 (五十鈴改二, powup AA=4) gives anti-air; DDs (201, 202) have powup AA=0 so must NOT be picked.
+    assert.deepStrictEqual(aaBatch.fodderIds, [203])
+    assert.strictEqual(aaBatch.predictedGain.antiAir, 5) // expectedGain(4) = 4 + floor(5/5) = 5
+  })
+
+  console.log('modernize-flow: readiness, coordinates, and mocked execution')
+  await test('readiness and derived coordinates compute slots and rows accurately', () => {
+    mockAnchors = {}
+    const miss = modernizeFlow.readiness({ deckId: 1, shipIndex: 0 })
+    assert.strictEqual(miss.ok, false)
+    assert.ok(miss.missing.includes('modernize.tab'))
+
+    mockAnchors = fullModernizeAnchors()
+    const ready = modernizeFlow.readiness({ deckId: 1, shipIndex: 0 })
+    assert.strictEqual(ready.ok, true)
+    assert.deepStrictEqual(modernizeFlow.fodderSlotPoint(3), { gx: 560, gy: 230 + 3 * 65 })
+    assert.deepStrictEqual(modernizeFlow.fodderRowPoint(4), { gx: 820, gy: 210 + 4 * 42 })
+
+    // The client closes the fodder list the moment a row is pressed, so there is no 「決定」 button
+    // to calibrate — readiness must not wait for one.
+    const withoutConfirm = fullModernizeAnchors()
+    delete withoutConfirm['modernize.shipConfirm']
+    mockAnchors = withoutConfirm
+    assert.strictEqual(
+      modernizeFlow.readiness({ deckId: 1, shipIndex: 0 }).ok,
+      true,
+      'a client without a 決定 button is still ready',
+    )
+    assert.ok(!modernizeFlow.REQUIRED_BASE.includes('modernize.shipConfirm'), 'and it is not required')
+  })
+
+  await test('runModernize completes batch using filtered rows and updates ship stats', async () => {
+    setupSampleRoster()
+    mockAnchors = fullModernizeAnchors()
+    settings.update(s => ({
+      ...s,
+      master: true,
+      modernize: { ...DEFAULTS.modernize, enabled: true, scope: 'queue', targetIds: [101], minBatchSize: 1 },
+    }))
+    const gameFilter = require('../src/game-filter')
+    const origFilter = { ...gameFilter }
+    const activeFodder = []
+    gameFilter.beginForModernize = async ids => {
+      activeFodder.length = 0
+      activeFodder.push(...ids)
+      return true
+    }
+    gameFilter.status = async () => ({
+      ok: true,
+      shipMeta: { mode: 'fodder', shown: activeFodder.length, ids: activeFodder.slice() },
+    })
+    gameFilter.endApply = async () => {}
+
+    clicks.length = 0
+    onConfirmPowerup = () => {
+      delete mockShips[201]
+      delete mockShips[202]
+      delete mockShips[203]
+      mockShips[101].api_kyouka = [12, 33, 29, 11] // +3 FP, +3 TP, +1 AR
+    }
+
+    try {
+      const res = await modernizeFlow.runModernize()
+      assert.strictEqual(res.ok, true, res.reason)
+      assert.strictEqual(res.consumed, 3)
+      assert.deepStrictEqual(res.gained, { firepower: 3, torpedo: 3, antiAir: 0, armor: 1 })
+      assert.ok(clicks.some(c => c.source === '点击「近代化改修開始」'))
+      assert.ok(clicks.some(c => c.source === '确认执行近代化改修'))
+      assert.ok(clicks.some(c => c.source === '关闭近代化改修结果'))
+    } finally {
+      Object.assign(gameFilter, origFilter)
+      onConfirmPowerup = null
+    }
+  })
+
+  console.log('wiring checks')
+  await test('settings, engine, tasks, expedition-flow, and ui-anchors wire modernization cleanly', () => {
+    assert.ok(DEFAULTS.modernize, 'settings has modernize defaults')
+    const engineSrc = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8')
+    assert.match(engineSrc, /\['近代化改修', modernizeFlow\]/)
+    assert.match(engineSrc, /flow\.type === 'modernize'/)
+    const tasksSrc = fs.readFileSync(path.join(SRC, 'tasks.js'), 'utf8')
+    assert.match(tasksSrc, /id: 'modernize'/)
+    assert.match(tasksSrc, /ctx\.settings\.modernize/)
+    const expSrc = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
+    assert.match(expSrc, /api_req_kaisou\/powerup/)
+    const anchorsSrc = fs.readFileSync(path.join(SRC, 'ui-anchors.js'), 'utf8')
+    for (const k of ['modernize.tab', 'modernize.slot1', 'modernize.shipRow1', 'modernize.start', 'modernize.confirm']) {
+      assert.ok(anchorsSrc.includes(k), `ui-anchors defines ${k}`)
+    }
+  })
+
+  console.log(`\n${passed} tests passed`)
+}
+
+main().catch(err => {
+  console.error(err)
+  process.exit(1)
+})

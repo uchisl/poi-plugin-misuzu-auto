@@ -550,6 +550,32 @@ test('with no stage yet it says so instead of guessing', () => {
   assert.strictEqual(res.reason, 'no-stage')
 })
 
+console.log('runtime: the 近代化改修 fodder order')
+
+function fodderOrderOf(stage) {
+  const { page } = runRuntime({ version: 'test-fodder', enabled: false, ships: [] })
+  page.window.PIXI.WebGLRenderer.prototype.render.call({}, stage)
+  return page.window.__kanauto_filter.fodderOrder()
+}
+
+test('the fodder rows are read from the list the client is drawing', () => {
+  // The powerup tab has a ship-choice task of its own (`taskKindaika.taskShipChoice`), a different
+  // class from the 編成 picker: it has no `_filter`, it builds `targets` and the list draws them in
+  // order.  Reading that array is the only exact row map — the sort is by level and the ties are
+  // broken by rules the plugin cannot reproduce, which is how a run consumed the wrong ships.
+  const choice = { targets: [{ memID: 31 }, { memID: 17 }, { memID: 9 }] }
+  const res = fodderOrderOf({ children: [{ children: [{ _taskKindaika: { taskShipChoice: choice } }] }] })
+  assert.strictEqual(res.ok, true)
+  assert.deepStrictEqual(res.ids, [31, 17, 9], 'row 1 first, exactly as drawn')
+  assert.strictEqual(res.count, 3)
+})
+
+test('with the fodder list closed the order is not invented', () => {
+  const res = fodderOrderOf({ children: [] })
+  assert.strictEqual(res.ok, false)
+  assert.strictEqual(res.reason, 'no-fodder-list')
+})
+
 console.log('the flows address ships and equipment by plan position')
 
 test('the picker rows are the plan minus what is already in the deck', () => {
@@ -610,6 +636,55 @@ test('the equipment picker is row 1 of page 1 when the filter is up', () => {
 test('endApply with nothing held is a no-op', async () => {
   await gameFilter.endApply()
   assert.ok(true)
+})
+
+test('modernize filter builds ship plans and supports fodderIds on 改装', () => {
+  const plan = gameFilter.buildModernizePlan([
+    { id: 101, mstId: 1, name: '吹雪' },
+    { id: 102, mstId: 3, name: '扶桑' },
+  ])
+  assert.strictEqual(plan.length, 2)
+  assert.strictEqual(plan[0].rosterId, 101)
+
+  const roster = [{ memID: 201 }, { memID: 202 }, { memID: 101 }]
+  function TaskChoiceShip() {
+    this.ships = []
+    this._pageIndex = 0
+  }
+  TaskChoiceShip.prototype._filter = () => roster.slice()
+  TaskChoiceShip.prototype.start = function () {
+    this.shipChoiceView = { _destroyed: false, getFilterStatus: () => 0, onClickSelectAll() {} }
+    return this
+  }
+  TaskChoiceShip.prototype.hide = function () {}
+  const page = fakePage()
+  const prevWin = global.window
+  const prevDoc = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({
+      version: 'test-fodder',
+      enabled: true,
+      ships: [],
+      fodderIds: [202, 201],
+      label: '近代化素材',
+    })
+    const parent = { _taskChoiceShip: new TaskChoiceShip() }
+    page.window.PIXI.Container.prototype.addChild.call(parent, {
+      _destroyed: false,
+      getFilterStatus: () => 0,
+      onClickSelectAll() {},
+    })
+    const task = new TaskChoiceShip()
+    const rows = task._filter(roster)
+    assert.deepStrictEqual(rows.map(r => r.memID), [202, 201])
+    assert.strictEqual(page.window.__kanauto_filter.status().shipMeta.mode, 'fodder')
+    assert.match(page.window.__kanauto_filter.status().badge, /近代化素材/)
+  } finally {
+    global.window = prevWin
+    global.document = prevDoc
+  }
 })
 
 Promise.all(pending).then(() => {

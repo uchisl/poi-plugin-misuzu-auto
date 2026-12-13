@@ -145,8 +145,8 @@ async function isAlive(frame) {
   }
 }
 
-function payloadFor(ships, enabled, exclude) {
-  return {
+function payloadFor(ships, enabled, exclude, extra = {}) {
+  const payload = {
     version: VERSION,
     enabled: Boolean(enabled),
     ships: Array.isArray(ships) ? ships : [],
@@ -155,13 +155,18 @@ function payloadFor(ships, enabled, exclude) {
     // the first row is a ship that is already in the fleet.
     exclude: Array.isArray(exclude) ? exclude.map(Number).filter(id => id > 0) : [],
   }
+  if (extra.label) payload.label = String(extra.label)
+  if (Array.isArray(extra.fodderIds) && extra.fodderIds.length) {
+    payload.fodderIds = extra.fodderIds.map(Number).filter(id => id > 0)
+  }
+  return payload
 }
 
 /**
  * Install (or update) the runtime and hand it a plan.
  *
  * @param {Array} ships output of `buildPlan`
- * @param {{enabled?: boolean, silent?: boolean}} [options]
+ * @param {{enabled?: boolean, silent?: boolean, exclude?: number[], label?: string, fodderIds?: number[]}} [options]
  */
 async function push(ships, options = {}) {
   const frame = findGameFrame()
@@ -169,16 +174,26 @@ async function push(ships, options = {}) {
     noteError('找不到游戏画面（/kcs2 尚未打开）')
     return { ok: false, reason: '找不到游戏画面（/kcs2 尚未打开）' }
   }
-  const payload = payloadFor(ships, options.enabled !== false, options.exclude)
+  const payload = payloadFor(ships, options.enabled !== false, options.exclude, {
+    label: options.label,
+    fodderIds: options.fodderIds,
+  })
   try {
     const alive = await isAlive(frame)
     const script = alive
       ? `window.__kanauto_filter.setPlan(${JSON.stringify(payload)})`
       : `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
     const status = await evaluate(frame, script)
-    lastPush = { at: Date.now(), plan: payload.ships, enabled: payload.enabled, exclude: payload.exclude }
+    lastPush = {
+      at: Date.now(),
+      plan: payload.ships,
+      enabled: payload.enabled,
+      exclude: payload.exclude,
+      label: payload.label || '',
+      fodderIds: payload.fodderIds || [],
+    }
     lastError = ''
-    const count = payload.ships.length
+    const count = payload.ships.length || (payload.fodderIds ? payload.fodderIds.length : 0)
     if (!options.silent) {
       log.info(`游戏内筛选：${payload.enabled ? `已推送 ${count} 舰的方案` : '已关闭'}`)
     }
@@ -205,7 +220,7 @@ async function setEnabled(on) {
     log.info('游戏内筛选：已关闭')
     return { ok: true, enabled: false }
   }
-  const res = await push(next.plan, { enabled: true })
+  const res = await push(next.plan, { enabled: true, label: next.label, fodderIds: next.fodderIds })
   return { ok: res.ok, enabled: true, reason: res.reason, count: res.count }
 }
 
@@ -213,12 +228,21 @@ async function setEnabled(on) {
 function read() {
   const raw = settings.readData(DATA_KEY, null)
   const plan = raw && Array.isArray(raw.plan) ? raw.plan : []
-  return { enabled: Boolean(raw && raw.enabled), plan }
+  const label = raw && typeof raw.label === 'string' ? raw.label : ''
+  const fodderIds = raw && Array.isArray(raw.fodderIds) ? raw.fodderIds.map(Number).filter(id => id > 0) : []
+  return { enabled: Boolean(raw && raw.enabled), plan, label, fodderIds }
 }
 
 function write(next) {
   try {
-    settings.writeData(DATA_KEY, { enabled: Boolean(next && next.enabled), plan: (next && next.plan) || [] })
+    settings.writeData(DATA_KEY, {
+      enabled: Boolean(next && next.enabled),
+      plan: (next && next.plan) || [],
+      ...(next && next.label ? { label: String(next.label) } : {}),
+      ...(next && Array.isArray(next.fodderIds) && next.fodderIds.length
+        ? { fodderIds: next.fodderIds.map(Number).filter(id => id > 0) }
+        : {}),
+    })
   } catch (err) {
     log.warn(`游戏内筛选：方案保存失败：${err && err.message}`)
   }
@@ -235,6 +259,41 @@ async function applyDraft(draft, options = {}) {
   const enabled = options.enabled !== undefined ? Boolean(options.enabled) : read().enabled
   write({ enabled, plan })
   return push(plan, { enabled, silent: options.silent })
+}
+
+/**
+ * Turn a list of modernizable ships into the runtime's plan payload.
+ *
+ * @param {Array<object|number>} ships inspected ship objects or roster ids
+ */
+function buildModernizePlan(ships) {
+  if (!Array.isArray(ships)) return []
+  const out = []
+  for (const item of ships) {
+    const rosterId = Number(item && typeof item === 'object' ? item.id || item.rosterId : item) || 0
+    if (rosterId <= 0) continue
+    out.push({
+      rosterId,
+      masterId: Number(item && (item.mstId || item.masterId)) || 0,
+      name: String((item && item.name) || ''),
+      slot: out.length + 1,
+      equips: [0, 0, 0, 0, 0, 0, 0],
+    })
+  }
+  return out
+}
+
+/**
+ * Push a filtered modernizable ship list (by 火力/雷装/对空/装甲/全部) to the game page,
+ * mirroring `applyDraft` on the 编队 tab.
+ */
+async function applyModernizeFilter(ships, options = {}) {
+  const plan = buildModernizePlan(ships)
+  const label = String(options.label || '近代化改修')
+  const fodderIds = Array.isArray(options.fodderIds) ? options.fodderIds.map(Number).filter(n => n > 0) : []
+  const enabled = options.enabled !== undefined ? Boolean(options.enabled) : read().enabled
+  write({ enabled, plan, label, fodderIds })
+  return push(plan, { enabled, silent: options.silent, label, fodderIds })
 }
 
 /**
@@ -301,12 +360,29 @@ async function pushForDeck(deckId, ships, equips, options = {}) {
 let savedState = null
 
 async function beginForApply(deckId, ships, equips, options = {}) {
-  if (!savedState) savedState = read()
+  const first = !savedState
+  if (first) savedState = read()
   const res = await pushForDeck(deckId, ships, equips, {
     enabled: true,
     silent: true,
     exclude: options.exclude,
   })
+  if (first && !res.ok) savedState = null
+  return Boolean(res.ok)
+}
+
+/** Temporarily push a modernization fodder list while `modernize-flow` runs. */
+async function beginForModernize(fodderIds, options = {}) {
+  const first = !savedState
+  if (first) savedState = read()
+  const res = await push([], {
+    enabled: true,
+    silent: true,
+    exclude: options.exclude,
+    label: options.label || '近代化素材',
+    fodderIds,
+  })
+  if (first && !res.ok) savedState = null
   return Boolean(res.ok)
 }
 
@@ -315,8 +391,14 @@ async function endApply() {
   savedState = null
   if (!previous) return
   try {
-    if (previous.enabled && previous.plan.length) await push(previous.plan, { enabled: true, silent: true })
-    else await setEnabled(false)
+    if (previous.enabled && (previous.plan.length || (previous.fodderIds && previous.fodderIds.length))) {
+      await push(previous.plan, {
+        enabled: true,
+        silent: true,
+        label: previous.label,
+        fodderIds: previous.fodderIds,
+      })
+    } else await setEnabled(false)
   } catch (_) {
     // the page may be gone; nothing to restore in that case
   }
@@ -385,7 +467,8 @@ async function queryGame(script, install) {
  */
 async function screen() {
   const saved = read()
-  const install = `(${gameFilterRuntime.toString()})(${JSON.stringify(payloadFor(saved.plan, saved.enabled))})`
+  const payload = payloadFor(saved.plan, saved.enabled, null, { label: saved.label, fodderIds: saved.fodderIds })
+  const install = `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
   const script = 'window.__kanauto_filter && window.__kanauto_filter.screen ? window.__kanauto_filter.screen() : null'
 
   const first = await queryGame(script, install)
@@ -398,31 +481,73 @@ async function screen() {
 }
 
 /**
+ * The 近代化改修 fodder list as the client is drawing it: roster ids, in row order.
+ *
+ * This is the row map for the powerup picker.  Its sort is the client's own (level first, ties
+ * broken by rules the plugin cannot reproduce), so anything the plugin computes from the roster is
+ * a guess — and a guess that picked the wrong ships.  Reading the array the list is built from
+ * makes the row exact, and changes nothing on screen.
+ *
+ * @returns {Promise<{ok: boolean, ids?: number[], mstIds?: number[], count?: number, reason?: string}>}
+ */
+async function fodderOrder() {
+  const saved = read()
+  const payload = payloadFor(saved.plan, saved.enabled, null, { label: saved.label, fodderIds: saved.fodderIds })
+  const install = `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
+  const script =
+    'window.__kanauto_filter && window.__kanauto_filter.fodderOrder ? window.__kanauto_filter.fodderOrder() : null'
+
+  const first = await queryGame(script, install)
+  if (first && first.ok) return first
+  await new Promise(resolve => setTimeout(resolve, 150))
+  const second = await queryGame(script, null)
+  return second || first || { ok: false, reason: '找不到游戏画面' }
+}
+
+/**
  * Keep the filter alive across game page reloads.
  *
  * Called from the engine tick, which runs whether or not the automation is switched on: this is a
  * page-side convenience, not a game action, and it must keep working while `master` is off.
  */
 async function tick() {
+  // The saved manual filter is master-only. Never overwrite an active physical allocation.
+  if (savedState) return { ok: true, skipped: 'applying' }
   const saved = read()
-  if (!saved.enabled || !saved.plan.length) return { ok: true, skipped: 'off' }
+  if (!saved.enabled || (!saved.plan.length && !(saved.fodderIds && saved.fodderIds.length))) {
+    return { ok: true, skipped: 'off' }
+  }
   const now = Date.now()
   if (now - lastPollAt < REPOLL_MS) return { ok: true, skipped: 'interval' }
   lastPollAt = now
   const frame = findGameFrame()
   if (!frame) return { ok: true, skipped: 'no-frame' }
-  if (await isAlive(frame)) {
+  const alive = await isAlive(frame)
+  if (savedState) return { ok: true, skipped: 'applying' }
+  if (alive) {
     // Already there.  Only re-send when the plan changed, so a steady state costs one probe.
     const same =
       lastPush &&
       lastPush.enabled === saved.enabled &&
+      (lastPush.label || '') === (saved.label || '') &&
+      JSON.stringify(lastPush.fodderIds || []) === JSON.stringify(saved.fodderIds || []) &&
       lastPush.plan.length === saved.plan.length &&
       lastPush.plan.every((ship, i) => JSON.stringify(ship) === JSON.stringify(saved.plan[i]))
     if (same) return { ok: true, skipped: 'unchanged' }
-    return push(saved.plan, { enabled: saved.enabled, silent: true })
+    return push(saved.plan, {
+      enabled: saved.enabled,
+      silent: true,
+      label: saved.label,
+      fodderIds: saved.fodderIds,
+    })
   }
   // The page reloaded (or was just opened): re-install from the remembered plan.
-  return push(saved.plan, { enabled: saved.enabled, silent: true })
+  return push(saved.plan, {
+    enabled: saved.enabled,
+    silent: true,
+    label: saved.label,
+    fodderIds: saved.fodderIds,
+  })
 }
 
 /** Remove the runtime and forget the plan. */
@@ -441,15 +566,19 @@ module.exports = {
   VERSION,
   DATA_KEY,
   buildPlan,
+  buildModernizePlan,
   findGameFrame,
   applyDraft,
+  applyModernizeFilter,
   pushForDeck,
   beginForApply,
+  beginForModernize,
   endApply,
   push,
   setEnabled,
   status,
   screen,
+  fodderOrder,
   tick,
   read,
   dispose,

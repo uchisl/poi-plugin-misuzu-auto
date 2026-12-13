@@ -11,6 +11,7 @@ const expeditionFlow = require('./expedition-flow')
 const dockFlow = require('./dock-flow')
 const formationFlow = require('./formation-flow')
 const remodelFlow = require('./remodel-flow')
+const modernizeFlow = require('./modernize-flow')
 const questFlow = require('./quest-flow')
 const sortieFlow = require('./sortie-flow')
 const bossWatch = require('./boss-watch')
@@ -175,6 +176,7 @@ class Engine {
     for (const flow of [
       require('./formation-flow'),
       require('./remodel-flow'),
+      require('./modernize-flow'),
       require('./sparkle-flow'),
       require('./quest-flow'),
       require('./dock-flow'),
@@ -289,6 +291,7 @@ class Engine {
     const busyFlow = [
       ['编队', formationFlow],
       ['改装', remodelFlow],
+      ['近代化改修', modernizeFlow],
       ['刷闪', sparkleFlow],
       ['任务', questFlow],
       ['入渠', dockFlow],
@@ -374,6 +377,7 @@ class Engine {
       // behaviour still applies if the flow is ever disabled.
       formationReady: true,
       remodelReady: remodelFlow.readiness().ok,
+      modernizeReady: modernizeFlow.readiness().ok,
       // Same idea for quests: the quest screen's layout is fixed and measured, and what
       // each row holds is read from the client rather than off the screen, so no anchors
       // have to be calibrated for it either.
@@ -523,6 +527,8 @@ class Engine {
               ? await remodelFlow.applyDeckEquipment(flow.deckId, flow.equips, {
                   ignoreEmptyWithoutRemove: Boolean(flow.ignoreEmptyWithoutRemove),
                 })
+            : flow.type === 'modernize'
+              ? await modernizeFlow.runModernize(flow.plan, { manual: Boolean(flow.manual) })
             : flow.type === 'sortieRepair'
             ? await require('./preflight').repairFleet(flow.deckId, {
                 threshold: (Number(flow.thresholdPercent) || 50) / 100,
