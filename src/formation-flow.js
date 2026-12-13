@@ -786,6 +786,20 @@ async function applyDeck(deckId, shipIds, options = {}) {
       }
     }
 
+    // One ship, one slot.  A plan that repeats a roster id would be half-written before the
+    // client refused the second copy, and the half-written deck is the one that then sails.
+    const repeated = new Set()
+    const seen = new Set()
+    for (const id of shipIds) {
+      const n = Number(id)
+      if (!n) continue
+      if (seen.has(n)) repeated.add(n)
+      seen.add(n)
+    }
+    if (repeated.size) {
+      return { ok: false, placed, reason: `编成方案重复了同一艘舰娘（#${Array.from(repeated).join('、#')}）` }
+    }
+
     for (let i = 0; i < shipIds.length; i += 1) {
       const shipId = Number(shipIds[i])
       if (!shipId) continue
@@ -806,6 +820,16 @@ async function applyDeck(deckId, shipIds, options = {}) {
         return { ok: false, placed, reason: `找不到舰娘 #${shipId}` }
       }
       const group = groupOfType(ship.api_stype)
+
+      // Re-push the plan with this deck's current occupants before the picker opens.
+      //
+      // The filter rebuilds the picker's list from the raw roster, and the client's own rule —
+      // a ship already in the fleet is not offered — does not apply to a rebuilt list.  Without
+      // this, row 1 of the filtered list is the ship that was just placed in the previous slot,
+      // and the composition puts the same ship in twice (the client refuses the second press, so
+      // the slot silently stays empty).  The deck changes with every placement, so it is re-read
+      // here rather than once at the start.
+      if (useFilter) await gameFilter.beginForApply(deckId, shipIds, null)
 
       const opened = await openPicker(i)
       if (!opened.ok) return { ok: false, placed, reason: opened.reason }

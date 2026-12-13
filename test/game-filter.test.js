@@ -254,7 +254,58 @@ test('with the filter on, only the plan ships survive, in plan order', () => {
     )
     const status = page.window.__kanauto_filter.status()
     assert.strictEqual(status.plan, 2)
-    assert.deepStrictEqual(status.shipMeta, { total: 4, shown: 2 })
+    assert.deepStrictEqual(status.shipMeta, { total: 4, shown: 2, excluded: 0 })
+  } finally {
+    global.window = previousWindow
+    global.document = previousDocument
+  }
+})
+
+test('a ship already in the deck is not offered, so row 1 is a ship that can go in', () => {
+  const roster = [
+    { memID: 11, mstID: 100 },
+    { memID: 22, mstID: 200 },
+    { memID: 33, mstID: 300 },
+  ]
+  const Cls = makeShipTaskClass(roster)
+  const page = fakePage()
+  const previousWindow = global.window
+  const previousDocument = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    // 11 is already in slot 1; the plan still lists it first because the plan describes the
+    // whole deck.  Without the exclusion, row 1 is 11 and the automation composes it twice.
+    gameFilterRuntime({
+      version: 'test-exclude',
+      enabled: true,
+      ships: [
+        { rosterId: 11, equips: [] },
+        { rosterId: 22, equips: [] },
+      ],
+      exclude: [11],
+    })
+    const parent = { taskChangeShip: { taskChoiceShip: new Cls() } }
+    page.window.PIXI.Container.prototype.addChild.call(parent, {
+      _destroyed: false,
+      getFilterStatus: () => 0,
+      onClickSelectAll() {},
+    })
+    const task = new Cls()
+    assert.deepStrictEqual(task._filter(roster).map(s => s.memID), [22], 'the occupied ship takes no row')
+    assert.strictEqual(page.window.__kanauto_filter.status().exclude, 1)
+
+    // The deck changes with every placement, so the exclusion has to move with the re-push.
+    page.window.__kanauto_filter.setPlan({
+      version: 'test-exclude',
+      enabled: true,
+      ships: [
+        { rosterId: 11, equips: [] },
+        { rosterId: 22, equips: [] },
+      ],
+      exclude: [22],
+    })
+    assert.deepStrictEqual(task._filter(roster).map(s => s.memID), [11], 'the other one is offered now')
   } finally {
     global.window = previousWindow
     global.document = previousDocument
@@ -529,6 +580,15 @@ test('applyDeck skips the sort check and the type tabs when the filter is up', (
   const src = fs.readFileSync(path.join(SRC, 'formation-flow.js'), 'utf8')
   const applyDeck = src.slice(src.indexOf('async function applyDeck'), src.indexOf('module.exports'))
   assert.match(applyDeck, /beginForApply\(deckId, shipIds/, 'the plan goes up before the picker')
+  // The deck grows with every placement, and the filtered list has to leave the placed ships out
+  // or row 1 is the ship that was just put in.  So the plan is re-pushed inside the slot loop too.
+  assert.strictEqual(
+    (applyDeck.match(/beginForApply\(deckId, shipIds/g) || []).length,
+    2,
+    'once up front, and again for every slot',
+  )
+  const loop = applyDeck.slice(applyDeck.indexOf('for (let i = 0; i < shipIds.length'))
+  assert.match(loop, /if \(useFilter\) await gameFilter\.beginForApply/, 'the refresh sits before the picker opens')
   assert.match(applyDeck, /if \(!planOrder\) \{/, 'the old path survives as the fallback')
   // forceSortOrder and setFilters must sit inside that fallback, not before it
   const fallback = applyDeck.slice(applyDeck.indexOf('if (!planOrder) {'))

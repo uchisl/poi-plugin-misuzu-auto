@@ -392,4 +392,41 @@ test('the same pool does produce a fleet once the 潜水母艦 is available', ()
   assert.strictEqual(result.picks[0].shipId, 99, 'and the AS leads it')
 })
 
+console.log('one ship per hull')
+
+test('a refit and its base form are the same ship, so only one of them is offered', () => {
+  // The client refuses two ships of one hull in a fleet: 初霜 and 初霜改二 both read はつしも, so the
+  // server sees the same 艦娘 twice.  A plan listing both puts the first one in and the second
+  // press is rejected, leaving the deck half-written.
+  const base = ship(1, compose.STYPE.DD, 12)
+  const refit = ship(2, compose.STYPE.DD, 70)
+  base.yomi = 'はつしも'
+  refit.yomi = 'はつしも'
+  const pool = compose.oneHullEach([base, refit])
+  assert.deepStrictEqual(pool.map(s => s.id), [2], 'the refit wins: same hull, better stats')
+
+  // different hulls are left alone, and a ship with no reading never merges with another
+  const other = ship(3, compose.STYPE.DD, 70)
+  other.yomi = 'しらつゆ'
+  const nameless = ship(4, compose.STYPE.DD, 70)
+  assert.deepStrictEqual(compose.oneHullEach([refit, other, nameless]).map(s => s.id), [2, 3, 4])
+})
+
+test('the composer never proposes the same hull twice', () => {
+  const a = ship(1, compose.STYPE.DD, 40)
+  const b = ship(2, compose.STYPE.DD, 80)
+  a.yomi = 'はつしも'
+  b.yomi = 'はつしも'
+  const result = compose.compose({
+    mission: { api_id: 5, api_deck_num: 4 },
+    ships: [a, b, ship(3, compose.STYPE.DD, 50), ship(4, compose.STYPE.DD, 50), ship(5, compose.STYPE.DD, 50)],
+    excluded: new Set(),
+    equipment: [],
+    spec: spec({ minShips: 4 }),
+  })
+  const ids = result.picks.map(pick => pick.shipId)
+  assert.strictEqual(ids.length, 4, 'the fleet is still full')
+  assert.ok(!(ids.includes(1) && ids.includes(2)), `both halves of one hull: ${ids.join(',')}`)
+})
+
 console.log(`\n${passed} tests passed`)

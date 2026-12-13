@@ -71,6 +71,11 @@ function gameFilterRuntime(payload) {
   var state = {
     enabled: Boolean(payload && payload.enabled),
     ships: [],
+    // Roster ids the client will refuse if pressed: the ships already in the deck being edited.
+    // The picker's own list leaves them out, but this filter rebuilds the list from the raw roster,
+    // so they have to be dropped here — otherwise row 1 of a filtered list is the ship that was
+    // just placed in slot 1, and pressing it composes the same ship twice.
+    exclude: {},
     stage: null,
     ctx: { TaskChoiceShip: null, ShipChoiceView: null, RemodelSlotTasks: [], SlotItemLists: [] },
     shipTask: null,
@@ -159,6 +164,25 @@ function gameFilterRuntime(payload) {
 
   function hasPlan() {
     return state.ships.length > 0
+  }
+
+  /** Roster ids the plan may not offer, as a lookup the filter can test cheaply. */
+  function excludeSet(raw) {
+    var out = {}
+    if (!Array.isArray(raw)) return out
+    for (var i = 0; i < raw.length; i += 1) {
+      var id = Number(raw[i]) || 0
+      if (id > 0) out[id] = 1
+    }
+    return out
+  }
+
+  function countKeys(map) {
+    var n = 0
+    for (var key in map) {
+      if (Object.prototype.hasOwnProperty.call(map, key)) n += 1
+    }
+    return n
   }
 
   /**
@@ -306,7 +330,12 @@ function gameFilterRuntime(payload) {
 
         var hits = []
         for (var i = 0; i < source.length; i += 1) {
-          var at = findPlanIndex(shipMemId(source[i]), shipMstId(source[i]))
+          var mem = shipMemId(source[i])
+          // Already in this deck: the client will not accept it a second time, so it must not
+          // take a row.  Row 1 of the filtered list has to be the first ship that can actually
+          // be placed, or the caller presses a ship it already has.
+          if (mem && state.exclude[mem]) continue
+          var at = findPlanIndex(mem, shipMstId(source[i]))
           if (at >= 0) hits.push({ ship: source[i], at: at, seq: i })
         }
         // Plan order, so row 1 is slot 1 — that is the whole point: the caller can address a
@@ -316,7 +345,7 @@ function gameFilterRuntime(payload) {
         })
         var out = []
         for (var k = 0; k < hits.length; k += 1) out.push(hits[k].ship)
-        state.shipMeta = { total: source.length, shown: out.length }
+        state.shipMeta = { total: source.length, shown: out.length, excluded: countKeys(state.exclude) }
         return out
       }
       wrappedFilter.__kanauto_ver = VER
@@ -832,6 +861,7 @@ function gameFilterRuntime(payload) {
       version: VER,
       enabled: state.enabled,
       plan: state.ships.length,
+      exclude: countKeys(state.exclude),
       screen: state.equipList ? 'equip' : state.shipView ? 'ship' : '',
       shipHook: Boolean(state.ctx.TaskChoiceShip),
       equipHooks: state.ctx.RemodelSlotTasks.length,
@@ -843,6 +873,7 @@ function gameFilterRuntime(payload) {
 
   function setPlan(next) {
     state.ships = normalizeShips(next && next.ships)
+    state.exclude = excludeSet(next && next.exclude)
     if (next && typeof next.enabled === 'boolean') state.enabled = next.enabled
     installShipHooks()
     installEquipHooks()

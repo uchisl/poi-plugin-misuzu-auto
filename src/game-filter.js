@@ -145,8 +145,16 @@ async function isAlive(frame) {
   }
 }
 
-function payloadFor(ships, enabled) {
-  return { version: VERSION, enabled: Boolean(enabled), ships: Array.isArray(ships) ? ships : [] }
+function payloadFor(ships, enabled, exclude) {
+  return {
+    version: VERSION,
+    enabled: Boolean(enabled),
+    ships: Array.isArray(ships) ? ships : [],
+    // Roster ids the picker must not offer.  The client's own list leaves out the ships already
+    // in the deck; this filter rebuilds the list from the raw roster, so it has to do the same or
+    // the first row is a ship that is already in the fleet.
+    exclude: Array.isArray(exclude) ? exclude.map(Number).filter(id => id > 0) : [],
+  }
 }
 
 /**
@@ -161,14 +169,14 @@ async function push(ships, options = {}) {
     noteError('找不到游戏画面（/kcs2 尚未打开）')
     return { ok: false, reason: '找不到游戏画面（/kcs2 尚未打开）' }
   }
-  const payload = payloadFor(ships, options.enabled !== false)
+  const payload = payloadFor(ships, options.enabled !== false, options.exclude)
   try {
     const alive = await isAlive(frame)
     const script = alive
       ? `window.__kanauto_filter.setPlan(${JSON.stringify(payload)})`
       : `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
     const status = await evaluate(frame, script)
-    lastPush = { at: Date.now(), plan: payload.ships, enabled: payload.enabled }
+    lastPush = { at: Date.now(), plan: payload.ships, enabled: payload.enabled, exclude: payload.exclude }
     lastError = ''
     const count = payload.ships.length
     if (!options.silent) {
@@ -230,6 +238,25 @@ async function applyDraft(draft, options = {}) {
 }
 
 /**
+ * Roster ids already sitting in a deck.
+ *
+ * The 編成 picker never offers a ship that is already in the fleet, and the client refuses the
+ * press if one is made anyway.  This filter rebuilds the picker's list from the raw roster, so it
+ * has to apply the same rule: without it, row 1 of the filtered list is the ship that was just
+ * placed in slot 1, and the automation picks the same ship twice.
+ */
+function deckShipIds(deckId) {
+  try {
+    // eslint-disable-next-line global-require
+    const poi = require('./poi')
+    const deck = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
+    return ((deck && deck.api_ship) || []).map(Number).filter(id => id > 0)
+  } catch (_) {
+    return []
+  }
+}
+
+/**
  * Push a deck's ships and equipment, resolving the master ids and names from the live roster.
  *
  * This is the entry point for the automation: `applyComposition` hands it the composition it is
@@ -239,7 +266,8 @@ async function applyDraft(draft, options = {}) {
  * @param {number} deckId deck whose equipment the plan describes
  * @param {Array<number>} ships roster ids, in deck-slot order
  * @param {Array<Array<number>>|null} equips per-slot master ids, or null
- * @param {{enabled?: boolean, silent?: boolean}} [options]
+ * @param {{enabled?: boolean, silent?: boolean, exclude?: number[]}} [options] `exclude` defaults
+ *   to the deck's current occupants, and is re-read from the live deck on every push
  */
 async function pushForDeck(deckId, ships, equips, options = {}) {
   let masterIdOf = () => 0
@@ -255,7 +283,8 @@ async function pushForDeck(deckId, ships, equips, options = {}) {
   }
   const plan = buildPlan({ ships, equips, masterIdOf, nameOf })
   const enabled = options.enabled !== undefined ? Boolean(options.enabled) : true
-  return push(plan, { enabled, silent: options.silent !== false })
+  const exclude = Array.isArray(options.exclude) ? options.exclude : deckShipIds(deckId)
+  return push(plan, { enabled, silent: options.silent !== false, exclude })
 }
 
 /**
@@ -271,9 +300,13 @@ async function pushForDeck(deckId, ships, equips, options = {}) {
  */
 let savedState = null
 
-async function beginForApply(deckId, ships, equips) {
+async function beginForApply(deckId, ships, equips, options = {}) {
   if (!savedState) savedState = read()
-  const res = await pushForDeck(deckId, ships, equips, { enabled: true, silent: true })
+  const res = await pushForDeck(deckId, ships, equips, {
+    enabled: true,
+    silent: true,
+    exclude: options.exclude,
+  })
   return Boolean(res.ok)
 }
 

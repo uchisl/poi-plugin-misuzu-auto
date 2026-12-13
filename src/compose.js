@@ -153,6 +153,41 @@ function buildSpec(missionId, mission, override) {
 }
 
 /**
+ * Keep one ship per hull.
+ *
+ * The client refuses two ships of the same hull in one fleet — 初霜 and 初霜改二 are the same 艦娘 as
+ * far as the server is concerned — so a plan listing both can never be applied: the first goes in,
+ * the second press is rejected, and the deck is left half-written.  `api_yomi` (the reading of the
+ * name) is what identifies the hull: it survives refits and renames, where the name and the master
+ * id both change.  The higher level wins, because a refit is the same ship with better stats.
+ *
+ * Ships without a reading are left alone: an empty key would merge every one of them into a single
+ * hull, which is worse than the duplicate this guards against.
+ */
+function oneHullEach(ships) {
+  const best = new Map()
+  const out = []
+  for (const ship of ships) {
+    const key = String(ship.yomi || '').trim()
+    if (!key) {
+      out.push(ship)
+      continue
+    }
+    const kept = best.get(key)
+    if (!kept) {
+      best.set(key, ship)
+      out.push(ship)
+      continue
+    }
+    if (Number(ship.api_lv) > Number(kept.api_lv)) {
+      out[out.indexOf(kept)] = ship
+      best.set(key, ship)
+    }
+  }
+  return out
+}
+
+/**
  * Compose a fleet for one expedition.
  *
  * @param {object} input
@@ -168,7 +203,7 @@ function compose(input) {
   const options = { respectDamage: true, minCond: 0, minLevel: 30, ...(input.options || {}) }
   const missionId = Number(mission && mission.api_id)
 
-  const pool = (ships || []).filter(ship => {
+  const pool = oneHullEach((ships || []).filter(ship => {
     if (!ship) return false
     if (excluded && excluded.has(ship.id)) return false
     // expeditions only use ships at or above the configured level floor
@@ -176,7 +211,7 @@ function compose(input) {
     if (options.minCond && ship.cond < options.minCond) return false
     if (options.respectDamage && ship.maxHp && ship.hp / ship.maxHp <= 0.25) return false
     return true
-  })
+  }))
 
   const spec = buildSpec(missionId, mission, input.spec)
 
@@ -484,6 +519,7 @@ function freeSlots(ship) {
 
 module.exports = {
   compose,
+  oneHullEach,
   buildSpec,
   drumCapacity,
   freeSlots,
