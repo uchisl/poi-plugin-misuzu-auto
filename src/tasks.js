@@ -152,10 +152,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     evaluate(ctx) {
       const cfg = ctx.settings.repair
       if (!cfg.enabled) return null
-      // Every ship in the roster is a candidate, not just the ones in a deck: a ship
-      // resting outside a fleet can be damaged too.  The *order* is the game's:
-      // its repair list is sorted worst-damage first and the flow takes the first row.
-      const candidates = dockFlow.shipsNeedingRepair(cfg.hpThreshold)
+      const candidates = dockFlow.autoRepairCandidates(cfg.hpThreshold, ctx.settings, ctx.counters)
       if (!candidates.length) return null
       // only the first three docks are used; the fourth is left to the player
       const free = dockFlow.freeAutoSlots()

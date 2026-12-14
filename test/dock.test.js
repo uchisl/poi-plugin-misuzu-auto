@@ -104,6 +104,63 @@ test('a manual repair already in the fourth slot is never touched', () => {
   })
 })
 
+function withRepairRoster(fn) {
+  const domain = require('../src/domain')
+  const rotation = require('../src/fleet-rotation')
+  const sparkle = require('../src/sparkle-flow')
+  const fleet = [{ api_id: 1, api_ship: ['11', -1] }, { api_id: 2, api_ship: [22] },
+    { api_id: 3, api_ship: [33], api_mission: [1, 2] }]
+  const roster = [11, 22, 33, 44, 55].map((id, i) => ({ id, hp: i + 1, maxHp: 10 }))
+  const patches = [
+    [poi, 'getFleets', () => fleet],
+    [poi, 'getDockStatus', () => []],
+    [domain, 'candidateShips', () => roster],
+    [rotation, 'loadPreset', () => ({ ships: [44] })],
+    [sparkle, 'fleetShips', () => [roster[1]]],
+  ]
+  const undo = patches.map(([obj, key]) => [obj, key, obj[key]])
+  try {
+    for (const [obj, key, value] of patches) obj[key] = value
+    fn((cfg, counters) => dock.autoRepairCandidates(90, cfg, counters).map(s => s.id), roster)
+  } finally {
+    for (const [obj, key, value] of undo) obj[key] = value
+  }
+}
+
+test('auto docking reserves looping ships without shifting rows or hiding them from preflight', () => {
+  withRepairRoster(ids => {
+    const sortie = { enabled: true, fleet: 1, runs: 2 }
+    assert.deepStrictEqual(ids({ sortie }, { sortieRuns: 1 }), [22, 44, 55])
+    assert.strictEqual(dock.repairListRow(22, 90), 1)
+    assert.ok(dock.damagedShips(100).some(ship => ship.id === 11))
+    assert.deepStrictEqual(ids({ sortie }, { sortieRuns: 2 }), [11, 22, 44, 55])
+    assert.deepStrictEqual(ids({ sortie: { ...sortie, enabled: false } }), [11, 22, 44, 55])
+  })
+})
+
+test('rotation reserves preset instances and the chain supersedes ordinary rotation', () => {
+  withRepairRoster(ids => {
+    const sortie = { enabled: true, fleet: 1, rotation: [{ deckId: 2, preset: 'next' }] }
+    assert.deepStrictEqual(ids({ sortie }), [11, 55])
+    assert.deepStrictEqual(ids({ sortie, questChain: { enabled: true } }), [22, 44, 55])
+  })
+})
+
+test('farming and sparkle release ships when done or blocked by heavy damage', () => {
+  withRepairRoster((ids, roster) => {
+    const farmMaterials = { enabled: true, maxCycles: 1 }
+    assert.deepStrictEqual(ids({ farmMaterials }), [22, 44, 55])
+    assert.deepStrictEqual(ids({ farmMaterials }, { materialCycles: 1 }), [11, 22, 44, 55])
+    const sparkle = { enabled: true, fleet: 2 }
+    assert.ok(ids({ sparkle }).includes(22))
+    roster[1].hp = 5
+    roster[1].cond = 40
+    assert.ok(!ids({ sparkle }).includes(22))
+    roster[1].cond = 80
+    assert.ok(ids({ sparkle }).includes(22))
+  })
+})
+
 console.log('repair list row index')
 test('the row index is exported for the flow to press', () => {
   assert.strictEqual(typeof dock.repairListRow, 'function')

@@ -183,18 +183,59 @@ async function refreshDockState() {
   return { ok: Boolean(result && result.ok), changed: false, reason: result && result.reason }
 }
 
-/**
- * How many ships still need a dock.
- *
- * The *order* is the game's business: its repair list is already sorted worst-damage
- * first, and the plugin simply presses the first entry.  So this only answers "is
- * there anything to do", it does not try to reproduce the game's ordering.
- *
- * The scan covers every ship in the roster, not just the ones in a deck: a ship
- * resting outside a fleet can be damaged too, and it is a legitimate repair target.
- * Ships currently *sailing* are excluded — docking them would rip a ship out of a
- * fleet that is on an expedition.
- */
+// Ordinary docking must not preempt the sortie's own repair thresholds and bucket policy.
+// Reserve by instance, including the ships a rotation preset has yet to compose.
+function sortieShipIds(cfg, counters = {}) {
+  const reserved = new Set()
+  const decks = new Set()
+  const active = (plan, count, limit = 'runs') =>
+    plan?.enabled && (!(Number(plan[limit]) > 0) || (Number(count) || 0) < Number(plan[limit]))
+  const current = require('./sortie-flow').currentSortieDeck()
+  if (current) decks.add(Number(current))
+  if (cfg.questChain?.enabled) {
+    decks.add(1)
+  } else {
+    const sortie = cfg.sortie || {}
+    const farming = active(cfg.farm, counters.farmCycles, 'maxCycles') ||
+      active(cfg.farmMaterials, counters.materialCycles, 'maxCycles')
+    const looping = active(sortie, counters.sortieRuns)
+    if (looping || farming) {
+      const rotation = require('./fleet-rotation')
+      const entries = rotation.rotationEntries(sortie)
+      if (entries.length > 1 || entries[0]?.preset) {
+        for (const entry of entries) {
+          decks.add(entry.deckId)
+          if (!entry.preset) continue
+          const preset = rotation.loadPreset(entry.preset)
+          for (const id of preset?.ships || []) reserved.add(Number(id))
+        }
+      } else {
+        if (looping) decks.add(Number(sortie.fleet) || 1)
+        if (farming) decks.add(1)
+      }
+    }
+    if (active(cfg.sparkle, counters.sparkleRuns)) {
+      const deckId = Number(cfg.sparkle.fleet) || 1
+      const ships = require('./sparkle-flow').fleetShips(deckId)
+      const status = require('./sparkle-run').sparkleStatus(ships)
+      // 大破 blocks sparkle before its repair pass, so ordinary repairs must remain possible.
+      if (status.sparkled.length < (Number(cfg.sparkle.needed) || status.total) &&
+          !require('./guard').findTaiha(ships).taiha.length) decks.add(deckId)
+    }
+  }
+  for (const deck of poi.getFleets() || []) {
+    if (!decks.has(Number(deck.api_id))) continue
+    for (const id of deck.api_ship || []) if (Number(id) > 0) reserved.add(Number(id))
+  }
+  return reserved
+}
+
+function autoRepairCandidates(thresholdPercent, cfg, counters) {
+  const reserved = sortieShipIds(cfg, counters)
+  return shipsNeedingRepair(thresholdPercent).filter(ship => !reserved.has(ship.id))
+}
+
+// Keep the full damaged pool available to preflight and to the game's row lookup.
 function shipsNeedingRepair(thresholdPercent) {
   const threshold = Number(thresholdPercent) || 50
   const docked = dockedShipIds()
@@ -371,9 +412,7 @@ async function goToDock(maxSteps = 6, options = {}) {
 /**
  * Repair the worst-damaged ship into one dock slot.
  *
- * The target is *not* chosen here: the game's repair list is already sorted with the
- * most damaged ship first, so the flow presses the first row and lets the client
- * decide.  That is both simpler and always agrees with what the player sees.
+ * Select from eligible ships, then locate the target in the unfiltered game list.
  *
  * @param {number} slot dock slot number (1–3, or 4 when the pre-sortie repair borrows the reserve)
  * @returns {Promise<{ok: boolean, picked?: string, reason?: string}>}
@@ -421,11 +460,13 @@ async function dockShip(slot, thresholdPercent, options = {}) {
       }
     }
   } else {
-    target = shipsNeedingRepair(thresholdPercent)
-      .slice()
+    const candidates = options.auto
+      ? autoRepairCandidates(thresholdPercent, require('./settings').settings.get(), options.counters)
+      : shipsNeedingRepair(thresholdPercent)
+    target = candidates.slice()
       .sort((a, b) => a.ratio - b.ratio)[0]
   }
-  if (!target) return { ok: false, reason: '没有需要修理的舰娘' }
+  if (!target) return { ok: false, skip: true, reason: '没有需要修理的舰娘' }
   // The row index is this ship's position among the ships the game lists as damaged, so the same
   // threshold has to be used for both the lookup and the row — otherwise a forced ship sits at a row
   // the search never looked at.
@@ -465,6 +506,9 @@ async function dockShip(slot, thresholdPercent, options = {}) {
   )
   await pacing.pause(1200)
 
+  if (options.auto && sortieShipIds(require('./settings').settings.get(), options.counters).has(target.id)) {
+    return { ok: false, skip: true, reason: target.name + ' 已列入出击计划，取消普通入渠' }
+  }
   await tap(DOCK_UI.confirm, '入渠開始')
   await pacing.pause(1400)
 
@@ -609,7 +653,7 @@ async function waitForDockStart(shipId, before, timeoutMs = 8000) {
  *
  * @returns {Promise<{ok: boolean, repaired: string[], reason?: string}>}
  */
-async function repairAll(thresholdPercent) {
+async function repairAll(thresholdPercent, counters = {}) {
   if (dockRunning) return { ok: false, repaired: [], reason: '入渠流程已在执行' }
   const live = require('./settings').settings.get()
   if (!live.master) return { ok: false, repaired: [], reason: '总开关已关闭，未执行' }
@@ -618,10 +662,7 @@ async function repairAll(thresholdPercent) {
   try {
     const free = freeAutoSlots()
     if (!free.length) return { ok: false, repaired, reason: '前三个入渠栏位都在使用中' }
-    // The game's repair list is already ordered worst-damage first, so the plugin
-    // fills each free slot by simply taking the first entry.  It never sorts or
-    // picks by name — that ordering is the client's job, not ours.
-    const needed = shipsNeedingRepair(thresholdPercent)
+    const needed = autoRepairCandidates(thresholdPercent, live, counters)
     if (!needed.length) return { ok: false, repaired, reason: '没有需要修理的舰娘' }
 
     const entered = await goToDock()
@@ -630,7 +671,11 @@ async function repairAll(thresholdPercent) {
     for (let i = 0; i < free.length; i += 1) {
       const slot = Number(free[i].id)
       if (!DOCK_SLOTS.includes(slot)) continue
-      const result = await dockShip(slot, thresholdPercent)
+      const result = await dockShip(slot, thresholdPercent, { auto: true, counters })
+      if (result.skip) {
+        log.info(result.reason)
+        return { ok: true, repaired }
+      }
       if (result.ok) repaired.push(result.picked || `栏位 ${slot}`)
       else {
         log.warn(`入渠失败（栏位 ${slot}）：${result.reason}`)
@@ -675,6 +720,7 @@ module.exports = {
   dockShip,
   repairListRow,
   shipsNeedingRepair,
+  autoRepairCandidates,
   damagedShips,
   freeAutoSlots,
   finishedSlots,

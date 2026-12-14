@@ -758,11 +758,11 @@ function ExpeditionTab() {
   )
 }
 
-function RepairTab() {
+function RepairTab({ status }) {
   const { cfg, patch } = useSettings()
   const repair = cfg.repair
   const dockFlow = require('../dock-flow')
-  const candidates = dockFlow.shipsNeedingRepair(repair.hpThreshold)
+  const candidates = dockFlow.autoRepairCandidates(repair.hpThreshold, cfg, status.counters)
   const docks = poi.getDockStatus()
 
   // the plugin owns slots 1-3; slot 4 is deliberately left to the player
@@ -822,8 +822,7 @@ function RepairTab() {
       h(Hint, null,
         '自动入渠只使用前 3 个栏位，第 4 个留给你；' +
         '只有自动出击 / 自动刷闪在舰队需要修理、前 3 个栏位又都占用时才会借用第 4 个。' +
-        '所有舰娘都是候选（不限编队），按游戏修理列表的顺序取受损最重的一艘；' +
-        '正在远征的舰娘会被跳过。'),
+        '普通入渠跳过远征中和待出击的舰娘（含轮换预设），按受损程度修理其余舰娘。出击前仍按出击设置修理。'),
       h(
         Row,
         { label: '操作' },
@@ -4267,7 +4266,7 @@ function Panel(props) {
             : tab === 'calibrate'
             ? toolView(h(CalibrationTab))
             : tab === 'repair'
-              ? h(RepairTab)
+              ? h(RepairTab, { status })
               : tab === 'sortie'
                 ? h(SortieTab, { status })
                 : tab === 'special'

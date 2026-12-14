@@ -569,7 +569,7 @@ class Engine {
             : flow.type === 'dockRefresh'
               ? await dockFlow.refreshDockState()
               : flow.type === 'repair'
-                ? await dockFlow.repairAll(flow.threshold)
+                ? await dockFlow.repairAll(flow.threshold, this.counters)
               : flow.type === 'resupply'
                 ? await expeditionFlow.resupply(flow.deckId)
                 : flow.type === 'gameStart'
