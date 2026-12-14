@@ -481,35 +481,24 @@ test('scrapNewest refuses to run if a row point overlaps the header checkbox', (
 
 console.log('receive calibration')
 test('receive points are the measured ship / GET tag centers', () => {
-  // Measured on the live 1200x720 screen: dock1 ship (933,290), dock2 GET tag (935,384).
-  assert.deepStrictEqual(factory.UI.receive[0], { gx: 933, gy: 290 })
+  // Aim at the GET tag in each row, clear of the moving ship sprite.
+  assert.deepStrictEqual(factory.UI.receive[0], { gx: 935, gy: 265 })
   assert.deepStrictEqual(factory.UI.receive[1], { gx: 935, gy: 384 })
 })
 
-test('receive clears the new-ship acquisition popup before continuing', () => {
+test('the dock must empty and the hub must reappear after each receipt', () => {
   const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
   const fn = src.slice(src.indexOf('async function collectOne'), src.indexOf('/** 解体'))
-  // dismiss the 新舰娘获得 popup at the factory point, not the irrelevant 満船位 bubble
-  assert.match(fn, /tap\(UI\.dismissPopup, '清除新舰娘获得弹窗'\)/)
-  assert.match(fn, /dockStates\(\)\[index\] !== 'complete'/, 'the dock state is what decides')
-  // every finished dock is collected, keyed off api_state 3
-  assert.match(fn, /before\[i\] === 'complete'/)
+  assert.match(fn, /api_state\) === 0\) return waitForReceiveHub\(null, true\)/)
+  assert.match(fn, /dockStates\(\)\[index\] !== 'complete'/)
 })
 
-test('a press swallowed by the previous ship’s acquisition page is retried once', () => {
-  // Live 01:15: dock 1's 大潮 GET page is a full-screen hit area and the client paints it with a
-  // delay — it ate the dock 2 press, and the step failed with 「渠 2 收取后仍是建造完了」 while the
-  // dock was fine.  The retry at 01:17, after the page had been cleared, collected it first try.
+test('retry only a missed press, never a confirmed getship', () => {
   const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
-  const fn = src.slice(src.indexOf('async function collectOne'), src.indexOf('/** 解体'))
-  assert.match(fn, /attempt <= 2/, 'one retry, not an endless loop')
-  assert.match(fn, /重试 \$\{attempt\}\/2/, 'the retry is visible in the audit trail')
-  // The page is cleared *before* the press too, so the second dock never sends a press into it.
-  const receive = fn.slice(fn.indexOf('async function receiveCompleted'))
-  assert.ok(
-    receive.indexOf('收取前清除获得弹窗') < receive.indexOf('collectOne(index'),
-    'the popup is cleared before the press, not only after it',
-  )
+  const fn = src.slice(src.indexOf('async function collectOne'), src.indexOf('async function receiveCompleted'))
+  assert.match(fn, /attempt <= 2/)
+  assert.match(fn, /if \(received\) return \{ ok: false/)
+  assert.ok(fn.indexOf('await waitForReceiveHub(index)') < fn.indexOf('await tap(UI.receive[index]'))
 })
 
 test('a completed dock resumes FD4 at the receive step, not another build', () => {

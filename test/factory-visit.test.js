@@ -16,6 +16,22 @@ for (let y = 0; y < patch.height; y += 1) {
   const start = y * patch.width * 4
   hub.data.set(patch.data.slice(start, start + patch.width * 4), ((324 + y) * 1200 + 306) * 4)
 }
+function stamp(frame, name, x, y) {
+  const tile = png.decode(fs.readFileSync(path.join(__dirname, '../assets/templates', name + '.png')))
+  for (let i = 0; i < tile.height; i += 1) {
+    const offset = i * tile.width * 4
+    frame.data.set(tile.data.slice(offset, offset + tile.width * 4), ((y + i) * 1200 + x) * 4)
+  }
+}
+const acquired = { ...blank, data: Buffer.from(blank.data) }
+stamp(acquired, 'factory-acquired', 977, 493)
+stamp(hub, 'factory-complete', 621, 196)
+stamp(hub, 'factory-complete', 621, 316)
+let reveal = false
+let swallowed = true
+let delay = 0
+let full = false
+let stale = false
 const clicks = []
 const docks = [{ api_state: 2 }, { api_state: 0 }]
 let selected
@@ -24,12 +40,16 @@ let covered = false
 let claims = 0
 let prepared = false
 const board = [{ no: 608, type: 1, state: 2 }]
-stub('poi', { getStore: () => docks, onceResponse: async () => ({}) })
+stub('poi', { getBasic: () => ({ api_max_chara: 1 }), getShips: () => full ? { 1: {} } : {}, getStore: () => docks, onceResponse: async () => ({}) })
 stub('settings', { settings: { get: () => ({ master: true }) } })
 stub('log', { log: { info() {}, warn() {}, debug() {} } })
 stub('pacing', { pause: async () => {} })
 stub('util', { sleep: async () => {} })
-stub('ui-anchors', { grabFrame: async () => screen === 'factory' && !covered ? hub : blank })
+stub('ui-anchors', { grabFrame: async () => {
+  if (screen !== 'factory' || covered) return blank
+  if (delay > 0) { delay -= 1; return blank }
+  return reveal ? acquired : hub
+} })
 stub('expedition-flow', {
   apiScreen: () => ({ screen, at: Date.now() }),
   portIsShowing: async () => screen === 'port',
@@ -58,8 +78,19 @@ stub('bridge', {
     }
     if (x === 1106) selected = Number(y === 385)
     if (x === 719) docks[selected].api_state = 3
-    if (x === 933 && y === 290) docks[0].api_state = 0
-    if (x === 935 && y === 384) docks[1].api_state = 0
+    if (x === 935) {
+      assert.ok(!reveal)
+      const i = Number(y === 384)
+      assert.strictEqual(docks[i].api_state, 3)
+      if (stale) return
+      docks[i].api_state = 0
+      reveal = true
+      delay = 3
+    }
+    if (x === 300 && reveal) {
+      if (swallowed) swallowed = false
+      else reveal = false
+    }
     if (x === 835) {
       assert.ok(prepared)
       screen = 'quest'
@@ -93,6 +124,29 @@ async function run() {
   assert.strictEqual(clicks.filter(([x]) => x === 1044).length, 3)
   assert.strictEqual(clicks.filter(([x]) => x === 835).length, 1)
   assert.strictEqual(clicks.filter(([x]) => x === 1106).length, 2)
-  console.log('3 tests passed')
+  assert.deepStrictEqual(clicks.filter(([x]) => x === 935), [[935, 265], [935, 384]])
+  assert.strictEqual(clicks.filter(([x]) => x === 300).length, 3)
+  assert.strictEqual(reveal, false)
+
+  // Resume with the first pickup overlay still present, only dock two left.
+  board[0].state = 2
+  screen = 'factory'
+  docks[0].api_state = 0
+  docks[1].api_state = 3
+  factory.reset()
+  reveal = true
+  clicks.length = 0
+  full = true
+  assert.match((await factory.runStep()).reason, /舰位已满/)
+  assert.deepStrictEqual(clicks.splice(0), [[300, 180]])
+  full = false
+  stale = true
+  assert.match((await factory.runStep()).reason, /状态刷新/)
+  assert.deepStrictEqual(clicks.splice(0), [[935, 384]])
+  stale = false
+  assert.strictEqual((await factory.runStep()).ok, true)
+  assert.deepStrictEqual(clicks, [[935, 384], [300, 180]])
+  assert.strictEqual(factory.progress().step, 'fd4-build2')
+  console.log('7 tests passed')
 }
 run().catch(err => { console.error(err); process.exitCode = 1 })

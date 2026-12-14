@@ -14,6 +14,7 @@
 const fs = require('fs')
 const path = require('path')
 const png = require('./vision/png')
+const visionMatch = require('./vision/match')
 const bridge = require('./bridge')
 const poi = require('./poi')
 const pacing = require('./pacing')
@@ -45,7 +46,7 @@ const UI = {
   speedupConfirm: { gx: 719, gy: 583 },
   /** Ship / GET tag on a finished dock (完了！), pressed to 受け取る and free the dock. */
   receive: [
-    { gx: 933, gy: 290 },
+    { gx: 935, gy: 265 },
     { gx: 935, gy: 384 },
   ],
   /** Factory popups (dev/build result, ship-acquisition) are dismissed here. */
@@ -151,11 +152,11 @@ function anyBuilding() {
 // Only the hub shows the 解体 label here. Check absolute colour too, so a
 // dimmed hub behind a modal cannot authorize pressing a dock.
 let hubPatch
-async function factoryHubShowing() {
+async function factoryHubShowing(frame) {
   if (!hubPatch) {
     hubPatch = png.decode(fs.readFileSync(path.join(__dirname, '..', 'assets', 'templates', 'factory-hub.png')))
   }
-  const frame = await uiAnchors.grabFrame(bridge)
+  if (!frame) frame = await uiAnchors.grabFrame(bridge)
   const { width, height, data } = hubPatch
   const actual = png.crop(frame, 306, 324, width, height).data
   let error = 0
@@ -181,7 +182,8 @@ async function goToFactory() {
   const fd4 = chainRunning && CHAIN[stepIndex].key.startsWith('fd4-')
   if (fd4) {
     if (await factoryHubShowing().catch(() => false)) return { ok: true, via: 'factory' }
-    if (expeditionFlow.apiScreen().screen === 'factory') {
+    if (expeditionFlow.apiScreen(1800000).screen === 'factory') {
+      if (CHAIN[stepIndex].key === 'fd4-receive') return waitForReceiveHub()
       if (await waitForFactoryHub()) return { ok: true, via: 'factory' }
       return { ok: false, reason: '工廠主界面尚未就绪，暂停点击建造渠' }
     }
@@ -600,91 +602,92 @@ async function construct(options = {}) {
   }
 }
 
-/**
- * 受け取る — collect every finished ship (api_state 3) so its dock becomes 未登録 again.
- *
- * After 高速建造 the docks flip 2 → 3 but the ship is still waiting to be received.  The
- * construction screen shows 「完了！/ 残り時間 00:00:00」 and a GET tag on the ship; pressing
- * the ship collects it.  Without this step `construct()` finds no free dock and FD4 stalls
- * before its last two builds.  Verified per dock by state flipping 3 → 0.
- */
-/**
- * Press one dock's 受け取る / GET! and verify the dock really emptied.
- *
- * The press is retried once.  Collecting a ship raises the full-screen 「新しい艦娘が仲間になりました」
- * page, which is a single hit area and swallows whatever is pressed next; the client paints it with
- * a delay, so a press sent in that window is eaten whole.  Measured live 01:15: dock 1's 大潮 page
- * appeared right after the dismiss and ate the dock 2 press, and the step failed with
- * 「渠 2 收取后仍是建造完了」 while the dock itself was fine — the retry at 01:17 (after the page had
- * been cleared) collected it on the first press.
- */
+// Both the hub and the ship reveal keep the same factory API marker. The
+// completion badge is fixed even though the ship and its GET tag animate.
+const receivePatches = new Map()
+function receiveMarker(frame, name, x, y) {
+  if (!receivePatches.has(name)) {
+    const file = path.join(__dirname, '..', 'assets', 'templates', name + '.png')
+    receivePatches.set(name, png.decode(fs.readFileSync(file)))
+  }
+  const patch = receivePatches.get(name)
+  const region = png.crop(frame, x - 10, y - 10, patch.width + 20, patch.height + 20)
+  return visionMatch.match(region, patch, { threshold: 0.8, maxResults: 1 }).length > 0
+}
+
+// An early click can be swallowed by the animation. Only dismiss a visible
+// GET! page, and require a stable hub before acting on another dock.
+async function waitForReceiveHub(index = null, afterPickup = false) {
+  let stable = 0
+  let presses = 0
+  if (afterPickup) await pacing.pause(1600)
+  for (let poll = 0; poll < 20; poll += 1) {
+    bridge.assertNotStopped()
+    const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
+    const hub = frame && await factoryHubShowing(frame)
+    if (hub && (index === null || receiveMarker(frame, 'factory-complete', 621, 196 + index * 120))) {
+      stable += 1
+      if (stable >= 2) return { ok: true, via: 'factory' }
+    } else {
+      stable = 0
+      if (frame && !hub && presses < 3 && receiveMarker(frame, 'factory-acquired', 977, 493)) {
+        const current = require('./expedition-flow').apiScreen(1800000).screen
+        if (current !== 'factory') return { ok: false, reason: '已离开工廠，停止收取' }
+        await tap(UI.dismissPopup, '清除新舰娘获得弹窗')
+        presses += 1
+        await pacing.pause(1200)
+        continue
+      }
+    }
+    await pacing.pause(400)
+  }
+  return { ok: false, reason: index === null ? '收取后未确认回到工廠主界面' :
+    `未识别到建造渠 ${index + 1} 的完了标记，暂停收取` }
+}
+
 async function collectOne(index, timeoutMs) {
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    const response = poi.onceResponse(
-      detail => detail && detail.path && detail.path.endsWith('api_req_kousyou/getship'),
-      timeoutMs,
-    )
+    const ready = await waitForReceiveHub(index)
+    if (!ready.ok) return ready
+    const state = dockStates()[index]
+    if (state === 'empty') return { ok: true, skipped: true }
+    if (state !== 'complete') return { ok: false, reason: '建造渠状态已变化，暂停收取' }
+    const maxShips = Number(poi.getBasic().api_max_chara)
+    if (maxShips > 0 && Object.keys(poi.getShips()).length >= maxShips) {
+      return { ok: false, reason: '舰位已满，请先腾出舰位再收取' }
+    }
+    const response = poi.onceResponse(detail => {
+      if (!detail || !String(detail.path).endsWith('api_req_kousyou/getship')) return false
+      const dock = Number(detail.postBody && detail.postBody.api_kdock_id)
+      return !dock || dock === index + 1
+    }, timeoutMs)
     response.catch(() => {})
-    // eslint-disable-next-line no-await-in-loop
-    await tap(
-      UI.receive[index] || UI.receive[0],
-      `收取建造渠 ${index + 1} 舰娘${attempt > 1 ? `（重试 ${attempt}/2）` : ''}`,
-    )
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      await response
-    } catch (_) {
-      // The state check below is authoritative; some clients answer with an extra shop列表
-      // packet and the getship path is missed.  Fall through to the state verification.
+    await tap(UI.receive[index], `收取建造渠 ${index + 1} 舰娘（第 ${attempt} 次）`)
+    const received = await response.catch(() => null)
+    // The response can precede the store update. Missing data must not
+    // count as an empty dock, nor trigger another click after a receipt.
+    for (let poll = 0; poll < 10; poll += 1) {
+      if (Number(kdock()[index]?.api_state) === 0) return waitForReceiveHub(null, true)
+      await pacing.pause(300)
     }
-    // eslint-disable-next-line no-await-in-loop
-    await pacing.pause(900)
-    // eslint-disable-next-line no-await-in-loop
-    if (dockStates()[index] !== 'complete') return { ok: true }
-    if (attempt === 1) {
-      // Still 完了, so the press was swallowed.  Clear the page and try the same dock again.
-      // eslint-disable-next-line no-await-in-loop
-      await tap(UI.dismissPopup, `清除获得弹窗后重试收取渠 ${index + 1}`)
-      // eslint-disable-next-line no-await-in-loop
-      await pacing.pause(700)
-    }
+    if (received) return { ok: false, reason: `已收到收舰响应，等待建造渠 ${index + 1} 状态刷新` }
   }
-  return { ok: false, reason: `渠 ${index + 1} 收取后仍是建造完了` }
+  return { ok: false, reason: `建造渠 ${index + 1} 收取未生效，请检查舰位、装备位或弹窗` }
 }
 
 async function receiveCompleted(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 15000
   const entered = await goToFactory()
   if (!entered.ok) return entered
-  const before = dockStates()
-  const targets = []
-  for (let i = 0; i < UI.receive.length; i += 1) {
-    if (before[i] === 'complete') targets.push(i)
-  }
-  if (!targets.length) return { ok: true, skipped: 'nothing-complete' }
-  for (const index of targets) {
-    // Clear the previous ship's acquisition page *before* the press as well as after it: the page
-    // is one big hit area, and leaving it up is what ate the second dock's press.
-    // eslint-disable-next-line no-await-in-loop
-    if (!(await factoryHubShowing().catch(() => false))) {
-      await tap(UI.dismissPopup, '收取前清除获得弹窗')
-      await pacing.pause(600)
-      if (!(await waitForFactoryHub())) return { ok: false, reason: '收取前未识别到工廠主界面' }
-    }
-    // eslint-disable-next-line no-await-in-loop
+  let count = 0
+  for (let index = 0; index < UI.receive.length; index += 1) {
+    if (dockStates()[index] !== 'complete') continue
     const collected = await collectOne(index, timeoutMs)
     if (!collected.ok) return collected
-    // Receiving a ship raises the 「新しい艦娘が仲間になりました」 acquisition popup, which
-    // covers the dock buttons.  Dismiss it with the factory popup point before the next
-    // 受け取る / 選択 press, or a later click lands on the popup instead of the dock.
-    // eslint-disable-next-line no-await-in-loop
-    await tap(UI.dismissPopup, '清除新舰娘获得弹窗')
-    // eslint-disable-next-line no-await-in-loop
-    await pacing.pause(700)
+    if (!collected.skipped) count += 1
   }
-  log.info(`已收取 ${targets.length} 艘建造完成的舰娘`)
-  return { ok: true, count: targets.length }
+  log.info(`已收取 ${count} 艘建造完成的舰娘`)
+  return { ok: true, count }
 }
 
 /**
