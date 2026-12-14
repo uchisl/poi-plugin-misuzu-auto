@@ -399,7 +399,7 @@ async function main() {
       filter.endApply = async () => {}
       filter.fodderOrder = async () => ({ ok: true, ids: plan.fodderIds })
       filter.remodelSelection = async () => {
-        const page = mode === 'stuck pager' ? 0 : clicks.some(c => c.gx === 376) ? 4 : clicks.some(c => c.gx === 407) ? 3 : 0
+        const page = mode === 'stuck pager' ? 0 : clicks.some(c => c.gx === 376) ? 4 : clicks.some(c => c.gx === 422 && c.gy === 672) ? 3 : 0
         const rows = ids.slice(page * 10, page * 10 + 10)
         if (mode === 'wrong row') rows[1] = 104
         const picked = clicks.some(c => c.gx === 315 && c.gy === 265)

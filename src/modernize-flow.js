@@ -339,7 +339,7 @@ async function selectOtherShip(target, gameFilter) {
     const dest = view.page + delta + 1
     const index = view.pages.includes(dest) ? view.pages.indexOf(dest)
       : view.pages.indexOf(view.page + 1 + Math.sign(delta))
-    const gx = Math.abs(delta) >= 3 ? (delta > 0 ? 407 : 193) : index >= 0 ? 256 + 60 * index : 0
+    const gx = Math.abs(delta) >= 3 ? (delta > 0 ? 422 : 209) : index >= 0 ? 256 + 60 * index : 0
     if (!gx) return { ok: false, reason: '无法确认「他」列表页码' }
     await tap({ gx, gy: 672 }, '近代化：「他」列表翻页')
     await pacing.pause(650)
