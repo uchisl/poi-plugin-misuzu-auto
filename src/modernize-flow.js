@@ -348,6 +348,9 @@ async function ensureTargetInDeck(target, cfg, options) {
 async function runModernize(planInput, options = {}) {
   if (isBusy()) return { ok: false, reason: '近代化改修流程已在执行' }
   const liveCfg = require('./settings').settings.get()
+  if (liveCfg.master && require('./factory-flow').ownsClient(liveCfg)) {
+    return { ok: false, reason: '工厂日常进行中，暂停近代化改修，保留待解体舰娘' }
+  }
   const cfg = { ...(liveCfg.modernize || {}), ...(options.config || {}) }
   if (!liveCfg.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
 

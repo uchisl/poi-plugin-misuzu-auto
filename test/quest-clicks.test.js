@@ -41,6 +41,7 @@ stub('formation-pager', { readPager: () => pager, slotForPage: () => 1 })
 stub('quest-confirm', { confirmShowing: async () => ({ ok: confirmation, score: Number(confirmation) }) })
 stub('sortie-flow', { portIsShowing: async () => port })
 stub('expedition-flow', {
+  clearPendingReports: async () => ({ ok: true }),
   portIsShowing: async () => port, sidebarHomeShowing: async () => inFactory,
   apiScreen: () => ({ screen: port ? 'port' : inFactory ? 'factory' : 'quest', at: Date.now() }),
   waitForVisiblePort: async () => port,

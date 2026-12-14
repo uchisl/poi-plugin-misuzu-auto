@@ -37,6 +37,7 @@ const docks = [{ api_state: 2 }, { api_state: 0 }]
 let selected
 let screen = 'port'
 let covered = false
+let reports = 0
 let claims = 0
 let prepared = false
 const board = [{ no: 608, type: 1, state: 2 }]
@@ -52,6 +53,12 @@ stub('ui-anchors', { grabFrame: async () => {
 } })
 stub('expedition-flow', {
   apiScreen: () => ({ screen, at: Date.now() }),
+  clearPendingReports: async options => {
+    assert.strictEqual(screen, 'port')
+    assert.strictEqual(options.portOnly, true)
+    reports += 1
+    return { ok: true }
+  },
   portIsShowing: async () => screen === 'port',
   sidebarHomeShowing: async () => screen === 'factory',
   returnToPort: async () => { throw new Error('unexpected trip to port') },
@@ -147,6 +154,7 @@ async function run() {
   assert.strictEqual((await factory.runStep()).ok, true)
   assert.deepStrictEqual(clicks, [[935, 384], [300, 180]])
   assert.strictEqual(factory.progress().step, 'fd4-build2')
-  console.log('7 tests passed')
+  assert.strictEqual(reports, 1)
+  console.log('8 tests passed')
 }
 run().catch(err => { console.error(err); process.exitCode = 1 })

@@ -181,7 +181,7 @@ async function openQuestScreen() {
     log.debug(`有 ${pending.length} 个远征报告待领取，先收掉再打开任务界面`)
     for (const deck of pending) {
       // eslint-disable-next-line no-await-in-loop
-      await expedition.recall(Number(deck.api_id)).catch(() => ({}))
+      await expedition.recall(Number(deck.api_id), { portOnly: true }).catch(() => ({}))
     }
     // eslint-disable-next-line no-await-in-loop
     await pacing.pause(600)
@@ -248,7 +248,7 @@ async function openQuestScreen() {
       log.debug(`点「任務」被远征报告截走（第 ${attempt + 1} 次），先收报告`)
       for (const deck of late) {
         // eslint-disable-next-line no-await-in-loop
-        await expedition.recall(Number(deck.api_id)).catch(() => ({}))
+        await expedition.recall(Number(deck.api_id), { portOnly: true }).catch(() => ({}))
       }
     } else {
       // A result page that is still up swallows the press.  Its *data* says the report was collected, so

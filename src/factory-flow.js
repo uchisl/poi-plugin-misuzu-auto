@@ -190,6 +190,10 @@ async function goToFactory() {
   }
   const home = await recoverPort()
   if (!home.ok) return home
+  if (chainRunning) {
+    const reports = await expeditionFlow.clearPendingReports({ portOnly: true })
+    if (!reports.ok) return { ok: false, reason: '母港远征报告尚未清除，暂不进入工厂' }
+  }
   // The port menu is hidden behind 表示; pressing it when already shown lands on empty space.
   await tap(UI.portShow, '母港「表示」')
   await pacing.pause(700)
@@ -1160,6 +1164,14 @@ function homeRetry() {
   return { ok: true, waiting: true, step: 'return-home', reason }
 }
 
+// A running chain keeps the client between steps, including build timers,
+// error backoff and the gap between receiving ships and scrapping them.
+// A quest queue already enabled before the first step retains its priority.
+function ownsClient(cfg) {
+  if (!cfg.dailyCraft?.enabled || progress().done) return false
+  return started || isBusy() || !cfg.questChain?.enabled
+}
+
 function progress() {
   return { index: stepIndex, total: CHAIN.length, step: pendingHome ? 'return-home' : CHAIN[stepIndex] ? CHAIN[stepIndex].key : null, done: !pendingHome && stepIndex >= CHAIN.length }
 }
@@ -1254,6 +1266,7 @@ module.exports = {
   UI,
   CHAIN,
   isBusy,
+  ownsClient,
   goToFactory,
   leaveFactory,
   develop,

@@ -1813,12 +1813,16 @@ async function clearPendingReports(options = {}) {
   let cleared = 0
   for (const deck of waiting) {
     // eslint-disable-next-line no-await-in-loop
-    const result = await recall(Number(deck.api_id)).catch(() => ({ ok: false }))
+    const result = await recall(Number(deck.api_id), options).catch(() => ({ ok: false }))
     if (result && result.ok) cleared += 1
   }
   // the port redraws after the last report; give it a moment before the caller presses anything
   // eslint-disable-next-line no-await-in-loop
   await pacing.pause(600)
+  if (options.portOnly) {
+    const pending = (poi.getFleets() || []).some(deck => poi.fleetMission(deck).state === 2)
+    return { ok: !pending && await portIsShowing(), cleared }
+  }
   return { ok: cleared > 0, cleared }
 }
 
@@ -1830,8 +1834,8 @@ async function clearPendingReports(options = {}) {
  * The game's own `api_req_mission/result` is the proof that it worked, so the flow
  * waits for it instead of assuming the click landed.
  */
-async function recall(deckId) {
-  return withFlow('recall', () => recallInner(deckId))
+async function recall(deckId, options = {}) {
+  return withFlow('recall', () => recallInner(deckId, options))
 }
 
 /**
@@ -1850,8 +1854,10 @@ async function recall(deckId) {
  * 出撃 → 遠征 → fleet tab → 報告, which was wrong twice over: the list has no report
  * button, and pressing a fleet tab only reset it.
  */
-async function recallInner(deckId) {
-  const entered = await returnToPort()
+async function recallInner(deckId, options = {}) {
+  // A flow already visiting the port may clear a report, but must not take
+  // a detour through sortie or expedition screens if the state changed.
+  const entered = options.portOnly ? { ok: await portIsShowing() } : await returnToPort()
   if (!entered.ok) return { ok: false, reason: '回收前没能回到母港' }
 
   const deck = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
@@ -1935,6 +1941,7 @@ async function recallInner(deckId) {
         return { ok: true, via: 'report', result: body }
       }
     }
+    if (options.portOnly) return { ok: false, reason: '远征报告尚未处理完毕' }
     const home = await returnToPort()
     if (!home.ok) {
       return {
@@ -1947,6 +1954,7 @@ async function recallInner(deckId) {
     return { ok: true, via: 'report', result: body }
   }
 
+  if (options.portOnly) return { ok: true, via: 'already-cleared' }
   // nothing to collect yet: make the client refetch the port
   log.info(`第 ${deckId} 舰队没有待领报告，进出撃刷新状态`)
   const refresh = await refreshExpeditionStateInner()

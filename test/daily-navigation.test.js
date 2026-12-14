@@ -24,14 +24,22 @@ function stub(name, exports) {
   const filename = require.resolve('../src/' + name)
   require.cache[filename] = { filename, loaded: true, exports }
 }
-stub('poi', { onResponse: fn => handlers.push(fn), getFleets: () => [{}] })
+let mission = 0
+stub('poi', {
+  onResponse: fn => handlers.push(fn), getFleets: () => [{ api_id: 4 }],
+  fleetMission: () => ({ state: mission }),
+  onceResponse: async () => ({ body: { api_quest_name: 'test' } }),
+})
 stub('settings', { settings: { get: () => ({ master: true }) } })
 stub('quest-data', { normalise: x => x, remember() {} })
 stub('log', { log: { info() {}, warn() {}, debug() {} } })
 stub('bridge', {
   hoverAway: async () => {},
   assertNotStopped() {},
-  clickGameDirect: async (x, y) => clicks.push([x, y]),
+  clickGameDirect: async (x, y) => {
+    clicks.push([x, y])
+    if (mission === 2 && atPort) mission = 0
+  },
 })
 stub('ui-anchors', {
   ready: name => name === 'port.sortie',
@@ -97,6 +105,21 @@ async function run() {
   assert.strictEqual(factory.progress().step, 'fd1-claim')
   assert.strictEqual(actions, 1)
   assert.deepStrictEqual(clicks, [])
-  console.log('5 tests passed')
+  mission = 2
+  emit('api_port/port')
+  const reports = await nav.clearPendingReports({ portOnly: true })
+  assert.strictEqual(reports.ok, true)
+  assert.strictEqual(reports.cleared, 1)
+  assert.strictEqual(mission, 0)
+  assert.ok(clicks.length && clicks.every(([x, y]) => x === nav.REPORT_TAP.gx && y === nav.REPORT_TAP.gy))
+  clicks.length = 0
+  assert.strictEqual((await nav.recall(4, { portOnly: true })).ok, true)
+  assert.deepStrictEqual(clicks, [])
+  mission = 2
+  atPort = false
+  emit('api_get_member/preset_dev_items')
+  assert.strictEqual((await nav.clearPendingReports({ portOnly: true })).ok, false)
+  assert.deepStrictEqual(clicks, [])
+  console.log('8 tests passed')
 }
 run().catch(err => { console.error(err); process.exitCode = 1 })

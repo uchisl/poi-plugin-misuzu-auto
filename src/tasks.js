@@ -189,6 +189,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           (ctx.settings.sparkle && ctx.settings.sparkle.enabled) ||
           (ctx.settings.repair && ctx.settings.repair.enabled) ||
           (ctx.settings.modernize && ctx.settings.modernize.enabled) ||
+          (ctx.settings.dailyCraft && ctx.settings.dailyCraft.enabled) ||
           (ctx.settings.questChain && ctx.settings.questChain.enabled) ||
           (ctx.settings.quest && ctx.settings.quest.enabled),
       )
@@ -710,7 +711,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     },
   },
 
-  /* -------------------------- 偷资源（刷喷火） -------------------------- */
+  /* -------------------------- 开发建造日常 -------------------------- */
   {
     id: 'dailyCraft',
     title: '开发建造日常',
@@ -946,9 +947,13 @@ const TASKS = [  /* ---------------------------- repair ------------------------
  */
 function evaluateAll(ctx) {
   const proposals = []
+  const factoryOnly = require('./factory-flow').ownsClient(ctx.settings)
   for (const task of TASKS) {
+    // Reserve before evaluating other plans. When dailyCraft is cooling down
+    // there must be no second proposal for the scheduler to fall back to.
+    if (factoryOnly && task.id !== 'dailyCraft' && task.id !== 'game-start') continue
     // Keep the quest slots and first fleet reserved even during the chain's cooldown.
-    if (ctx.settings.questChain && ctx.settings.questChain.enabled &&
+    if (!factoryOnly && ctx.settings.questChain && ctx.settings.questChain.enabled &&
         ['quest', 'dailyCraft', 'sortie', 'sortie-repair', 'sparkle', 'farm', 'farmMaterials', 'modernize'].includes(task.id)) continue
     try {
       const proposal = task.evaluate(ctx)

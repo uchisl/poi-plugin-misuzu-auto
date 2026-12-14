@@ -2175,7 +2175,7 @@ function QuestTab() {
           checked: Boolean(cfg.dailyCraft && cfg.dailyCraft.enabled),
           onChange: value => patch('dailyCraft.enabled', value),
         }),
-        h(Hint, null, '按 Fd1→Fd5 顺序：开发/建造/解体，跑完自动关闭'),
+        h(Hint, null, 'Fd1→Fd5 期间暂停其他自动流程，保留待解体舰娘。完成后自动关闭，手动关闭也会解除暂停。'),
       ),
       h(
         Row,

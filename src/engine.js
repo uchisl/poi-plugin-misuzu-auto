@@ -4,6 +4,7 @@ const { Emitter, parseClock, minutesOfDay, fmtClock } = require('./util')
 const { log } = require('./log')
 const { settings } = require('./settings')
 const { evaluateAll } = require('./tasks')
+const factoryFlow = require('./factory-flow')
 const domain = require('./domain')
 const learn = require('./learn')
 const applyFleet = require('./apply-fleet')
@@ -167,6 +168,7 @@ class Engine {
    * @returns {boolean}
    */
   shouldRefreshPort(cfg) {
+    if (factoryFlow.ownsClient(cfg)) return false
     if (!(cfg.sortie && cfg.sortie.enabled)) return false
     // the client must have been idle the whole time, not merely five minutes since the last refresh
     if (!this.idleSince) return false
@@ -291,6 +293,7 @@ class Engine {
     const busyFlow = [
       ['编队', formationFlow],
       ['改装', remodelFlow],
+      ['工厂日常', factoryFlow],
       ['近代化改修', modernizeFlow],
       ['刷闪', sparkleFlow],
       ['任务', questFlow],
@@ -324,6 +327,12 @@ class Engine {
     // of it.  Each flow already returns to the port when it finishes, so there is
     // nothing to repair — the tidy-up only ever caused damage.
     if (!proposals.length) {
+      if (factoryFlow.ownsClient(settings.get())) {
+        this.idleSince = 0
+        this.lastProposal = { taskId: 'dailyCraft', label: '工厂日常等待下一步，其他流程已暂停' }
+        this.notify()
+        return
+      }
       // Nothing to do: this is the moment for housekeeping.  The refresh presses 出撃 and 母港, so it
       // must be last in line — at the top of the tick it outranked the tasks, and it blocked a repair
       // that a sortie was waiting on.  Here it can only run when nothing else wants the client.
@@ -421,7 +430,7 @@ class Engine {
     const ran = []
     for (const proposal of todo) {
       // each flow reads the live settings too, so a switch flipped mid-window stops the rest
-      if (!settings.get().master) break
+      if (!settings.get().master || factoryFlow.ownsClient(settings.get())) break
       if (Date.now() < this.backoffUntil) break
       if (expeditionFlow.isBusy()) break
       // eslint-disable-next-line no-await-in-loop
@@ -453,6 +462,10 @@ class Engine {
   }
 
   async runProposalInner(proposal) {
+    // Settings may have changed since evaluation. Check before composition too.
+    const live = settings.get()
+    if (factoryFlow.ownsClient(live) && !['dailyCraft', 'game-start'].includes(proposal.taskId)) return
+    if (proposal.taskId === 'dailyCraft' && !factoryFlow.ownsClient(live)) return
     const isSparkle = proposal.taskId === 'expedition-sparkle'
     if (isSparkle) {
       this.sparkleActive = true
@@ -766,6 +779,9 @@ class Engine {
     if (!flow || !flow.flow) throw new Error('无效的手动操作')
     if (!settings.get().master) throw new Error('总开关已关闭')
     if (this.flowBusy) throw new Error('已有操作在执行中')
+    if (factoryFlow.ownsClient(settings.get()) && flow.taskId !== 'dailyCraft') {
+      throw new Error('工厂日常进行中，请先关闭开发建造日常')
+    }
     await this.runProposal({ taskId: flow.taskId || 'manual', label: label || flow.label || '手动操作', flow: flow.flow })
     this.counters.actions += 1
     this.notify()
