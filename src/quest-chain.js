@@ -33,6 +33,13 @@ function liveServices() {
     optimize: brainoff.optimize,
     matches: plan => brainoff.matches(plan, domain.getDeckShips(1), poi.getStore('info.equips') || {}),
     apply: plan => require('./apply-fleet').applyComposition(1, plan, { clearFirst: true }),
+    equip(plan) {
+      const ships = domain.getDeckShips(1)
+      if (ships.length !== plan.ships.length || ships.some((s, i) => Number(s.api_id) !== plan.ships[i])) {
+        return { ok: false, reason: '修理后舰队已变化，已阻止出击' }
+      }
+      return require('./remodel-flow').applyDeckEquipment(1, plan.equips)
+    },
     sortie: options => require('./sortie-flow').runSortie(options),
     validate(q, plan) {
       const ships = poi.getShips()
@@ -174,7 +181,17 @@ function createRunner(store, services) {
       }
       save(label + ' · 第 ' + (chain.attempts + 1) + '/' + limit + ' 次出击')
       const previous = count(q)
-      const result = await services.sortie(sortieOptions(q, plan))
+      const result = await services.sortie({
+        ...sortieOptions(q, plan),
+        afterRepair: async () => {
+          if (!current()) return { ok: false, reason: '连续任务已停止' }
+          if (services.matches(plan)) return { ok: true }
+          const equipped = await services.equip(plan)
+          if (!equipped.ok) return equipped
+          if (!current() || !services.matches(plan)) return { ok: false, reason: '修理后编成或装备不符，已阻止出击' }
+          return { ok: true }
+        },
+      })
       if (!current()) return result
       if (result.action === 'repair-pending' || (result.action === 'skip' && /士气不足/.test(result.reason))) {
         save(label + ' · ' + result.reason)

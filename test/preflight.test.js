@@ -896,7 +896,7 @@ test('buckets on means the repair is finished now, not waited out', () => {
   const at = preflightSrc.indexOf('async function beforeSortie')
   const body = preflightSrc.slice(at, preflightSrc.indexOf('module.exports', at))
   const gate = body.slice(body.indexOf('dockedFleetShips(deckId)'))
-  assert.match(gate, /options\.useBucket !== false/, 'only when the player allowed buckets')
+  assert.match(gate, /policy\.useBucket !== false/, 'only when the player allowed buckets')
   assert.match(gate, /speedUpDockedFleet/, 'and then the repair is sped up')
   const helperAt = preflightSrc.indexOf('async function speedUpDockedFleet')
   const helper = preflightSrc.slice(helperAt, preflightSrc.indexOf('\n}\n', helperAt))

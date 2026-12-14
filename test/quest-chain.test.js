@@ -64,6 +64,21 @@ async function main() {
   await unknown.step()
   assert.deepStrictEqual(unknown.events, ['read', '1-5'])
 
+  for (const ok of [true, false]) {
+    const run = fixture('Bw10', 50)
+    let matched = true
+    run.services.matches = () => matched
+    run.services.equip = async () => { matched = ok; return { ok: true } }
+    let checked
+    run.services.sortie = async options => {
+      matched = false
+      checked = await options.afterRepair()
+      return checked
+    }
+    await run.step()
+    assert.strictEqual(checked.ok, ok)
+  }
+
   const f = fixture('Bw10,Bm1', 30)
   await f.step()
   assert.deepStrictEqual(f.events, ['read', '1-5', 'accept', 'apply', 'sortie'])

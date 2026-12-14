@@ -149,6 +149,7 @@ async function checkFleet(deckId, options = {}) {
     thresholdPercent: options.thresholdPercent,
     // per-ship thresholds (percent by ship id) for this rotation entry, if any
     repairPerShip: options.repairPerShip,
+    readBucketPolicy: options.readBucketPolicy,
     useBucket: options.useBucket,
     bucketRepairMinutes: options.bucketRepairMinutes,
     minFree: options.minFreeSlots,
@@ -189,12 +190,13 @@ async function checkFleet(deckId, options = {}) {
 
 /** Apply a preset's equipment if it specifies any non-empty slots. */
 async function applyPresetEquips(deckId, preset, options = {}) {
-  if (!Array.isArray(preset.equips) || !preset.equips.some(l => Array.isArray(l) && l.some(id => Number(id) > 0))) return
+  if (!Array.isArray(preset.equips) || !preset.equips.some(l => Array.isArray(l) && l.some(id => Number(id) > 0))) return { ok: true }
   const res = await require('./remodel-flow')
-    .applyDeckEquipment(deckId, preset.equips, { manual: Boolean(options.manual), ignoreEmptyWithoutRemove: true })
+    .applyDeckEquipment(deckId, preset.equips, { manual: Boolean(options.manual), ignoreEmptyWithoutRemove: false })
     .catch(err => ({ ok: false, reason: err.message }))
-  if (!res.ok) log.warn(`第 ${deckId} 舰队换装失败：${res.reason}`)
-  else if (res.changed > 0) log.info(`第 ${deckId} 舰队已按方案换装（${res.changed} 槽）`)
+  if (res.home && !res.home.ok) return { ok: false, reason: '换装后未确认回港' }
+  if (res.ok && res.changed > 0) log.info(`第 ${deckId} 舰队已按方案换装（${res.changed} 槽）`)
+  return res
 }
 
 /**
@@ -229,8 +231,8 @@ async function pickFleet(sortieCfg = {}, options = {}, waitedForRepair = false) 
 
     // Compose from this entry's preset, never from a remembered one: the same fleet may
     // appear again with a different composition, and the previous attempt changed it.
+    const preset = entry.preset && options.compose !== false && loadPreset(entry.preset)
     if (entry.preset && options.compose !== false) {
-      const preset = loadPreset(entry.preset)
       if (preset) {
         const label = index ? `第 ${deckId} 舰队（第 ${index + 1} 条）` : `第 ${deckId} 舰队`
         log.info(`${label}按方案「${entry.preset}」编成`)
@@ -238,11 +240,16 @@ async function pickFleet(sortieCfg = {}, options = {}, waitedForRepair = false) 
         const composed = await require('./formation-flow')
           .applyDeck(deckId, preset.ships, { manual: Boolean(options.manual) })
           .catch(err => ({ ok: false, reason: err.message }))
-        if (!composed.ok) log.warn(`第 ${deckId} 舰队编成失败：${composed.reason}`)
-        // eslint-disable-next-line no-await-in-loop
-        else await applyPresetEquips(deckId, preset, options)
+        if (!composed.ok) {
+          log.warn(label + '编成失败：' + composed.reason)
+          tried.push({ deckId, preset: entry.preset, reason: composed.reason })
+          continue
+        }
       } else {
-        log.warn(`方案「${entry.preset}」不存在，第 ${deckId} 舰队按当前编成出击`)
+        const reason = `方案「${entry.preset}」不存在，跳过该编成`
+        log.warn(reason)
+        tried.push({ deckId, preset: entry.preset, reason })
+        continue
       }
     }
 
@@ -255,6 +262,14 @@ async function pickFleet(sortieCfg = {}, options = {}, waitedForRepair = false) 
       repairPerShip: entry.repairPerShip,
     })
     if (check.ok) {
+      if (preset) {
+        const equipped = await applyPresetEquips(deckId, preset, options)
+        if (!equipped.ok) {
+          log.warn('换装失败，跳过该编成：' + equipped.reason)
+          tried.push({ deckId, preset: entry.preset, reason: equipped.reason })
+          continue
+        }
+      }
       if (tried.length) log.info(`改用第 ${deckId} 舰队出击（前 ${tried.length} 条不可用）`)
       return { ok: true, deckId, preset: entry.preset, index, tried }
     }
@@ -278,7 +293,7 @@ async function pickFleet(sortieCfg = {}, options = {}, waitedForRepair = false) 
   // dock snapshot, not a repair still in progress, and waiting again would hang the run.
   if (pendingIds.size && !waitedForRepair) {
     const waited = await require('./preflight')
-      .waitForShipsRepaired(Array.from(pendingIds), { onWait: options.onWait })
+      .waitForShipsRepaired(Array.from(pendingIds), { onWait: options.onWait, readBucketPolicy: options.readBucketPolicy })
     if (!waited.ok) return { ok: false, reason: waited.reason, tried }
     log.info('轮换编成的修理完成，重新检查出击')
     return pickFleet(sortieCfg, options, true)

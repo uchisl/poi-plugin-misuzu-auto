@@ -1310,9 +1310,11 @@ async function runSortie(options = {}) {
   // A single entry still counts when it carries a preset: that entry is what rebuilds the
   // fleet, so it has to go through the rotation path rather than the plain one-fleet path.
   const rotationEntries = rotation.rotationEntries(sortieCfg)
+  const readBucketPolicy = options.manual || options.farmStop ? undefined : require('./preflight').readBucketPolicy
   const rotationOn = !options.questChain && (rotationEntries.length > 1 || (rotationEntries.length === 1 && Boolean(rotationEntries[0].preset)))
   if (rotationOn) {
     const picked = await rotation.pickFleet(sortieCfg, {
+      readBucketPolicy,
       manual: Boolean(options.manual),
       repair: options.repair !== false,
       thresholdPercent:
@@ -1337,6 +1339,7 @@ async function runSortie(options = {}) {
   } else {
     const preflight = require('./preflight')
     const ready = await preflight.beforeSortie(deckId, {
+      readBucketPolicy,
       manual: Boolean(options.manual),
       repair: options.repair !== false,
       // a percentage from the settings; `preflight` converts it to the fraction its threshold uses
@@ -1356,6 +1359,13 @@ async function runSortie(options = {}) {
     })
     if (!ready.ok) {
       return { ok: false, action: ready.action, reason: ready.reason, nodes: 0 }
+    }
+
+    if (options.afterRepair) {
+      const equipped = await options.afterRepair()
+      if (!equipped.ok || equipped.home?.ok === false) {
+        return { ok: false, action: 'equip-failed', reason: equipped.reason || '换装后未确认回港', nodes: 0 }
+      }
     }
 
     // 2) never leave port with a hurt fleet — re-read after the repairs above

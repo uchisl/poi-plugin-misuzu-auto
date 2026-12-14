@@ -397,6 +397,12 @@ async function repairFleetInner(deckId, options = {}) {
       log.info('前三个入渠栏位都在使用中，自动出击借用预留的第 4 栏位')
     }
     // eslint-disable-next-line no-await-in-loop
+    const policy = options.readBucketPolicy?.()
+    if (policy?.stopped) return { ok: false, repaired, skipped, reason: '已停止修理' }
+    if (policy) {
+      ship.useSpeedup = shipUsesBucket(ship, policy.bucketRepairMinutes > 0 ? repairTimes(deckId) : times,
+        { useSpeedup: policy.useBucket, bucketRepairMinutes: policy.bucketRepairMinutes })
+    }
     const result = await dockFlow
       // the ship is named explicitly: docking "the most damaged ship in the roster" would repair a
       // stranger while this fleet's own 大破 ship stayed ashore, which is the bug that made the
@@ -443,9 +449,9 @@ async function repairFleetInner(deckId, options = {}) {
   // check back later (the engine's sortie-repair task runs this without blocking the task queue).
   const shouldWait =
     !options.allowPending &&
-    (Boolean(options.waitForRepair) || (splitByTime && waiting.length > 0))
+    (Boolean(options.waitForRepair) || (splitByTime && waiting.length > 0) || repaired.some(ship => !ship.spedUp && options.readBucketPolicy))
   if (shouldWait && repaired.length) {
-    const waited = await waitForDocks(deckId, { threshold, perShip, onWait: options.onWait })
+    const waited = await waitForDocks(deckId, { threshold, perShip, onWait: options.onWait, readBucketPolicy: options.readBucketPolicy })
     if (!waited.ok) {
       return { ok: false, repaired, skipped, reason: waited.reason }
     }
@@ -506,49 +512,15 @@ async function refreshDockStateLight() {
  * exactly why turning buckets off is a deliberate choice rather than a bug: the run takes as long as
  * the repair takes.
  *
- * The pool is re-read from the client each round, because the timer only moves when poi refetches the
- * port — and the refetch is what this loop does.  The ceiling exists so a mis-read dock cannot hang a
- * session forever; it is generous because a real repair can be long.
+ * Snapshot the affected ids once; the wait reads local timers until a refresh is due.
  *
  * @param {number} deckId
  * @param {{threshold?: number, perShip?: Object<number, number>, maxWaitMs?: number, onWait?: Function}} [options]
  * @returns {Promise<{ok: boolean, reason?: string, waitedMs?: number}>}
  */
 async function waitForDocks(deckId, options = {}) {
-  const threshold = Number(options.threshold) || REPAIR_BELOW
-  const perShip = options.perShip || null
-  const maxWaitMs = Number(options.maxWaitMs) || 6 * 60 * 60 * 1000
-  const started = Date.now()
-  let announced = false
-
-  while (Date.now() - started < maxWaitMs) {
-    const still = needRepair(deckId, { threshold, perShip })
-    if (!still.length) return { ok: true, waitedMs: Date.now() - started }
-
-    const docks = (require('./poi').getDockStatus() || []).filter(dock => Number(dock.shipId))
-    const remain = docks.reduce((max, dock) => Math.max(max, Number(dock.remain) || 0), 0)
-    if (!announced) {
-      announced = true
-      const minutes = Math.ceil(remain / 60000)
-      log.info('等待入渠完成：' + still.length + ' 艘，预计 ' + minutes + ' 分钟（未使用高速修復材）')
-    }
-    if (typeof options.onWait === 'function') {
-      try {
-        options.onWait({ remain, ships: still.length })
-      } catch (_) {
-        // a status callback must never break the wait
-      }
-    }
-
-    // a refetch is what makes the client notice a finished repair
-    // eslint-disable-next-line no-await-in-loop
-    await refreshPortStateInner().catch(() => {})
-    // eslint-disable-next-line no-await-in-loop
-    await require('./pacing').pause(remain > 60000 ? 30000 : 5000)
-  }
-
-  const limit = Math.round(maxWaitMs / 60000)
-  return { ok: false, reason: '等待入渠超时（' + limit + ' 分钟）' }
+  const ids = needRepair(deckId, options).map(ship => ship.id)
+  return waitForShipsRepaired(ids, { ...options, what: '出击编成' })
 }
 
 /**
@@ -565,6 +537,8 @@ async function waitForDocks(deckId, options = {}) {
  * @returns {Promise<{ok: boolean, reason?: string, waitedMs?: number}>}
  */
 async function waitForShipsRepaired(shipIds, options = {}) {
+  let previous = options.attemptedPolicy
+  let staleRefreshes = 0
   const wanted = new Set((shipIds || []).map(id => Number(id)).filter(Boolean))
   if (!wanted.size) return { ok: true, waitedMs: 0 }
   const maxWaitMs = Number(options.maxWaitMs) || 6 * 60 * 60 * 1000
@@ -575,6 +549,22 @@ async function waitForShipsRepaired(shipIds, options = {}) {
     const docks = (require('./poi').getDockStatus() || []).filter(dock => wanted.has(Number(dock.shipId)))
     if (!docks.length) return { ok: true, waitedMs: Date.now() - started }
 
+    // Re-read local settings without navigating away from port. Attempt each policy once,
+    // so a missed click cannot turn into repeated confirmations.
+    const policy = options.readBucketPolicy?.()
+    if (policy?.stopped) return { ok: false, reason: '已停止等待修理' }
+    if (policy) {
+      const key = bucketKey(policy)
+      if (key !== previous) {
+        previous = key
+        const targets = docks.filter(d => shouldSpeedUp(d, policy))
+        if (targets.length) {
+          const ships = targets.map(d => ({ id: d.shipId, slot: d.id, name: '舰娘 #' + d.shipId }))
+          await speedUpDockedFleet(null, ships, { ...policy, readBucketPolicy: options.readBucketPolicy })
+          continue
+        }
+      }
+    }
     const remain = docks.reduce((max, dock) => Math.max(max, Number(dock.remain) || 0), 0)
     if (!announced) {
       announced = true
@@ -590,10 +580,13 @@ async function waitForShipsRepaired(shipIds, options = {}) {
       }
     }
 
-    // eslint-disable-next-line no-await-in-loop
-    await refreshPortStateInner().catch(() => {})
-    // eslint-disable-next-line no-await-in-loop
-    await require('./pacing').pause(remain > 60000 ? 30000 : 5000)
+    if (docks.some(d => d.due || !(d.remain > 0))) {
+      if (++staleRefreshes > 3) return { ok: false, reason: '多次刷新仍未确认出渠，暂停出击' }
+      await refreshPortStateInner().catch(() => {})
+    } else {
+      staleRefreshes = 0
+    }
+    await require('./pacing').pause(3000)
   }
 
   const limit = Math.round(maxWaitMs / 60000)
@@ -682,6 +675,27 @@ async function refreshPortStateInner() {
   log.debug('已进出撃刷新母港状态')
   return { ok: true }
 }
+
+function readBucketPolicy() {
+  const cfg = require('./settings').settings.get()
+  return {
+    useBucket: cfg.sortie?.useBucket,
+    bucketRepairMinutes: cfg.sortie?.bucketRepairMinutes,
+    stopped: !cfg.master || require('./bridge').isEmergencyStopped(),
+  }
+}
+
+function bucketKey(policy) {
+  return String(policy.useBucket !== false) + '/' + (Number(policy.bucketRepairMinutes) || 0)
+}
+
+function shouldSpeedUp(dock, policy) {
+  if (policy.stopped || !dock || dock.due || dock.state !== 1) return false
+  const bar = Number(policy.bucketRepairMinutes)
+  if (bar > 0 && dock.remain > 0) return dock.remain >= bar * 60000
+  return policy.useBucket !== false
+}
+
 /**
  * Ships of a deck that are sitting in a dock right now.
  *
@@ -716,15 +730,15 @@ function bucketCount() {
 async function speedUpDockedFleet(deckId, docked, options = {}) {
   const bar = Number(options.bucketRepairMinutes) || 0
   const docks = require('./poi').getDockStatus() || []
-  const targets = docked.filter(ship => {
-    if (!bar) return true
-    const dock = docks.find(record => Number(record.shipId) === Number(ship.id))
-    return Boolean(dock) && Number(dock.remain) >= bar * 60000
-  })
+  const targets = docked.filter(ship => shouldSpeedUp(
+    docks.find(record => Number(record.shipId) === Number(ship.id)), options,
+  ))
   if (!targets.length) {
-    log.info(
-      `入渠中的 ${docked.map(ship => ship.name).join('、')} 剩余时间不到 ${bar} 分钟，按「省桶」设置等它修完`,
-    )
+    log.info(bar > 0 ? '未达到省桶阈值或修理已到期，等待出渠' : '没有可加速的修理，等待确认出渠')
+    return docked
+  }
+  if (bucketCount() <= 0) {
+    log.warn('没有高速修復材，等待修理完成')
     return docked
   }
   const entered = await dockFlow.goToDock().catch(err => ({ ok: false, reason: err && err.message }))
@@ -739,16 +753,25 @@ async function speedUpDockedFleet(deckId, docked, options = {}) {
     }
     try {
       // eslint-disable-next-line no-await-in-loop
-      await dockFlow.speedUpDock(ship.slot, `高速修復 ${ship.name}`)
+      const fresh = require('./poi').getDockStatus().find(d => Number(d.shipId) === Number(ship.id))
+      if (!shouldSpeedUp(fresh, options.readBucketPolicy?.() || options)) continue
+      const result = await dockFlow.speedUpDock(fresh.id, '高速修復 ' + ship.name, { shipId: Number(ship.id) })
+      if (!result.ok) {
+        log.warn(result.reason)
+        break
+      }
     } catch (err) {
       // A refused press (master switch off, emergency stop, a screen that moved) must not take the
       // sortie down with it — the caller falls back to waiting, which is the answer anyway.
       log.warn(`高速修復 ${ship.name} 失败：${err && err.message}，改为等它修完`)
       break
     }
-    // the dock list only moves when the client refetches it, and the animation ends before that
+    // Refresh only if poi did not already clear the row on speedchange.
     // eslint-disable-next-line no-await-in-loop
-    await refreshDockStateLight().catch(() => {})
+    if (require('./poi').getDockStatus().some(d => Number(d.shipId) === Number(ship.id))) {
+      const refreshed = await refreshDockStateLight().catch(() => ({ ok: false }))
+      if (!refreshed.ok) break
+    }
     const stillDocked = (require('./poi').getDockStatus() || []).some(
       record => Number(record.shipId) === Number(ship.id),
     )
@@ -763,7 +786,8 @@ async function speedUpDockedFleet(deckId, docked, options = {}) {
   // the docks are a detour; the caller expects to carry on from the 母港 with fresh numbers
   await require('./expedition-flow').returnToPort().catch(() => {})
   await refreshPortStateInner().catch(() => {})
-  return dockedFleetShips(deckId)
+  if (deckId) return dockedFleetShips(deckId)
+  return sortiePlan.dockedInFleet(docked, require('./poi').getDockStatus())
 }
 
 /**
@@ -816,6 +840,7 @@ async function beforeSortie(deckId, options = {}) {
       useSpeedup: options.useBucket !== false,
       // optional time bar: long repairs get a bucket, short ones wait (省桶). 0/absent = old behaviour.
       bucketRepairMinutes: options.bucketRepairMinutes,
+      readBucketPolicy: options.readBucketPolicy,
       waitForRepair: options.useBucket === false,
       // rotation callers set this: put the timed repairs in the docks but do not block here, so the
       // next rotation entry (whose ships may be healthy) can be tried immediately
@@ -865,14 +890,17 @@ async function beforeSortie(deckId, options = {}) {
         pendingIds: ids,
       }
     }
-    if (options.useBucket !== false) {
-      dockedNow = await speedUpDockedFleet(deckId, dockedNow, options)
+    const policy = options.readBucketPolicy?.() || options
+    if (policy.useBucket !== false || policy.bucketRepairMinutes > 0) {
+      dockedNow = await speedUpDockedFleet(deckId, dockedNow, { ...options, ...policy })
     }
     if (dockedNow.length) {
       const waiting = dockedNow.map(ship => ship.name)
       log.info(`入渠中的舰娘不能出击，等它修好：${waiting.join('、')}`)
       const waited = await waitForShipsRepaired(dockedNow.map(ship => Number(ship.id)), {
         onWait: options.onWait,
+        readBucketPolicy: options.readBucketPolicy,
+        attemptedPolicy: bucketKey(policy),
         what: '出击编成',
       })
       if (!waited.ok) {
@@ -899,6 +927,7 @@ module.exports = {
   needRepair,
   thresholdFor,
   shipUsesBucket,
+  readBucketPolicy,
   repairFleet,
   planDocking,
   repairTimes,

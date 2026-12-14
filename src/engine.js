@@ -553,6 +553,7 @@ class Engine {
                       Object.entries(flow.repairPerShip).map(([id, pct]) => [Number(id), Number(pct) / 100]),
                     )
                   : null,
+                readBucketPolicy: require('./preflight').readBucketPolicy,
                 useSpeedup: flow.useBucket !== false,
                 // optional time bar: long repairs get a bucket, short ones wait (省桶)
                 bucketRepairMinutes: Number(flow.bucketRepairMinutes) || 0,

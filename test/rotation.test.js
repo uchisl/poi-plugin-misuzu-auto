@@ -376,14 +376,56 @@ async function main() {
     behaviours += 1
   }
 
-  // 方案名不存在时，按当前编成继续，而不是整个轮换失败
+  // 方案名不存在时禁止以旧装备出击
   {
     const world = stubWorld({ verdict: 'sortie' })
     const result = await withStubs(world.stubs, () =>
       rotation.pickFleet({ rotation: [{ deckId: 1, preset: '不存在的方案' }] }, {}),
     )
-    assert.strictEqual(result.ok, true, 'a missing preset must not block the sortie')
+    assert.strictEqual(result.ok, false, 'cannot equip a missing preset')
     assert.strictEqual(world.composed.length, 0)
+    behaviours += 1
+  }
+
+  for (const ok of [false, true]) {
+    const world = stubWorld({ verdict: 'sortie' })
+    world.presets.主力.equips = [[68]]
+    const order = []
+    world.stubs.push([preflight, 'beforeSortie', async () => { order.push('repair'); return { ok: true } }])
+    world.stubs.push([require('../src/remodel-flow'), 'applyDeckEquipment', async () => {
+      order.push('equip')
+      return { ok, reason: '装备不足' }
+    }])
+    const result = await withStubs(world.stubs, () =>
+      rotation.pickFleet({ rotation: [{ deckId: 3, preset: '主力' }] }))
+    assert.deepStrictEqual(order, ['repair', 'equip'])
+    assert.strictEqual(result.ok, ok)
+    behaviours += 1
+  }
+
+  for (const initial of [{ useBucket: false }, { useBucket: true, bucketRepairMinutes: 60 }]) {
+    let docks = [10, 11].map((shipId, i) => ({ id: i + 1, shipId, state: 1, remain: 600000 }))
+    let policy = initial
+    const calls = []
+    const result = await withStubs([
+      [poiModule, 'getDockStatus', () => docks],
+      [poiModule, 'getResourceMap', () => ({ 桶: 2 })],
+      [require('../src/pacing'), 'pause', async () => {
+        calls.push('wait')
+        if (calls.length > 4) throw Error('wait loop')
+        policy = { useBucket: true, bucketRepairMinutes: 0 }
+      }],
+      [require('../src/expedition-flow'), 'returnToPort', async () => ({ ok: false })],
+      [sortieFlow, 'portIsShowing', async () => { calls.push('refresh'); return false }],
+      [require('../src/dock-flow'), 'goToDock', async () => ({ ok: true })],
+      [require('../src/dock-flow'), 'speedUpDock', async (slot, label, opts) => {
+        calls.push([slot, opts.shipId])
+        docks = docks.filter(d => d.id !== slot)
+        return { ok: true }
+      }],
+    ], () => preflight.waitForShipsRepaired([11], { readBucketPolicy: () => policy }))
+    assert.strictEqual(result.ok, true)
+    assert.deepStrictEqual(calls, ['wait', [2, 11], 'refresh'])
     behaviours += 1
   }
 
