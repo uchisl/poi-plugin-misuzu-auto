@@ -34,7 +34,7 @@ function composition(q, raw, result = {}) {
 }
 
 async function optimize(q) {
-  const cli = path.join(process.env.APPDATA, 'poi', 'plugins', 'node_modules', 'poi-plugin-brainoff', 'src', 'cli.js')
+  const cli = require('./brainoff-path')('cli.js')
   const dir = await fs.mkdtemp(path.join(require('os').tmpdir(), 'kan-quest-'))
   const file = path.join(dir, 'plan.json')
   try {

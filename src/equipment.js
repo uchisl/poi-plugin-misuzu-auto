@@ -159,8 +159,7 @@ function canMountExpansion(ship, item) {
   if (!expansionOpen(ship)) return false
   if (expansionRules === undefined) {
     try {
-      const path = require('path')
-      expansionRules = require(path.join(process.env.APPDATA, 'poi/plugins/node_modules/poi-plugin-brainoff/src/data/portLoader')).canEquipExSlotMaster
+      expansionRules = require(require('./brainoff-path')('data', 'portLoader')).canEquipExSlotMaster
     } catch (_) { expansionRules = null }
   }
   // The actual expansion picker must still return the exact instance before confirmation.
