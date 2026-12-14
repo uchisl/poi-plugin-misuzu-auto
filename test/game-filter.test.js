@@ -568,6 +568,28 @@ test('with no stage yet it says so instead of guessing', () => {
 
 console.log('runtime: the 近代化改修 fodder order')
 
+test('remodel selection reads the active 他 tab, drawn instances and actual powerup batch', () => {
+  const { page } = runRuntime({ version: 'test-other', enabled: false, ships: [] })
+  const view = {
+    _deck_id: null, _pageIndex: 1, mem_ship_id: 22,
+    _otherShips: [{ memID: 11 }, { memID: 22 }],
+    _miniPager: { textChange_0: { text: '1' }, textChange_1: { text: '2' } },
+  }
+  view._otherShipList = { parent: view, ITEM_COUNT: 10,
+    otherShipListItems: [{ memId: 22 }, { visible: false, memId: 11 }] }
+  const scene = { _onClickKindaika() {}, _selectShipView: view,
+    _taskKindaika: { memShipId: 22, targetShips: [{ memID: 88 }] } }
+  page.window.PIXI.WebGLRenderer.prototype.render.call({}, { children: [scene, { ...scene, worldVisible: false, _selectShipView: {} }] })
+  const snapshot = page.window.__kanauto_filter.remodelSelection()
+  assert.ok(snapshot.other)
+  assert.strictEqual(snapshot.selected, 22)
+  assert.strictEqual(snapshot.target, 22)
+  assert.deepStrictEqual(Array.from(snapshot.ids), [11, 22])
+  assert.deepStrictEqual(Array.from(snapshot.rows), [22, 0])
+  assert.deepStrictEqual(Array.from(snapshot.pages), [1, 2, 0])
+  assert.deepStrictEqual(Array.from(snapshot.fodder), [88])
+})
+
 function fodderOrderOf(stage) {
   const { page } = runRuntime({ version: 'test-fodder', enabled: false, ships: [] })
   page.window.PIXI.WebGLRenderer.prototype.render.call({}, stage)

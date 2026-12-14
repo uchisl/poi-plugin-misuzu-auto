@@ -377,6 +377,53 @@ async function main() {
     }
   })
 
+  for (const mode of ['success', 'wrong row', 'wrong target', 'wrong fodder', 'stuck pager', 'changed at confirm']) {
+    await test('fleetless modernization / ' + mode, async () => {
+      setupSampleRoster()
+      mockFleets[0].api_ship[0] = -1
+      const before = JSON.stringify(mockFleets)
+      mockAnchors = fullModernizeAnchors()
+      delete mockAnchors['remodel.deck1']
+      delete mockAnchors['remodel.ship1']
+      const cfg = { ...DEFAULTS.modernize, targetIds: [101], autoComposeTarget: true }
+      settings.update(s => ({ ...s, master: true, modernize: cfg }))
+      const plan = modernizePlan.planNextAction(cfg)
+      assert.strictEqual(plan.target.id, 101)
+      assert.strictEqual(plan.target.deckId, 0)
+      const filter = require('../src/game-filter')
+      const saved = { ...filter }
+      const ids = Array.from({ length: 42 }, (_, i) => 400 + i)
+      ids[41] = 101
+      clicks.length = 0
+      filter.beginForModernize = async () => true
+      filter.endApply = async () => {}
+      filter.fodderOrder = async () => ({ ok: true, ids: plan.fodderIds })
+      filter.remodelSelection = async () => {
+        const page = mode === 'stuck pager' ? 0 : clicks.some(c => c.gx === 376) ? 4 : clicks.some(c => c.gx === 407) ? 3 : 0
+        const rows = ids.slice(page * 10, page * 10 + 10)
+        if (mode === 'wrong row') rows[1] = 104
+        const picked = clicks.some(c => c.gx === 315 && c.gy === 265)
+        const started = clicks.some(c => c.source === '点击「近代化改修開始」')
+        const fodder = plan.fodderIds.slice(0, clicks.filter(c => c.source.startsWith('近代化：选素材')).length)
+        if (mode === 'wrong fodder' && fodder.length) fodder[0] = 207
+        return { ok: true, other: true, size: 10, ids, page, rows, pages: page ? [3, 4, 5] : [1, 2, 3],
+          selected: picked ? 101 : rows[0], target: mode === 'wrong target' || (mode === 'changed at confirm' && started) ? 104 : 101, fodder }
+      }
+      onConfirmPowerup = () => { for (const id of plan.fodderIds) delete mockShips[id] }
+      try {
+        const result = await modernizeFlow.runModernize(plan)
+        assert.strictEqual(result.ok, mode === 'success', result.reason)
+        assert.strictEqual(clicks.some(c => c.source === '确认执行近代化改修'), mode === 'success')
+        assert.strictEqual(JSON.stringify(mockFleets), before)
+        assert.strictEqual(clicks[0].gx, 402)
+        assert.ok(clicks.length < 30)
+      } finally {
+        Object.assign(filter, saved)
+        onConfirmPowerup = null
+      }
+    })
+  }
+
   console.log('wiring checks')
   await test('settings, engine, tasks, expedition-flow, and ui-anchors wire modernization cleanly', () => {
     assert.ok(DEFAULTS.modernize, 'settings has modernize defaults')

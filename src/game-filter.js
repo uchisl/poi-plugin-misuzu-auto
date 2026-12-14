@@ -484,22 +484,13 @@ async function screen() {
   return second || { ok: false, reason: '找不到游戏画面' }
 }
 
-/**
- * The 近代化改修 fodder list as the client is drawing it: roster ids, in row order.
- *
- * This is the row map for the powerup picker.  Its sort is the client's own (level first, ties
- * broken by rules the plugin cannot reproduce), so anything the plugin computes from the roster is
- * a guess — and a guess that picked the wrong ships.  Reading the array the list is built from
- * makes the row exact, and changes nothing on screen.
- *
- * @returns {Promise<{ok: boolean, ids?: number[], mstIds?: number[], count?: number, reason?: string}>}
- */
-async function fodderOrder() {
+// Read either the current 改装 target selection or the open fodder picker.
+async function readRemodelView(method) {
   const saved = read()
   const payload = payloadFor(saved.plan, saved.enabled, null, { label: saved.label, fodderIds: saved.fodderIds })
   const install = `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
   const script =
-    'window.__kanauto_filter && window.__kanauto_filter.fodderOrder ? window.__kanauto_filter.fodderOrder() : null'
+    'window.__kanauto_filter && window.__kanauto_filter.' + method + '()'
 
   const first = await queryGame(script, install)
   if (first && first.ok) return first
@@ -582,7 +573,8 @@ module.exports = {
   setEnabled,
   status,
   screen,
-  fodderOrder,
+  fodderOrder: () => readRemodelView('fodderOrder'),
+  remodelSelection: () => readRemodelView('remodelSelection'),
   tick,
   read,
   dispose,

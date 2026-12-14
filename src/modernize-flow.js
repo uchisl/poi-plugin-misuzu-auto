@@ -7,8 +7,7 @@
  * verified against `poi`'s live ship store (`api_req_kaisou/powerup` & `info.ships`).
  *
  * Flow:
- *   (optional) place target ship in working deck via `formation-flow`
- *   → 母港 → 「改装」 → select deck & ship → 「近代化改修」
+ *   → 母港 → 「改装」 → select ship in fleet or 他 → 「近代化改修」
  *   → pick 1..5 verified safe fodder ships (filtered via `game-filter` when available,
  *     else paged by `Lv順`) → 「近代化改修開始」 → 「はい」
  *   → wait for `api_req_kaisou/powerup` / consumed fodder → dismiss animation → 母港
@@ -16,7 +15,6 @@
 
 const bridge = require('./bridge')
 const poi = require('./poi')
-const domain = require('./domain')
 const uiAnchors = require('./ui-anchors')
 const pacing = require('./pacing')
 const remodelFlow = require('./remodel-flow')
@@ -37,8 +35,6 @@ const DEFAULT_RESULT_TAP = { gx: 600, gy: 420 }
  */
 const REQUIRED_BASE = [
   'port.remodel',
-  'remodel.deck1',
-  'remodel.ship1',
   'modernize.tab',
   'modernize.slot1',
   'modernize.slot2',
@@ -309,40 +305,61 @@ async function waitForPowerupResult(targetId, fodderIds, packetWaiter, timeoutMs
   return { ok: false, packet: packetWaiter.packet }
 }
 
-async function ensureTargetInDeck(target, cfg, options) {
-  if (target.deckId > 0) {
-    return { ok: true, deckId: target.deckId, slotIndex: target.slotIndex }
+// Coordinates in 1200x720 game space. 他 uses its own ten-row list and three-number
+// mini pager. Never infer the order from level or name, including after paging.
+async function selectOtherShip(target, gameFilter) {
+  const read = () => gameFilter.remodelSelection().catch(() => null)
+  await tap(anchorOf('remodel.other') || { gx: 402, gy: 175 }, '近代化：舰队外「他」')
+  await pacing.pause(900)
+  const visited = new Set()
+  while (true) {
+    const view = await read()
+    if (!view?.ok || !view.other || view.size !== 10 || !Array.isArray(view.ids) ||
+        !Array.isArray(view.rows) || !Array.isArray(view.pages) || !Number.isInteger(view.page) ||
+        view.page < 0 || view.page * view.size >= view.ids.length) {
+      return { ok: false, reason: '未能读取改装「他」列表，已停止' }
+    }
+    const at = view.ids.indexOf(target.id)
+    if (at < 0) return { ok: false, reason: target.name + ' 不在「他」列表中' }
+    const delta = Math.floor(at / view.size) - view.page
+    if (!delta) {
+      const row = at % view.size
+      if (view.rows[row] !== target.id) return { ok: false, reason: '「他」列表与显示行不符' }
+      if (view.selected === target.id) return { ok: true }
+      await tap({ gx: 315, gy: 220 + 45 * row }, '近代化：选择舰队外 ' + target.name)
+      await pacing.pause(950)
+      const selected = await read()
+      if (selected?.other && selected.selected === target.id) return { ok: true }
+      return { ok: false, reason: '未选中目标舰娘 #' + target.id + '，已停止' }
+    }
+    if (visited.has(view.page) || visited.size >= Math.ceil(view.ids.length / view.size)) {
+      return { ok: false, reason: '「他」列表翻页未生效，已停止' }
+    }
+    visited.add(view.page)
+    const dest = view.page + delta + 1
+    const index = view.pages.includes(dest) ? view.pages.indexOf(dest)
+      : view.pages.indexOf(view.page + 1 + Math.sign(delta))
+    const gx = Math.abs(delta) >= 3 ? (delta > 0 ? 407 : 193) : index >= 0 ? 256 + 60 * index : 0
+    if (!gx) return { ok: false, reason: '无法确认「他」列表页码' }
+    await tap({ gx, gy: 672 }, '近代化：「他」列表翻页')
+    await pacing.pause(650)
   }
-  if (!cfg.autoComposeTarget && !options.allowCompose) {
-    return { ok: false, reason: `${target.name} 不在编队中（请编入第 1–4 舰队或开启自动编入）` }
-  }
-  const workingDeck = Math.max(1, Math.min(4, Number(cfg.workingDeck) || 1))
-  const deck = domain.getDeck(workingDeck)
-  if (!deck) return { ok: false, reason: `找不到工作舰队第 ${workingDeck} 舰队` }
-  const mission = poi.fleetMission(deck)
-  if (mission.state === 1 || mission.state === 2) {
-    return { ok: false, reason: `第 ${workingDeck} 舰队正在远征，无法临时编入目标舰` }
-  }
-  const current = (deck.api_ship || []).map(n => Math.max(0, Number(n) || 0)).filter(n => n > 0 && n !== target.id)
-  const nextShips = [target.id, ...current].slice(0, 6)
-  const formationFlow = require('./formation-flow')
-  log.info(`[近代化改修] 自动将 ${target.name} 编入第 ${workingDeck} 舰队`)
-  const composed = await formationFlow.applyDeck(workingDeck, nextShips, { manual: manualRun })
-  if (!composed.ok) {
-    return { ok: false, reason: `编入工作舰队失败：${composed.reason}` }
-  }
-  const refreshed = modernizePlan.listAllShips().find(s => s.id === target.id)
-  if (!refreshed || refreshed.deckId <= 0) {
-    return { ok: false, reason: `${target.name} 编入第 ${workingDeck} 舰队后未出现在编成中` }
-  }
-  return { ok: true, deckId: refreshed.deckId, slotIndex: refreshed.slotIndex }
+}
+
+async function verifyOtherBatch(target, ids, gameFilter) {
+  const live = modernizePlan.listAllShips().find(s => s.id === target.id)
+  if (!live || live.deckId || live.sailing || live.docked || !live.canModernize) return false
+  const view = await gameFilter.remodelSelection().catch(() => null)
+  return view?.ok && view.selected === target.id && view.target === target.id &&
+    Array.isArray(view.fodder) && view.fodder.length === ids.length &&
+    ids.every((id, i) => view.fodder[i] === id)
 }
 
 /**
  * Execute one 近代化改修 batch.
  *
  * @param {object} [planInput] optional precomputed plan from `modernizePlan.planNextAction()`
- * @param {{manual?: boolean, allowCompose?: boolean, useFilter?: boolean}} [options]
+ * @param {{manual?: boolean, useFilter?: boolean}} [options]
  * @returns {Promise<{ok: boolean, target?: object, consumed?: number, gained?: object, powerupFlag?: number, reason?: string}>}
  */
 async function runModernize(planInput, options = {}) {
@@ -383,10 +400,7 @@ async function runModernize(planInput, options = {}) {
   let offResponse = null
 
   try {
-    const location = await ensureTargetInDeck(target, cfg, options)
-    if (!location.ok) return { ok: false, reason: location.reason }
-
-    const caps = readiness({ deckId: location.deckId, shipIndex: location.slotIndex })
+    const caps = readiness({ deckId: target.deckId, shipIndex: target.slotIndex })
     if (!caps.ok) {
       return {
         ok: false,
@@ -404,12 +418,21 @@ async function runModernize(planInput, options = {}) {
     const entered = await remodelFlow.goToRemodel()
     if (!entered.ok) return { ok: false, reason: entered.reason }
 
-    await pressAnchor(`remodel.deck${location.deckId}`, `近代化：切到第 ${location.deckId} 舰队`)
-    await pacing.pause(1000)
-    await pressAnchor(`remodel.ship${location.slotIndex + 1}`, `近代化：选择 ${target.name}`)
-    await pacing.pause(1100)
+    if (target.deckId > 0) {
+      await pressAnchor('remodel.deck' + target.deckId, '近代化：切到第 ' + target.deckId + ' 舰队')
+      await pacing.pause(1000)
+      await pressAnchor('remodel.ship' + (target.slotIndex + 1), '近代化：选择 ' + target.name)
+      await pacing.pause(1100)
+    } else {
+      const selected = await selectOtherShip(target, gameFilter)
+      if (!selected.ok) return selected
+    }
     await pressAnchor('modernize.tab', '切换到「近代化改修」')
     await pacing.pause(1100)
+
+    if (!target.deckId && !(await verifyOtherBatch(target, [], gameFilter))) {
+      return { ok: false, reason: '未确认舰队外改修目标，停止选择素材' }
+    }
 
     const beforeStats = {
       firepower: target.stats.firepower.added,
@@ -482,6 +505,10 @@ async function runModernize(planInput, options = {}) {
     const preConfirm = assertFodderStillSafe(fodderIds, target.id, maxLv)
     if (!preConfirm.ok) return { ok: false, reason: preConfirm.reason }
 
+    if (!target.deckId && !(await verifyOtherBatch(target, fodderIds, gameFilter))) {
+      return { ok: false, reason: '改修目标或素材实例不符，取消改修' }
+    }
+
     const waiter = { packet: null }
     offResponse = poi.onResponse(detail => {
       const p = String((detail && detail.path) || '')
@@ -490,6 +517,9 @@ async function runModernize(planInput, options = {}) {
 
     await pressAnchor('modernize.start', '点击「近代化改修開始」')
     await pacing.pause(1000)
+    if (!target.deckId && !(await verifyOtherBatch(target, fodderIds, gameFilter))) {
+      return { ok: false, reason: '改修确认时目标或素材已变化，未提交' }
+    }
     await pressAnchor('modernize.confirm', '确认执行近代化改修')
 
     const settled = await waitForPowerupResult(target.id, fodderIds, waiter, 15000)

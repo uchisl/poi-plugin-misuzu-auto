@@ -625,6 +625,47 @@ function gameFilterRuntime(payload) {
 
   // -------------------------------------------------------------- discovery
 
+  // Read the actual 改装 selector, including the rows currently drawn on 他.
+  // The first row is selected automatically on each page change.
+  function remodelSelection() {
+    var stack = [state.stage]
+    for (var i = 0; stack.length && i < 4000; i += 1) {
+      var node = stack.pop()
+      if (!node || node._destroyed || node.worldVisible === false) continue
+      var view = node._selectShipView
+      if (view && !view._destroyed && typeof node._onClickKindaika === 'function') {
+        var list = view._otherShipList
+        var pager = view._miniPager
+        var task = node._taskKindaika
+        var other = view._deck_id == null && list && list.parent === view
+        var snapshot = {
+          ok: true,
+          selected: Number(view.mem_ship_id) || 0,
+          target: task ? Number(task.memShipId) || 0 : 0,
+          fodder: task && Array.isArray(task.targetShips) ? task.targetShips.map(shipMemId) : null,
+          other: Boolean(other),
+        }
+        if (other && pager && Array.isArray(view._otherShips) && Array.isArray(list.otherShipListItems)) {
+          snapshot.ids = view._otherShips.map(shipMemId)
+          snapshot.page = view._pageIndex
+          snapshot.size = list.ITEM_COUNT
+          snapshot.rows = list.otherShipListItems.map(function (item) {
+            return item && item.visible !== false ? shipMemId(item) : 0
+          })
+          snapshot.pages = [0, 1, 2].map(function (n) {
+            var text = pager['textChange_' + n]
+            return text && text.visible !== false ? Number(text.text) : 0
+          })
+        }
+        return snapshot
+      }
+      if (Array.isArray(node.children)) {
+        for (var j = 0; j < node.children.length; j += 1) stack.push(node.children[j])
+      }
+    }
+    return { ok: false, reason: 'no-remodel-selector' }
+  }
+
   /**
    * The 近代化改修 fodder list, in the order the picker is drawing it.
    *
@@ -1016,6 +1057,7 @@ function gameFilterRuntime(payload) {
     },
     status: status,
     screen: screen,
+    remodelSelection: remodelSelection,
     fodderOrder: fodderOrder,
     rescan: function () {
       scanStage()

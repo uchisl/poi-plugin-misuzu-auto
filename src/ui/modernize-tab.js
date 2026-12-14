@@ -96,8 +96,8 @@ function ModernizeTab({ cfg, patch }) {
 
   const nextPlan = modernizePlan.planNextAction(mod)
   const readiness = modernizeFlow.readiness({
-    deckId: nextPlan && nextPlan.target && nextPlan.target.deckId > 0 ? nextPlan.target.deckId : mod.workingDeck,
-    shipIndex: nextPlan && nextPlan.target && nextPlan.target.slotIndex >= 0 ? nextPlan.target.slotIndex : 0,
+    deckId: nextPlan.target?.deckId,
+    shipIndex: nextPlan.target?.slotIndex,
   })
 
   const catLabel = (modernizePlan.CATEGORIES.find(c => c.key === category) || {}).label || '全部'
@@ -216,18 +216,7 @@ function ModernizeTab({ cfg, patch }) {
           onChange: v => patch('modernize.scope', v),
           width: 210,
         }),
-        h('span', { style: { fontSize: 11, color: C.muted } }, '工作舰队'),
-        h(Select, {
-          value: String(mod.workingDeck || 1),
-          options: [1, 2, 3, 4].map(id => ({ value: String(id), label: `第 ${id} 舰队` })),
-          onChange: v => patch('modernize.workingDeck', Number(v)),
-          width: 100,
-        }),
-        h(Switch, {
-          checked: Boolean(mod.autoComposeTarget),
-          onChange: v => patch('modernize.autoComposeTarget', v),
-          label: '自动编入非编队目标舰',
-        }),
+        h('span', { style: { fontSize: 11, color: C.muted } }, '舰队外目标从改装「他」直接选择，不改变编队。'),
       ),
       h(
         Row,

@@ -446,8 +446,6 @@ const DEFAULTS = {
     /** queue | fleets | all */
     scope: 'queue',
     targetIds: [],
-    workingDeck: 1,
-    autoComposeTarget: false,
     lockedTargetsOnly: true,
     maxFodderLevel: 1,
     protectSingleCopy: true,

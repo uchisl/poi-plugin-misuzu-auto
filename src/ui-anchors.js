@@ -141,6 +141,7 @@ const CATALOG = [
   { name: 'remodel.deck2', screen: '改装', label: '第2艦隊 tab', w: 60, h: 32 },
   { name: 'remodel.deck3', screen: '改装', label: '第3艦隊 tab', w: 60, h: 32 },
   { name: 'remodel.deck4', screen: '改装', label: '第4艦隊 tab', w: 60, h: 32 },
+  { name: 'remodel.other', screen: '改装', label: '舰队外「他」标签', w: 40, h: 32, optional: true },
   { name: 'remodel.ship1', screen: '改装', label: '第1号位舰娘', w: 160, h: 42 },
   { name: 'remodel.ship2', screen: '改装', label: '第2号位舰娘', w: 160, h: 42 },
   { name: 'remodel.ship3', screen: '改装', label: '第3号位舰娘', w: 160, h: 42 },

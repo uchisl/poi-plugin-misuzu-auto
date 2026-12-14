@@ -499,8 +499,6 @@ function planNextAction(cfg = {}, override) {
   const byId = new Map(all.map(s => [s.id, s]))
   const cat = normalizeCategory(cfg.category)
   const scope = cfg.scope || 'queue'
-  const workingDeck = Math.max(1, Math.min(4, Number(cfg.workingDeck) || 1))
-  const autoComposeTarget = Boolean(cfg.autoComposeTarget)
 
   let candidates = []
   if (scope === 'queue') {
@@ -524,7 +522,7 @@ function planNextAction(cfg = {}, override) {
       ships: all,
       category: cat,
       lockedOnly: cfg.lockedTargetsOnly !== false,
-      inFleetOnly: !autoComposeTarget,
+      inFleetOnly: false,
       excludeSailing: true,
       excludeDocked: true,
       sortBy: 'fleet',
@@ -550,19 +548,8 @@ function planNextAction(cfg = {}, override) {
     return { ok: false, reason: '没有满足安全条件的可消耗素材舰' }
   }
 
-  // Prefer targets already sitting in an idle fleet when auto-compose isn't needed.
-  const ordered = eligibleTargets.slice().sort((a, b) => {
-    const ia = a.deckId > 0 ? 0 : 1
-    const ib = b.deckId > 0 ? 0 : 1
-    return ia - ib
-  })
-
   let lastReason = ''
-  for (const target of ordered) {
-    if (target.deckId <= 0 && !autoComposeTarget) {
-      lastReason = `${target.name} 不在编队中（请编入第 1–4 舰队或开启自动编入）`
-      continue
-    }
+  for (const target of eligibleTargets) {
     const batch = pickFodderBatch(target, fodderPool, {
       category: cat,
       onlyCategoryFodder: Boolean(cfg.onlyCategoryFodder),
@@ -581,8 +568,6 @@ function planNextAction(cfg = {}, override) {
       rawSum: batch.rawSum,
       totalGain: batch.totalGain,
       category: cat,
-      needsCompose: target.deckId <= 0,
-      workingDeck,
     }
   }
 
