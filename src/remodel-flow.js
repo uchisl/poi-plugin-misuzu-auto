@@ -456,14 +456,20 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
 
   const inv = equipment.inventory({ forDeck: 0 })
   const selected = inv.find(item => item.instanceId === slotPlan.instanceId)
-  if (!selected || !selected.available || selected.masterId !== slotPlan.masterId) {
+  // `forDeck: 0` counts every fleet, so a teammate's item reads as unavailable.  The planner is
+  // allowed to take one when that teammate's own target loadout no longer needs it, and it names
+  // the donor in `fromShip` — honour exactly that, nothing wider.
+  const fromTeammate = Boolean(selected) && Number(slotPlan.fromShip) > 0 &&
+    Number(selected.holder) === Number(slotPlan.fromShip) &&
+    Array.isArray(options.deckMembers) && options.deckMembers.map(Number).includes(Number(selected.holder))
+  if (!selected || (!selected.available && !fromTeammate) || selected.masterId !== slotPlan.masterId) {
     return { ok: false, reason: '目标装备已被舰队占用或不可用，停止换装' }
   }
   const useDeprive = selected.holder > 0
   if (useDeprive && !caps.canDeprive) {
     return {
       ok: false,
-      reason: `装备「${slotPlan.name || slotPlan.masterId}」目前在闲置舰娘 #${slotPlan.fromShip} 身上，需要校准 remodel.showEquipped 和 remodel.depriveConfirm`,
+      reason: `装备「${slotPlan.name || slotPlan.masterId}」目前在${fromTeammate ? '同队舰娘' : '闲置舰娘'} #${slotPlan.fromShip} 身上，需要校准 remodel.showEquipped 和 remodel.depriveConfirm`,
     }
   }
 

@@ -122,7 +122,8 @@ test('prefers warehouse items over idle-ship items and never double-claims', () 
   assert.ok([202, 203].includes(inst2), 'warehouse item picked first')
 })
 
-test('never strips a teammate even if forDeck lists it as available', () => {
+test('a teammate whose loadout is left untouched keeps its equipment', () => {
+  // `null` means "leave this ship alone", so the drum stays on it and cannot be taken.
   const input = {
     ships: [10, 20], desiredEquips: [null, [75]],
     shipLookup: id => makeShip(id, '霞改二', [-1]),
@@ -131,6 +132,47 @@ test('never strips a teammate even if forDeck lists it as available', () => {
   assert.strictEqual(equipPlan.planDeckLoadout(input).missingCount, 1)
   input.inventory.push(makeInv(202, 75, 'ドラム缶', 30, { holder: 99 }))
   assert.strictEqual(equipPlan.planDeckLoadout(input).steps[0].slots[0].instanceId, 202)
+})
+
+test('a teammate gives up equipment its own new loadout no longer uses', () => {
+  // The only FuMO25 sits on 武蔵 while the plan wants it on 妙高.  武蔵's own loadout asks for a
+  // different radar, so the copy is free to move — refusing it made the slot report "missing".
+  const musashi = makeShip(10, '武蔵改二', [201, -1, -1])
+  const myoko = makeShip(20, '妙高改二', [-1, -1, -1])
+  const equipsMap = { 201: { api_id: 201, api_slotitem_id: 500, api_level: 0 } }
+  const inventory = [
+    makeInv(201, 500, 'FuMO25 レーダー', 12, { holder: 10 }),
+    makeInv(202, 501, '22号対水上電探改四', 12, { holder: 0 }),
+  ]
+  const plan = equipPlan.planDeckLoadout({
+    ships: [10, 20, 0, 0, 0, 0],
+    desiredEquips: [[501], [500]],
+    shipLookup: id => (id === 10 ? musashi : id === 20 ? myoko : null),
+    inventory,
+    equipsMap,
+  })
+  assert.strictEqual(plan.missingCount, 0, 'the teammate is a legal donor')
+  assert.strictEqual(plan.steps[0].slots[0].instanceId, 202, '武蔵 gets the warehouse radar')
+  const take = plan.steps[1].slots[0]
+  assert.strictEqual(take.action, 'equip')
+  assert.strictEqual(take.instanceId, 201)
+  assert.strictEqual(take.fromShip, 10, 'the donor is named, so the executor can strip it')
+})
+
+test('a teammate keeps a copy its own loadout still needs, even in another slot', () => {
+  // 武蔵 still wants its FuMO25 (moving it to slot 2), so 妙高 may not take the only copy.
+  const musashi = makeShip(10, '武蔵改二', [201, -1, -1])
+  const myoko = makeShip(20, '妙高改二', [-1, -1, -1])
+  const equipsMap = { 201: { api_id: 201, api_slotitem_id: 500, api_level: 0 } }
+  const plan = equipPlan.planDeckLoadout({
+    ships: [10, 20, 0, 0, 0, 0],
+    desiredEquips: [[0, 500], [500]],
+    shipLookup: id => (id === 10 ? musashi : id === 20 ? myoko : null),
+    inventory: [makeInv(201, 500, 'FuMO25 レーダー', 12, { holder: 10 })],
+    equipsMap,
+  })
+  assert.strictEqual(plan.missingCount, 1)
+  assert.strictEqual(plan.steps[1].slots[0].action, 'missing')
 })
 
 test('reports missing equipment when inventory is exhausted or on another active fleet', () => {

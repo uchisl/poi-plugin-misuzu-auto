@@ -303,6 +303,33 @@ function planDeckLoadout(input) {
     preEvaluated.push({ slotIndex, shipId, ship, managed: true, current, desired, normalCount, exactMatch })
   }
 
+  // A teammate is not a wall.  What it still needs for its own target loadout is off limits; the
+  // rest is free to move, because the same pass will take it out of that slot anyway.  Refusing
+  // every teammate made a one-copy radar unusable: 武蔵 held the only FuMO25 while the plan wanted
+  // it on 妙高, so the slot reported 「缺少可用装备」 even though the item was right there.
+  //
+  // Reserved = the instances a deck member still needs, by master id, counting the copies it keeps
+  // in place (`claimed`).  A ship whose loadout is not being touched keeps everything.
+  const untouched = new Set(preEvaluated.filter(p => !p.managed && p.shipId).map(p => Number(p.shipId)))
+  const reserved = new Set()
+  for (const item of preEvaluated) {
+    if (!item.managed) continue
+    const need = new Map()
+    for (const want of item.desired) {
+      if (want && want.masterId) need.set(want.masterId, (need.get(want.masterId) || 0) + 1)
+    }
+    for (const cur of item.current) {
+      if (!cur.instanceId || !need.get(cur.masterId) || !claimed.has(cur.instanceId)) continue
+      need.set(cur.masterId, need.get(cur.masterId) - 1)
+    }
+    for (const cur of item.current) {
+      const left = need.get(cur.masterId) || 0
+      if (!cur.instanceId || left <= 0 || claimed.has(cur.instanceId)) continue
+      reserved.add(cur.instanceId)
+      need.set(cur.masterId, left - 1)
+    }
+  }
+
   for (const item of preEvaluated) {
     if (!item.managed) continue
     if (item.exactMatch) {
@@ -366,9 +393,13 @@ function planDeckLoadout(input) {
       const candidates = inventory.filter(inv => {
         if (claimed.has(inv.instanceId)) return false
         if (slot === 6 && (inv.masterId !== want.masterId || inv.holder === item.shipId || !equipment.canMountExpansion(item.ship, inv))) return false
-        // forDeck inventory also marks teammates available. Never use them as donors,
-        // including ships with no managed loadout and equipment in expansion slots.
-        if (inv.holder !== item.shipId && deckMembers.has(Number(inv.holder))) return false
+        // forDeck inventory also marks teammates available.  A teammate may give up an item only
+        // when its own target loadout does not need it (`reserved`), and only while it is being
+        // re-equipped at all (`untouched` keeps everything).  Taking a needed item would leave the
+        // teammate short, which is the failure this guard exists for — not the act of sharing.
+        if (inv.holder !== item.shipId && deckMembers.has(Number(inv.holder))) {
+          if (untouched.has(Number(inv.holder)) || reserved.has(inv.instanceId)) return false
+        }
         if (want.instanceId && options.byInstance && inv.instanceId === want.instanceId) {
           return inv.holder === 0 || inv.holder === item.shipId || (options.allowStripIdle && inv.available)
         }
@@ -383,8 +414,8 @@ function planDeckLoadout(input) {
           const eb = b.instanceId === want.instanceId ? 0 : 1
           if (ea !== eb) return ea - eb
         }
-        const ha = a.holder === 0 ? 0 : a.holder === item.shipId ? 1 : 2
-        const hb = b.holder === 0 ? 0 : b.holder === item.shipId ? 1 : 2
+        const ha = a.holder === 0 ? 0 : a.holder === item.shipId ? 1 : deckMembers.has(Number(a.holder)) ? 3 : 2
+        const hb = b.holder === 0 ? 0 : b.holder === item.shipId ? 1 : deckMembers.has(Number(b.holder)) ? 3 : 2
         if (ha !== hb) return ha - hb
         return (b.level || 0) - (a.level || 0) || (b.alv || 0) - (a.alv || 0) || a.instanceId - b.instanceId
       })
