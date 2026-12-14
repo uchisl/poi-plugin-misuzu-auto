@@ -100,7 +100,10 @@ function buildPlan(input) {
     // `api_ship` pads an empty slot with -1, so "filled" is `> 0`, not "truthy".
     const rosterId = Number(ships[i]) > 0 ? Number(ships[i]) : 0
     if (!rosterId) continue
-    const list = (Array.isArray(equips[i]) ? equips[i] : []).map(n => Number(n) || 0)
+    const slots = Array.isArray(equips[i]) ? equips[i] : []
+    const list = slots.map(n => Number(n && typeof n === 'object' ? n.masterId : n) || 0)
+    const instances = slots.map(n => Number(n && n.instanceId) || 0)
+    // Only the automatic loadout passes physical ids. Manual filters still show same-name copies.
     while (list.length < 7) list.push(0)
     out.push({
       rosterId,
@@ -108,6 +111,7 @@ function buildPlan(input) {
       name: String(nameOf(rosterId) || ''),
       slot: out.length + 1,
       equips: list.slice(0, 7),
+      ...(instances.some(Boolean) ? { equipInstances: instances.slice(0, 7) } : {}),
     })
   }
   return out

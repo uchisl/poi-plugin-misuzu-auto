@@ -147,7 +147,31 @@ function canMount(equipTypeMap, equipType) {
   return Number(equipTypeMap[Number(equipType)] || 0) === 1
 }
 
+// POI: 0 = locked, -1 = opened and empty, positive = a physical item.
+function expansionOpen(ship) {
+  const id = ship && ship.api_slot_ex
+  return Number.isSafeInteger(id) && (id === -1 || id > 0)
+}
+
+let expansionRules
+function canMountExpansion(ship, item) {
+  if (!expansionOpen(ship)) return false
+  if (expansionRules === undefined) {
+    try {
+      const path = require('path')
+      expansionRules = require(path.join(process.env.APPDATA, 'poi/plugins/node_modules/poi-plugin-brainoff/src/data/portLoader')).canEquipExSlotMaster
+    } catch (_) { expansionRules = null }
+  }
+  // The actual expansion picker must still return the exact instance before confirmation.
+  if (!expansionRules) return true
+  return expansionRules({
+    masterId: ship.api_ship_id, stype: ship.api_stype, ctype: ship.api_ctype,
+  }, { id: item.masterId, type2: item.equipType, lv: item.level || 0 })
+}
+
 module.exports = {
+  expansionOpen,
+  canMountExpansion,
   EQUIP_TYPE,
   DRUM_MASTER_ID,
   typeIndexOf,

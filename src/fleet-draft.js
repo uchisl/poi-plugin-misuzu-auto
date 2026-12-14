@@ -33,7 +33,7 @@ class FleetDraftStore {
     for (let i = 0; i < 6; i += 1) ships[i] = Math.max(0, Number((draft.ships || [])[i]) || 0)
     const equips = Array.from({ length: 6 }, (_, i) => {
       const list = (draft.equips || [])[i]
-      return Array.isArray(list) ? list.map(n => Math.max(0, Number(n) || 0)).filter(Boolean) : []
+      return Array.isArray(list) ? list.map(n => Math.max(0, Number(n) || 0)) : []
     })
     const entry = { ships, equips, source: String(draft.source || ''), at: Date.now() }
     this.byDeck[id] = entry

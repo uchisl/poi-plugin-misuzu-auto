@@ -122,6 +122,17 @@ test('prefers warehouse items over idle-ship items and never double-claims', () 
   assert.ok([202, 203].includes(inst2), 'warehouse item picked first')
 })
 
+test('never strips a teammate even if forDeck lists it as available', () => {
+  const input = {
+    ships: [10, 20], desiredEquips: [null, [75]],
+    shipLookup: id => makeShip(id, '霞改二', [-1]),
+    inventory: [makeInv(201, 75, 'ドラム缶', 30, { holder: 10, level: 10 })],
+  }
+  assert.strictEqual(equipPlan.planDeckLoadout(input).missingCount, 1)
+  input.inventory.push(makeInv(202, 75, 'ドラム缶', 30, { holder: 99 }))
+  assert.strictEqual(equipPlan.planDeckLoadout(input).steps[0].slots[0].instanceId, 202)
+})
+
 test('reports missing equipment when inventory is exhausted or on another active fleet', () => {
   const s1 = makeShip(10, '吹雪改二', [-1, -1, -1])
   const inventory = [

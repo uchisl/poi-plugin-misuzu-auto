@@ -753,6 +753,7 @@ async function settleBattle(deckId, options = {}) {
       // eslint-disable-next-line no-await-in-loop
       const verdict = sortiePlan.decideNightFight({
         policy: options.policy,
+        boss: bossWatch.bossHere(),
         // The per-node plan has to travel with the call.  `decideNightFight` reads
         // `policy.nodes || options.nodes`, and `policy` arrives as the string 'perNode', which
         // normalises to `{ mode: 'perNode' }` — no `nodes` on it.  Leaving `options.nodes` out
@@ -1163,6 +1164,19 @@ async function playNode(deckId, options = {}) {
     }
   }
 
+  // Resolve after the compass and resource cells, including fleets too small to
+  // show a formation prompt. Keep this battle's choice through the night prompt.
+  if (options.tactics) {
+    const point = branchPoint.position()
+    options = require('./quest-tactics').forBattle(
+      options, point?.cell, bossWatch.bossHere(), poi.getStore('fcd.map'),
+    )
+    const rule = options.nodes[(Number(options.node) || 1) - 1]
+    const label = rule.letter || '未识别节点 #' + (point?.cell || '?') + '（使用默认策略）'
+    log.info('[brainoff] ' + options.tactics.map + ' ' + label + ' · ' +
+      sortieUi.FORMATIONS[rule.formation] + (rule.night ? ' · 进夜战' : ' · 不进夜战'))
+  }
+
   if (next.state === 'formation') {
     // Let the fade finish, then confirm it is still there before pressing — a single reading
     // once put the press four seconds after the sortie began, while the screen was still
@@ -1177,7 +1191,7 @@ async function playNode(deckId, options = {}) {
       const nodeNumber = Number(options.node) || 1
       const formationId = sortiePlan.formationForNode(options, nodeNumber)
       const spot = sortieUi.SORTIE_UI.formations[formationId] || sortieUi.SORTIE_UI.formations[1]
-      const name = (sortieUi.FORMATION_NAMES && sortieUi.FORMATION_NAMES[formationId]) || `阵型 ${formationId}`
+      const name = sortieUi.FORMATIONS[formationId] || `阵型 ${formationId}`
       // 拉烟 is only offered on this screen, so it has to be pressed before the formation closes it.
       if (sortiePlan.smokeForNode(options, nodeNumber)) {
         // eslint-disable-next-line no-await-in-loop
@@ -1227,7 +1241,7 @@ async function runSortie(options = {}) {
 
   // `let`, because fleet rotation may move to another deck before the run begins.
   let deckId = Number(options.fleetId) || 1
-  const guardOn = (live.safety || {}).guardTaiha !== false
+  const guardOn = options.questChain || (live.safety || {}).guardTaiha !== false
   // Resource farming is the only caller allowed to say this.  It still sails the first node of the
   // map; what it skips is the ordinary "大破 means retreat at the 進撃/撤退 prompt" rule, because the
   // reward is on the road after that prompt rather than in the next battle.
@@ -1296,7 +1310,7 @@ async function runSortie(options = {}) {
   // A single entry still counts when it carries a preset: that entry is what rebuilds the
   // fleet, so it has to go through the rotation path rather than the plain one-fleet path.
   const rotationEntries = rotation.rotationEntries(sortieCfg)
-  const rotationOn = rotationEntries.length > 1 || (rotationEntries.length === 1 && Boolean(rotationEntries[0].preset))
+  const rotationOn = !options.questChain && (rotationEntries.length > 1 || (rotationEntries.length === 1 && Boolean(rotationEntries[0].preset)))
   if (rotationOn) {
     const picked = await rotation.pickFleet(sortieCfg, {
       manual: Boolean(options.manual),
@@ -1425,6 +1439,7 @@ async function runSortie(options = {}) {
         node,
         nodes: runNodes,
         policy: runPolicy,
+        tactics: options.tactics,
         // 2-4 forces smoke and both resource maps force 単縦陣 from their own settings; without
         // forwarding these overrides the ordinary per-node plan would quietly win again.
         smoke: options.smoke,
@@ -1434,6 +1449,8 @@ async function runSortie(options = {}) {
       trail.push({
         node,
         entry: battle.entry,
+        boss: battle.boss,
+        rank: battle.rank,
         outcome: battle.outcome,
         battlePackets: battle.packets.battle,
         resultPackets: battle.packets.result,
@@ -1523,7 +1540,7 @@ async function runSortie(options = {}) {
       // 打完指定场次就撤退.  Checked after the drop (a wanted ship is the better reason to stop)
       // and before the ordinary decision, because this is the player asking for exactly N fights:
       // pressing 進撃 here would spend one more node than they allowed.
-      const retreatAfter = Number(sortieCfg.retreatAfterNode) || 0
+      const retreatAfter = options.questChain ? 0 : Number(sortieCfg.retreatAfterNode) || 0
       if (retreatAfter > 0 && node >= retreatAfter) {
         log.info(`第 ${node} 点后撤退：已打完设定的 ${retreatAfter} 场`)
         await tap(sortieUi.SORTIE_UI.retreat, '「撤退」')

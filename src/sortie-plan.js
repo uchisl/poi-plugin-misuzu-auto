@@ -133,6 +133,9 @@ function decideNightFight(options = {}) {
     return { action: 'noNight', reason: '未设置夜战策略，默认不进夜战' }
   }
 
+  if (policy.mode === 'bossOnly') {
+    return options.boss ? { action: 'night', reason: '任务 Boss 夜战' } : { action: 'noNight', reason: '任务道中不夜战' }
+  }
   if (policy.mode === 'never') return { action: 'noNight', reason: '策略：不夜战' }
   if (policy.mode === 'sparkle') return { action: 'night', reason: '刷闪策略：进夜战（多一次 S 胜/MVP）' }
 

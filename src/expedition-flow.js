@@ -1163,6 +1163,31 @@ async function finishAtPort(options = {}) {
   return { taps: cleared.taps || 0 }
 }
 
+// The sidebar 母港 overlaps 補給 on the port. The legacy port.home calibration
+// can even contain a crop of 補給 itself. Match the vertical label independently.
+let sidebarPatch
+function hasSidebarHome(frame) {
+  if (!sidebarPatch) {
+    const file = path.join(__dirname, '..', 'assets', 'templates', 'sidebar-home.png')
+    sidebarPatch = visionPng.decode(fs.readFileSync(file))
+  }
+  const region = visionPng.crop(frame, 76, 332, 68, 104)
+  return visionMatch.match(region, sidebarPatch, { threshold: 0.86, maxResults: 1 }).length > 0
+}
+
+async function sidebarHomeShowing() {
+  await bridge.hoverAway().catch(() => {})
+  return hasSidebarHome(await uiAnchors.grabFrame(bridge))
+}
+
+async function waitForVisiblePort() {
+  for (let i = 0; i < 5; i += 1) {
+    await pacing.pause(i ? 500 : 1400)
+    if (await portIsShowing().catch(() => false)) return true
+  }
+  return false
+}
+
 /**
  * Make sure the game is back on the port.
  *
@@ -1171,10 +1196,20 @@ async function finishAtPort(options = {}) {
  * flow started wandering into random screens after every returning fleet.
  *
  * @param {number} [maxSteps]
- * @param {{manual?: boolean}} [options] `manual` reaches the press itself — see `uiAnchors.click`.
+ * @param {{manual?: boolean, verifiedOnly?: boolean}} [options] `manual` reaches the press itself — see `uiAnchors.click`.
  * @returns {Promise<{ok: boolean, via?: string}>}
  */
 async function returnToPort(maxSteps = 3, options = {}) {
+  // Supply does not announce itself via API. Check its sidebar before trusting
+  // the previous port/quest signal or attempting any report dismissal.
+  if (options.verifiedOnly && await sidebarHomeShowing().catch(() => false)) {
+    await bridge.clickGameDirect(107, 386, { source: '侧栏「母港」', force: true, manual: options.manual })
+    await bridge.hoverAway().catch(() => {})
+    const ok = await waitForVisiblePort()
+    if (!ok) return { ok: false, via: 'sidebar', reason: '侧栏返回后未确认母港' }
+    await finishAtPort()
+    return { ok: true, via: 'sidebar' }
+  }
   if (await portIsShowing()) {
     log.info('已在母港')
     await finishAtPort()
@@ -1194,12 +1229,22 @@ async function returnToPort(maxSteps = 3, options = {}) {
   // through to the generic 「母港」 press below.
   if (apiScreen().screen === 'quest') {
     await bridge.clickGameDirect(100, 695, { source: '任务页「母港」', force: true }).catch(() => {})
-    await pacing.pause(1500)
-    if (await portIsShowing()) {
+    if (await waitForVisiblePort()) {
       log.info('从任务页返回母港')
       await finishAtPort()
       return { ok: true, via: 'quest home' }
     }
+  }
+
+  if (options.verifiedOnly) {
+    if ((await resultScreenShowing().catch(() => ({ ok: false }))).ok) {
+      await tapPortBlank({ source: '清除远征报告' })
+      if (await waitForVisiblePort()) {
+        await finishAtPort()
+        return { ok: true, via: 'report' }
+      }
+    }
+    return { ok: false, reason: '未识别到母港或侧栏返回按钮' }
   }
 
   // 1) an overlay (the expedition report) — tap it away, but only while it is there
@@ -1968,6 +2013,9 @@ module.exports = {
   portIsShowing,
   resultScreenShowing,
   returnToPort,
+  hasSidebarHome,
+  sidebarHomeShowing,
+  waitForVisiblePort,
   isBusy,
   settleAtPort,
   finishAtPort,

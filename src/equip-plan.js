@@ -234,6 +234,7 @@ function planDeckLoadout(input) {
   const equipsMap = input.equipsMap || {}
   const options = { allowStripIdle: true, byInstance: false, ...(input.options || {}) }
 
+  const deckMembers = new Set(ships.map(Number).filter(id => id > 0))
   const claimed = new Set()
   const warnings = []
   const steps = []
@@ -259,6 +260,25 @@ function planDeckLoadout(input) {
       normalizeDesiredEquips(rawDesired, current.length, { byInstance: options.byInstance }),
       equipsMap,
     )
+    const normalCount = current.length
+    // Slot 6 of a saved plan always maps to the separate expansion picker (-1).
+    // No target means leave the expansion alone, including for older presets.
+    if (ship.api_slot_ex > 0) claimed.add(ship.api_slot_ex)
+    if (rawDesired[6]) {
+      // An expansion-only edit must not empty the ordinary slots on a newly selected ship.
+      if (!rawDesired.slice(0, 6).some(Boolean)) {
+        for (const cur of current) desired[cur.slot] = { ...cur }
+      }
+      if (equipment.expansionOpen(ship)) {
+        const ex = resolveMasterIds(normalizeDesiredEquips([rawDesired[6]], 1, options), equipsMap)[0]
+        if (ex.masterId) {
+          const instanceId = Math.max(0, ship.api_slot_ex)
+          const masterId = Number(equipsMap[instanceId]?.api_slotitem_id) || 0
+          current.push({ slot: 6, instanceId, masterId })
+          desired.push({ ...ex, slot: 6 })
+        }
+      } else warnings.push('舰娘 #' + shipId + ' 未确认已开孔，跳过补强增设')
+    }
     const exactMatch = current.every((cur, idx) => {
       const want = desired[idx]
       if (!want) return true
@@ -280,7 +300,7 @@ function planDeckLoadout(input) {
         if (matched && cur.instanceId) claimed.add(cur.instanceId)
       }
     }
-    preEvaluated.push({ slotIndex, shipId, ship, managed: true, current, desired, exactMatch })
+    preEvaluated.push({ slotIndex, shipId, ship, managed: true, current, desired, normalCount, exactMatch })
   }
 
   for (const item of preEvaluated) {
@@ -290,11 +310,11 @@ function planDeckLoadout(input) {
         slotIndex: item.slotIndex,
         shipId: item.shipId,
         shipName: item.ship.displayName || item.ship.name || `#${item.shipId}`,
-        slotCount: item.current.length,
+        slotCount: item.normalCount,
         changed: false,
         useUnsetAll: false,
         slots: item.desired.map((want, idx) => ({
-          slot: idx,
+          slot: want.slot,
           action: 'keep',
           masterId: want.masterId,
           instanceId: item.current[idx] ? item.current[idx].instanceId : 0,
@@ -311,13 +331,14 @@ function planDeckLoadout(input) {
     for (let idx = 0; idx < item.current.length; idx += 1) {
       const cur = item.current[idx]
       const want = item.desired[idx]
+      const slot = cur.slot
       if (!want || want.masterId === 0) {
         if (cur.masterId > 0) {
           changeCount += 1
           removeCount += 1
-          slotPlans.push({ slot: idx, action: 'remove', masterId: 0, instanceId: 0, fromShip: 0, name: '（卸下）' })
+          slotPlans.push({ slot, action: 'remove', masterId: 0, instanceId: 0, fromShip: 0, name: '（卸下）' })
         } else {
-          slotPlans.push({ slot: idx, action: 'keep', masterId: 0, instanceId: 0, fromShip: 0, name: '（空）' })
+          slotPlans.push({ slot, action: 'keep', masterId: 0, instanceId: 0, fromShip: 0, name: '（空）' })
         }
         continue
       }
@@ -327,7 +348,7 @@ function planDeckLoadout(input) {
         : cur.masterId === want.masterId
       if (alreadyMatched) {
         slotPlans.push({
-          slot: idx,
+          slot,
           action: 'keep',
           masterId: cur.masterId,
           instanceId: cur.instanceId,
@@ -344,6 +365,10 @@ function planDeckLoadout(input) {
       // 3) currently held by this same ship (other slot) or idle ship if allowStripIdle
       const candidates = inventory.filter(inv => {
         if (claimed.has(inv.instanceId)) return false
+        if (slot === 6 && (inv.masterId !== want.masterId || inv.holder === item.shipId || !equipment.canMountExpansion(item.ship, inv))) return false
+        // forDeck inventory also marks teammates available. Never use them as donors,
+        // including ships with no managed loadout and equipment in expansion slots.
+        if (inv.holder !== item.shipId && deckMembers.has(Number(inv.holder))) return false
         if (want.instanceId && options.byInstance && inv.instanceId === want.instanceId) {
           return inv.holder === 0 || inv.holder === item.shipId || (options.allowStripIdle && inv.available)
         }
@@ -368,14 +393,14 @@ function planDeckLoadout(input) {
       if (!picked) {
         const label = `#${want.masterId}`
         warnings.push(`${item.ship.name || `#${item.shipId}`} 第 ${idx + 1} 槽缺少可用装备 ${label}`)
-        slotPlans.push({ slot: idx, action: 'missing', masterId: want.masterId, instanceId: 0, fromShip: 0, name: label })
+        slotPlans.push({ slot, action: 'missing', masterId: want.masterId, instanceId: 0, fromShip: 0, name: label })
         continue
       }
 
-      if (!canMountItem(item.ship, picked)) {
+      if (slot !== 6 && !canMountItem(item.ship, picked)) {
         warnings.push(`${item.ship.name || `#${item.shipId}`} 无法装备 ${picked.name}`)
         slotPlans.push({
-          slot: idx,
+          slot,
           action: 'missing',
           masterId: want.masterId,
           instanceId: 0,
@@ -388,7 +413,7 @@ function planDeckLoadout(input) {
       claimed.add(picked.instanceId)
       changeCount += 1
       slotPlans.push({
-        slot: idx,
+        slot,
         action: 'equip',
         masterId: picked.masterId,
         instanceId: picked.instanceId,
@@ -410,13 +435,13 @@ function planDeckLoadout(input) {
     // be stripped and then left empty.  Measured with the old rule: a ship whose slot 1 already
     // matched would have lost it, because slot 1 was `keep` while slot 3 was `remove`.
     const keepWithEquip = slotPlans.some(s => s.action === 'keep' && s.instanceId > 0)
-    const useUnsetAll = hasChanges && !keepWithEquip && (removeCount > 0 || changeCount > 1 || hasSameShipSwap)
+    const useUnsetAll = hasChanges && !(item.ship.api_slot_ex > 0) && !keepWithEquip && (removeCount > 0 || changeCount > 1 || hasSameShipSwap)
 
     steps.push({
       slotIndex: item.slotIndex,
       shipId: item.shipId,
       shipName: item.ship.displayName || item.ship.name || `#${item.shipId}`,
-      slotCount: item.current.length,
+      slotCount: item.normalCount,
       changed: hasChanges,
       useUnsetAll,
       slots: slotPlans,

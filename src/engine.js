@@ -515,6 +515,8 @@ class Engine {
                 bucketRepairMinutes: flow.bucketRepairMinutes,
                 minFreeSlots: flow.minFreeSlots,
               })
+            : flow.type === 'questChain'
+              ? await require('./quest-chain').runStep()
             : flow.type === 'quest'
               ? await questFlow.runOne({ maxAccept: flow.maxAccept })
             : flow.type === 'compose'

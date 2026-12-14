@@ -284,6 +284,8 @@ function candidateShips() {
       hp: Number(ship.api_nowhp) || 0,
       maxHp: Number(ship.api_maxhp) || 1,
       api_slot: ship.api_slot || [],
+      api_slot_ex: ship.api_slot_ex,
+      api_ctype: master && master.api_ctype,
       slotUsed: slotIds.length,
       slotCount: Number(ship.api_slotnum) || (ship.api_slot || []).length || 4,
       equipType: typeMaster ? typeMaster.api_equip_type : null,

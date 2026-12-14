@@ -160,6 +160,7 @@ function gameFilterRuntime(payload) {
         name: String(s.name || ''),
         slot: Number(s.slot) || out.length + 1,
         equips: equips,
+        equipInstances: Array.isArray(s.equipInstances) ? s.equipInstances.slice(0, 7) : [],
       })
     }
     return out
@@ -237,7 +238,7 @@ function gameFilterRuntime(payload) {
 
   function slotMemId(slot) {
     if (!slot) return 0
-    return Number(slot.memID || slot.memId || (slot._o && slot._o.api_id) || 0)
+    return Number(slot.memID || slot.memId || slot.api_id || (slot._o && slot._o.api_id) || 0)
   }
 
   function slotMstId(slot) {
@@ -553,6 +554,7 @@ function gameFilterRuntime(payload) {
         var wrappedGen = function () {
           var base = origGen.apply(this, arguments)
           if (state.disposed || !state.enabled || !hasPlan()) return base
+          state.equipMeta = null
           var ctx = equipContext(this)
           if (!ctx || !ctx.targets.length) return base
 
@@ -571,7 +573,7 @@ function gameFilterRuntime(payload) {
           } catch (_e1) {}
           var pool = free.concat(other)
           if (!pool.length) pool = Array.isArray(base) ? base : []
-          if (!pool.length) return base
+          var wantedInstance = Number(ctx.plan.equipInstances[ctx.slotIndex < 0 ? 6 : ctx.slotIndex]) || 0
 
           var out = []
           var seen = {}
@@ -581,6 +583,7 @@ function gameFilterRuntime(payload) {
             var mst = slotMstId(item)
             if (!mst || ctx.targets.indexOf(mst) < 0) continue
             var mem = slotMemId(item)
+            if (wantedInstance && mem !== wantedInstance) continue
             if (mem > 0) {
               if (seen[mem]) continue
               seen[mem] = 1
@@ -593,6 +596,7 @@ function gameFilterRuntime(payload) {
             targets: ctx.targets.length,
             shown: out.length,
           }
+          if (wantedInstance && out.length === 1) state.equipMeta.instanceId = wantedInstance
           // An empty list is the honest answer when nothing matches: showing the whole inventory
           // instead would invite exactly the wrong pick.
           return out
@@ -963,6 +967,7 @@ function gameFilterRuntime(payload) {
   }
 
   function setPlan(next) {
+    state.equipMeta = null
     state.ships = normalizeShips(next && next.ships)
     state.fodderIds = normalizeIds(next && next.fodderIds)
     state.label = String((next && next.label) || '')

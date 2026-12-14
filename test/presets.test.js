@@ -60,6 +60,12 @@ test('export carries ids and names', () => {
 })
 
 console.log('round trip')
+test('expansion stays at index 6 across export and import', () => {
+  const text = fp.toExport({ ex: { ships: [137], equips: [[122, 0, 0, 0, 0, 0, 27]] } })
+  const row = fp.resolve(fp.parse(text), deps).presets.ex.equips[0]
+  assert.strictEqual(row[6], 27)
+  assert(!row[1])
+})
 test('export → parse → resolve restores the preset', () => {
   const text = fp.toExport(presets, {
     shipName: id => (ships.find(s => s.id === id) || {}).name || '',

@@ -36,8 +36,7 @@ function toExport(presets, deps = {}) {
           .map(id => {
             const n = Number(id) || 0
             return n ? { masterId: n, name: equipName(n) || '' } : null
-          })
-          .filter(Boolean),
+          }),
       ),
     }
   }
@@ -124,7 +123,7 @@ function resolve(parsed, deps = {}) {
 
     ;(entry.equips || []).forEach((list, shipIndex) => {
       if (shipIndex >= 6 || !Array.isArray(list)) return
-      for (const item of list) {
+      for (const [slot, item] of list.entries()) {
         let equip = null
         if (item && typeof item === 'object') {
           equip = equipByMasterId(Number(item.masterId)) || (item.name ? equipByName(String(item.name)) : null)
@@ -132,7 +131,7 @@ function resolve(parsed, deps = {}) {
           equip = equipByMasterId(Number(item))
         }
         if (equip) {
-          equips[shipIndex].push(Number(equip.masterId))
+          equips[shipIndex][slot] = Number(equip.masterId)
           stats.equips += 1
         } else if (item) {
           stats.equipsMissing += 1

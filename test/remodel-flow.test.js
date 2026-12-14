@@ -40,6 +40,7 @@ require.cache[poiFile] = {
       if (p === 'info.equips') return mockEquips
       if (p === 'const.$equips') {
         return {
+          129: { api_id: 129, api_name: '熟練見張員', api_type: [0, 0, 39] },
           68: { api_id: 68, api_name: '大発動艇', api_type: [0, 0, 24], api_sortno: 68 },
           75: { api_id: 75, api_name: 'ドラム缶(輸送用)', api_type: [0, 0, 30], api_sortno: 75 },
           2: { api_id: 2, api_name: '12.7cm連装砲', api_type: [0, 0, 1], api_sortno: 2 },
@@ -215,6 +216,59 @@ async function main() {
     assert.strictEqual(res.ok, true)
     assert.strictEqual(res.changed, 1)
     assert.strictEqual(mockShips[10].api_slot[0], 901)
+  })
+
+  await test('locked and unknown expansions receive no clicks, ordinary slots stay untouched', async () => {
+    mockFleets = [{ api_id: 2, api_ship: [10] }]
+    mockShips = { 10: { api_id: 10, api_ship_id: 100, api_slotnum: 3, api_slot: [901, -1, -1] } }
+    mockEquips = { 901: { api_id: 901, api_slotitem_id: 75 }, 902: { api_id: 902, api_slotitem_id: 129 } }
+    for (const flag of [0, undefined, null, -2, '-1']) {
+      mockShips[10].api_slot_ex = flag
+      clicks.length = 0
+      const result = await remodelFlow.applyDeckEquipment(2, [[0, 0, 0, 0, 0, 0, 129]])
+      assert.strictEqual(result.changed, 0)
+      assert.strictEqual(clicks.length, 0)
+    }
+  })
+
+  await test('only the verified open expansion and assigned physical copy are clicked', async () => {
+    const filter = require('../src/game-filter')
+    const anchors = require('../src/ui-anchors')
+    const original = { ...filter }
+    const grab = anchors.grabFrame
+    const frame = { width: 1200, height: 720, data: Buffer.alloc(1200 * 720 * 4, 255) }
+    mockShips[10].api_slot_ex = -1
+    const apply = () => remodelFlow.applyDeckEquipment(2, [[0, 0, 0, 0, 0, 0, 129]])
+    try {
+      filter.beginForApply = async (_id, _ships, allocated) => {
+        assert.strictEqual(allocated[0][6].instanceId, 902)
+        return true
+      }
+      filter.endApply = async () => {}
+      anchors.grabFrame = async () => frame
+      clicks.length = 0
+      assert.strictEqual((await apply()).ok, false)
+      assert(!clicks.some(c => c.gx === 1132))
+      for (let x = -23; x <= 23; x++) for (let y = -23; y <= 23; y++) {
+        if (Math.abs(Math.hypot(x, y) - 22) < 1.5) frame.data[(1200 * (480 + y) + 1132 + x) * 4 + 2] = 80
+      }
+      const meta = { memShipId: 10, slotIndex: -1, shown: 1, instanceId: 903 }
+      filter.status = async () => ({ ok: true, equipMeta: meta })
+      assert.strictEqual((await apply()).ok, false)
+      assert(!clicks.some(c => c.source === '确认装備'))
+      meta.instanceId = 902
+      for (const flag of [-1, 910]) {
+        mockShips[10].api_slot_ex = flag
+        responses.push(() => { mockShips[10].api_slot_ex = 902 })
+        const result = await apply()
+        assert.strictEqual(result.ok, true, result.reason)
+        assert.strictEqual(mockShips[10].api_slot_ex, 902)
+        assert.strictEqual(mockShips[10].api_slot[0], 901)
+      }
+    } finally {
+      Object.assign(filter, original)
+      anchors.grabFrame = grab
+    }
   })
 
   console.log('wiring checks')

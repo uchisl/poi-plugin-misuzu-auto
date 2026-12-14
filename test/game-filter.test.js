@@ -411,6 +411,22 @@ test('the equipment list keeps only the items that slot needs', () => {
     )
     const status = page.window.__kanauto_filter.status()
     assert.deepStrictEqual(status.equipMeta, { memShipId: 77, slotIndex: 0, targets: 1, shown: 1 })
+
+    // All three have the right name. The first is on a teammate, the third is allocated.
+    items[1].api_slotitem_id = 10
+    const allocated = gameFilter.buildPlan({ ships: [77], equips: [[{ masterId: 10, instanceId: 3 }]] })
+    page.window.__kanauto_filter.setPlan({ enabled: true, ships: allocated })
+    assert.deepStrictEqual(task._genFilterAndSortSlotItems(0).map(r => r.api_id), [3])
+    assert.strictEqual(page.window.__kanauto_filter.status().equipMeta.instanceId, 3)
+    items.pop()
+    assert.deepStrictEqual(task._genFilterAndSortSlotItems(0), [])
+    assert.strictEqual(page.window.__kanauto_filter.status().equipMeta.shown, 0)
+    const ex = []
+    ex[6] = { masterId: 10, instanceId: 2 }
+    page.window.__kanauto_filter.setPlan({ enabled: true, ships: gameFilter.buildPlan({ ships: [77], equips: [ex] }) })
+    task.initialize(77, -1)
+    assert.deepStrictEqual(task._genFilterAndSortSlotItems(0).map(r => r.api_id), [2])
+    assert.strictEqual(page.window.__kanauto_filter.status().equipMeta.slotIndex, -1)
   } finally {
     global.window = previousWindow
     global.document = previousDocument
@@ -627,10 +643,11 @@ test('the equipment picker is row 1 of page 1 when the filter is up', () => {
   const slot = src.slice(src.indexOf('const attempt = async index =>'), src.indexOf('let targetIndex = target'))
   assert.match(slot, /equipMeta/, 'it asks the page what it actually filtered')
   assert.match(slot, /meta\.memShipId === Number\(ship\.id\)/, 'for this ship')
-  assert.match(slot, /meta\.slotIndex === slotIndex/, 'and this slot')
+  assert.match(slot, /meta\.slotIndex === \(expansion \? -1 : slotIndex\)/, 'normal or expansion slot')
+  assert.match(slot, /meta\.instanceId === slotPlan\.instanceId/, 'exact physical item')
   assert.match(slot, /rowInPage = 0/, 'then row 1')
   assert.match(slot, /if \(!filtered\) \{[\s\S]*setShowEquipped/, 'the 他艦装備中 toggle only on the old path')
-  assert.match(src, /beginForApply\(id, ships, desiredEquips\)/, 'the loadout goes up first')
+  assert.match(src, /beginForApply\(id, ships, allocated\)/, 'the loadout goes up first')
 })
 
 test('endApply with nothing held is a no-op', async () => {

@@ -216,6 +216,12 @@ function forget() {
   seen.clear()
 }
 
+// A generic quest tick must not immediately undo the chain's low-rate decision.
+const deferred = new Set()
+function acceptanceSkips(text) {
+  return [...parseQuestNumbers(text), ...deferred]
+}
+
 /**
  * Throw the whole quest cache away, timestamp included.
  *
@@ -226,6 +232,7 @@ function forget() {
  * and their age looked fresh.
  */
 function resetCache() {
+  deferred.clear()
   seen.clear()
   fetchedAt = 0
 }
@@ -340,6 +347,8 @@ module.exports = {
   USABLE_CATEGORIES,
   preferredCategories,
   parseQuestNumbers,
+  acceptanceSkips,
+  deferAcceptance: no => deferred.add(Number(no)),
   label,
   typeName,
   categoryName,

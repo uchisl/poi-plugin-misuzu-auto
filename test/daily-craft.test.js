@@ -91,7 +91,7 @@ stub('quest-flow.js', {
     leaveCalls += 1
     global.__questOpen = false
   },
-  screenOpen: () => Boolean(global.__questOpen),
+  currentBoard: async () => global.__questOpen ? { ok: true, quests: global.__tabQuests } : null,
   locate: () => ({ tab: 'daily' }),
   readTab: async () => ({
     ok: true,

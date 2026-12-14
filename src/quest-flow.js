@@ -69,6 +69,14 @@ let lastList = null
 /** When the screen was last left, so `screenOpen()` can tell "listed" from "still listed". */
 let leftAt = 0
 
+// A questlist update changes the rows, but does not reopen the entry artwork.
+let artworkDismissed = false
+let selectedTab = null
+function resetVisit() {
+  artworkDismissed = false
+  selectedTab = null
+}
+
 /**
  * Is the 任務 screen up right now, with a list we can act on?
  *
@@ -81,8 +89,13 @@ let leftAt = 0
  *
  * @returns {boolean}
  */
-function screenOpen() {
-  return Boolean(lastList && lastList.quests && lastList.quests.length && lastList.at > leftAt)
+async function screenOpen() {
+  if (!lastList || !lastList.quests.length || lastList.at <= leftAt) return false
+  const flow = require('./expedition-flow')
+  if (flow.apiScreen().screen !== 'quest') return false
+  if (await flow.sidebarHomeShowing().catch(() => true)) return false
+  if (await flow.portIsShowing().catch(() => true)) return false
+  return flow.apiScreen().screen === 'quest'
 }
 
 /**
@@ -105,6 +118,11 @@ function installQuestWatcher() {
   installQuestWatcher.done = true
   poi.onResponse(detail => {
     if (!detail || !detail.path) return
+    if (detail.path.endsWith('api_port/port')) {
+      resetVisit()
+      lastList = null
+      return
+    }
     if (!detail.path.endsWith('api_get_member/questlist')) return
     const body = detail.body || {}
     const list = Array.isArray(body.api_list) ? body.api_list : []
@@ -142,7 +160,7 @@ async function openQuestScreen() {
   let atPort = await require('./sortie-flow').portIsShowing().catch(() => false)
   for (let attempt = 0; attempt < 3 && !atPort; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
-    await require('./expedition-flow').returnToPort().catch(() => ({ ok: false }))
+    await require('./expedition-flow').returnToPort(1, { verifiedOnly: true }).catch(() => ({ ok: false }))
     // eslint-disable-next-line no-await-in-loop
     await pacing.pause(1200 + attempt * 800)
     // eslint-disable-next-line no-await-in-loop
@@ -169,15 +187,14 @@ async function openQuestScreen() {
     await pacing.pause(600)
   }
 
+  beginQuestVisit()
   let pressedAt = 0
   for (let attempt = 0; attempt < 3; attempt += 1) {
     // Before pressing again, check whether the previous press in fact worked.  A retry is aimed at the
     // port's 任務 button; with the quest screen already up, that coordinate is the middle of the list.
     if (attempt > 0 && lastList && lastList.at >= pressedAt) {
-      // eslint-disable-next-line no-await-in-loop
-      await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
-      // eslint-disable-next-line no-await-in-loop
-      await sleep(questUi.QUEST_DISMISS_MS)
+      if (!(await screenOpen())) return { ok: false, reason: '任务页已切换' }
+      await dismissArtworkIfCovering()
       return { ok: true, listed: true }
     }
 
@@ -186,6 +203,12 @@ async function openQuestScreen() {
     // eslint-disable-next-line no-await-in-loop
     await pacing.pause(attempt === 0 ? 400 : 1200)
     // eslint-disable-next-line no-await-in-loop
+    if (lastList && lastList.at >= before) {
+      if (!(await screenOpen())) return { ok: false, reason: '任务页已切换' }
+      await dismissArtworkIfCovering()
+      return { ok: true, listed: true }
+    }
+    if (!(await expedition.portIsShowing().catch(() => false))) return { ok: false, reason: '母港已切换，未点任务入口' }
     await tap(questUi.QUEST_ENTRY, `母港「任務」 ${attempt + 1}/3`)
 
     // Wait for the screen to announce itself.  The packet is the proof: a press that was swallowed
@@ -209,12 +232,8 @@ async function openQuestScreen() {
       // further that could be waited on: switching tabs sends no packet at all.
       // eslint-disable-next-line no-await-in-loop
       await pacing.pause(questUi.QUEST_SETTLE_MS)
-      // eslint-disable-next-line no-await-in-loop
-      await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
-      // eslint-disable-next-line no-await-in-loop
-      await sleep(questUi.QUEST_DISMISS_MS)
-      // eslint-disable-next-line no-await-in-loop
-      await pacing.pause(questUi.QUEST_SETTLE_MS)
+      if (!(await screenOpen())) return { ok: false, reason: '任务页已切换' }
+      await dismissArtworkIfCovering()
       return { ok: true, listed: true }
     }
 
@@ -224,6 +243,7 @@ async function openQuestScreen() {
     // eslint-disable-next-line no-await-in-loop
     const stillPort = await require('./sortie-flow').portIsShowing().catch(() => false)
     const late = (poi.getFleets() || []).filter(deck => poi.fleetMission(deck).state === 2)
+    if (!stillPort) continue
     if (stillPort && late.length) {
       log.debug(`点「任務」被远征报告截走（第 ${attempt + 1} 次），先收报告`)
       for (const deck of late) {
@@ -277,50 +297,60 @@ async function refreshQuestList(timeoutMs = 6000) {
   return { ok: false, reason: '没有收到任务列表（api_get_member/questlist），可能没点在立绘上或界面没打开' }
 }
 
-/**
- * Open one category tab and read the quests it holds.
- *
- * @param {string} key tab key from `quest-ui`
- * @returns {Promise<{ok: boolean, quests: object[], reason?: string}>}
- */
-/**
- * Make sure the entry artwork is out of the way before pressing anything on the quest screen.
- *
- * The illustration that covers the list on entry swallows clicks aimed at the tab strip as well as at
- * the rows, and this screen reports nothing that would reveal a swallowed press: switching category
- * sends no request and draws no corner of a packet.  So it is cleared unconditionally before a press
- * rather than being inferred afterwards.
- *
- * Tapping the dismissal spot when no artwork is showing is harmless — it lands on empty background.
- */
+// Both the port and the factory can open 任務. Neither can reuse an older visit.
+function beginQuestVisit() {
+  installQuestWatcher()
+  resetVisit()
+  lastList = null
+}
+
+// Return the whole current board without switching categories or resetting the pager.
+async function currentBoard(since = 0) {
+  if (!(await screenOpen()) || !lastList || lastList.at < since) return null
+  return { ok: true, quests: lastList.quests, tabId: lastList.tabId }
+}
+
 async function dismissArtworkIfCovering() {
+  if (artworkDismissed) return
   await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘')
   await sleep(questUi.QUEST_DISMISS_MS)
   await pacing.pause(questUi.QUEST_SETTLE_MS)
+  artworkDismissed = true
 }
 
-/**
- * @param {string} key tab key from `quest-ui`
- * @param {{waitMs?: number}} [options] how long to wait for a list packet.  Switching to the tab
- *   that is already showing sends nothing, so a caller that is *reusing* an open screen knows the
- *   wait will end in a stale read and can ask for a shorter one.
- */
-async function readTab(key, options = {}) {
-  const waitMs = Number(options.waitMs) || 5000
+// A manual tab switch has no API notification. Reuse the tab only while its
+// button still looks like it did just after selection, with the cursor parked.
+async function tabPatch(entry) {
+  const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
+  if (!frame) return null
+  return require('./vision/png').crop(frame, entry.gx - 52, entry.gy - 15, 104, 30).data
+}
+
+function sameButton(before, after) {
+  if (!before || !after || before.length !== after.length) return false
+  let changed = 0
+  for (let i = 0; i < before.length; i += 4) {
+    if (Math.abs(before[i] - after[i]) + Math.abs(before[i + 1] - after[i + 1]) +
+        Math.abs(before[i + 2] - after[i + 2]) > 75) changed += 1
+  }
+  return changed < before.length / 4 * 0.06
+}
+
+async function readTab(key) {
   const entry = questUi.tab(key)
   if (!entry) return { ok: false, quests: [], reason: `没有「${key}」这个分类` }
   installQuestWatcher()
 
-  // Nothing on this screen announces a tab switch — measured, clicking a category sends no request and
-  // no response.  So the press cannot be confirmed afterwards and has to be right the first time: the
-  // artwork is dismissed, the strip is given a moment to be hit-testable, and only then is the tab
-  // pressed.  Pressing into the artwork left the category unchanged and the flow went on to read the
-  // previous tab's rows.
+  if (!(await screenOpen())) return { ok: false, quests: [], reason: '任务页已切换，停止点击' }
   await dismissArtworkIfCovering()
-
-  const before = Date.now()
-  await tap({ gx: entry.gx, gy: entry.gy }, `任务分类「${entry.label}」`)
-  await pacing.pause(questUi.QUEST_SETTLE_MS)
+  if (!selectedTab || selectedTab.key !== key || !sameButton(selectedTab.patch, await tabPatch(entry))) {
+    if (!(await screenOpen())) return { ok: false, quests: [], reason: '任务页已切换，停止点击' }
+    selectedTab = null
+    await tap({ gx: entry.gx, gy: entry.gy }, `任务分类「${entry.label}」`)
+    await pacing.pause(questUi.QUEST_SETTLE_MS)
+    if (!(await screenOpen())) return { ok: false, quests: [], reason: '切换分类时离开了任务页' }
+    selectedTab = { key, patch: await tabPatch(entry) }
+  }
 
   /**
    * The tab's own quests, in the order the screen lays them out.
@@ -342,18 +372,9 @@ async function readTab(key, options = {}) {
     return all.filter(quest => Number(quest.type) === Number(entry.type))
   }
 
-  const deadline = Date.now() + waitMs
-  while (Date.now() < deadline) {
-    if (lastList && lastList.at >= before) return { ok: true, quests: local() }
-    await sleep(250)
-  }
-  // Switching to the category that is already showing sends nothing, so no new packet arrives even
-  // though the screen did switch.  The list already in hand is still that tab's list, so it is
-  // returned rather than reported as a failure.
-  if (lastList && lastList.quests && lastList.quests.length) {
-    return { ok: true, quests: local(), stale: true }
-  }
-  return { ok: false, quests: [], reason: `「${entry.label}」没有返回任务列表` }
+  // Tab switches are local. Read the latest board, including any refresh
+  // received during the animation, without waiting for a nonexistent packet.
+  return { ok: true, quests: local() }
 }
 
 /**
@@ -366,9 +387,16 @@ async function readTab(key, options = {}) {
  * @param {string} source label for the click log
  */
 async function pressRow(index, source) {
+  const board = lastList
+  if (!(await screenOpen())) return { ok: false, reason: '任务页已切换，不翻页' }
   const page = questUi.pageOf(index)
-  const paged = await goToPage(page)
+  const entry = selectedTab && questUi.tab(selectedTab.key)
+  const singlePage = entry && entry.type && page === 1 &&
+    board.quests.filter(q => Number(q.type) === Number(entry.type)).length <= questUi.ROWS_PER_PAGE
+  const paged = singlePage ? { ok: true } : await goToPage(page)
   if (!paged.ok) return { ok: false, reason: paged.reason }
+  if (!(await screenOpen())) return { ok: false, reason: '任务页已切换，不点击任务行' }
+  if (lastList !== board) return { ok: false, reason: '任务列表已刷新，请重新定位' }
   await tap(questUi.rowPoint(index), `${source}（第 ${page} 页第 ${(index % questUi.ROWS_PER_PAGE) + 1} 行）`)
   return { ok: true }
 }
@@ -382,6 +410,7 @@ async function pressRow(index, source) {
  */
 async function goToPage(page) {
   const pager = require('./formation-pager')
+  const attempted = new Set()
   for (let guard = 0; guard < 5; guard += 1) {
     const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
     if (!frame) return { ok: false, reason: '抓不到画面' }
@@ -393,7 +422,15 @@ async function goToPage(page) {
       continue
     }
     if (bar.currentPage === page) return { ok: true }
-    const slot = pager.slotForPage(bar, page)
+    // No highlight means we do not know which direction to turn. If the
+    // last click has not changed the pager yet, wait for the animation.
+    const position = [bar.leftPage, bar.currentPage].join('/')
+    if (!bar.currentPage || attempted.has(position)) {
+      await sleep(600)
+      continue
+    }
+    attempted.add(position)
+    const slot = pager.slotForPage(bar, page, questUi.QUEST_PAGER)
     if (slot < 0) {
       const forward = page > bar.currentPage
       const step = forward ? questUi.QUEST_PAGER.xs.length - 1 : 0
@@ -436,6 +473,16 @@ async function dismissConfirm() {
   // wait for the dialog to finish animating in first: a press against it too early lands on the list
   // underneath, and the quest stays marked COMPLETED with the reward unclaimed
   await sleep(questUi.QUEST_CONFIRM_DELAY_MS)
+  let visible = false
+  for (let i = 0; i < 6; i += 1) {
+    const first = await require('./quest-confirm').confirmShowing().catch(() => ({ ok: false }))
+    if (first.ok) { visible = true; break }
+    await sleep(450)
+  }
+  if (!visible) {
+    log.warn('未识别到领奖确认按钮，跳过点击并核对任务状态')
+    return
+  }
   await tap(questUi.QUEST_CONFIRM_TAP, '关闭任务确认框 1/2')
   await sleep(questUi.QUEST_CONFIRM_DELAY_MS)
 
@@ -453,6 +500,7 @@ async function dismissConfirm() {
 }
 
 async function claimReward(quest, index) {
+  const beforeList = lastList
   const response = poi.onceResponse(
     detail => detail && detail.path && detail.path.endsWith('api_req_quest/clearitemget'),
     12000,
@@ -481,7 +529,7 @@ async function claimReward(quest, index) {
   // After the dialog is dismissed the quest leaves the board.  Either outcome means the reward was
   // granted: gone from the list, or still there flagged COMPLETED.  Waiting only for "gone" was what
   // turned a successful collect into an eight-second timeout that reported "状态没有变成 null（当前 3）".
-  const settled = await waitForQuestState(quest.no, null, 8000)
+  const settled = await waitForQuestState(quest.no, null, 8000, beforeList)
   const collected = settled.ok || (settled.state === questData.STATE.COMPLETED && responded)
   if (collected) {
     // if a different quest left the board, the press went to the wrong row and the log would otherwise
@@ -553,10 +601,16 @@ function diffStates(before) {
   return changed
 }
 
-async function waitForQuestState(no, expected, timeoutMs = 8000) {
+async function waitForQuestState(no, expected, timeoutMs = 8000, beforeList = null) {
   const deadline = Date.now() + timeoutMs
   let last = null
   while (Date.now() < deadline) {
+    // The historical quest cache retains claimed quests. A newer full board
+    // can confirm removal immediately, even while the old state remains cached.
+    if (expected === null && beforeList && lastList && lastList !== beforeList &&
+        lastList.quests.some(q => q.no) && !lastList.quests.some(q => Number(q.no) === Number(no))) {
+      return { ok: true, state: null }
+    }
     const found = questData.known().find(item => Number(item.no) === Number(no))
     last = found ? found.state : null
     if (expected === null) {
@@ -728,12 +782,16 @@ async function acceptQuest(quest, index, options = {}) {
  */
 async function leaveQuestScreen() {
   try {
-    await tap(questUi.QUEST_HOME, '任务页「母港」')
-    leftAt = Date.now()
-    await pacing.pause(1500)
     const flow = require('./expedition-flow')
-    // the port is the proof, not the click
-    return { ok: await flow.portIsShowing().catch(() => true) }
+    resetVisit()
+    leftAt = Date.now()
+    if (flow.apiScreen().screen !== 'quest' || await flow.sidebarHomeShowing()) {
+      return flow.returnToPort(1, { verifiedOnly: true })
+    }
+    if (await flow.portIsShowing()) return { ok: true }
+    await tap(questUi.QUEST_HOME, '任务页「母港」')
+    const ok = await flow.waitForVisiblePort()
+    return ok ? { ok } : { ok, reason: '离开任务页后未确认母港' }
   } catch (err) {
     log.warn(`离开任务页失败：${err && err.message}`)
     return { ok: false }
@@ -792,7 +850,7 @@ async function runOne(options = {}) {
       types: questData.ACCEPT_TYPES,
       categories: questData.USABLE_CATEGORIES,
       preferCategories: questData.preferredCategories(live),
-      skip: questData.parseQuestNumbers(live.quest && live.quest.skipQuests),
+      skip: questData.acceptanceSkips(live.quest && live.quest.skipQuests),
       meets: no => conditions.allowQuest(no, conditionTable, live),
       // the same judgement the task makes, so a manual run and an automatic one pick the same quest
       meetsCollect: quest => questData.readyToCollect(quest.no),
@@ -812,6 +870,7 @@ async function runOne(options = {}) {
     let done = 0
     const results = []
     let currentTab = null
+    let retried = false
 
     for (let step = 0; step < 8; step += 1) {
       const decision = questPlan.nextAction(board, planOptions)
@@ -826,12 +885,13 @@ async function runOne(options = {}) {
       // Re-read when the tab changes: the row index must come from the list that tab actually shows.
       if (spot.tab !== currentTab) {
         const tabRead = await readTab(spot.tab)
-        if (tabRead.ok) {
-          currentTab = spot.tab
-          // rebuild the board from that tab's rows, keeping the other tabs' entries as they were
-          const others = board.filter(item => Number(item.type) !== Number(decision.quest.type))
-          board = others.concat(tabRead.quests)
+        if (!tabRead.ok) {
+          log.warn(tabRead.reason)
+          break
         }
+        currentTab = spot.tab
+        const others = board.filter(item => Number(item.type) !== Number(decision.quest.type))
+        board = others.concat(tabRead.quests)
       }
       const local = board
         .filter(item => Number(item.type) === Number(decision.quest.type))
@@ -852,6 +912,8 @@ async function runOne(options = {}) {
         // A failure usually means the rows no longer mean what the local board thinks.  One more
         // attempt is worth it with a freshly read board; a second failure ends the pass so the client
         // is not left on the quest screen being pressed at random.
+        if (retried) break
+        retried = true
         const relearn = await refreshQuestList()
         if (!relearn.ok) break
         board = relearn.quests.slice()
@@ -894,7 +956,46 @@ async function runOne(options = {}) {
   }
 }
 
+// Only use the freshly returned board. A cached row may now point at another quest.
+async function syncTarget(no, { accept, choice, skip, current }) {
+  if (isBusy()) return { ok: false, reason: '任务流程已在执行' }
+  takeLock()
+  let opened = false
+  try {
+    const fresh = await refreshQuestList()
+    if (!fresh.ok) return fresh
+    opened = true
+    if (!fresh.quests.some(q => q.no)) return { ok: false, reason: '任务列表为空' }
+    const target = fresh.quests.find(q => q.no === no)
+    if (!target) return { ok: true, action: 'absent' }
+    const { IN_PROGRESS, UNSELECTED, COMPLETED } = questData.STATE
+    if (target.state === IN_PROGRESS) return { ok: true, action: 'active' }
+    if (target.state === UNSELECTED) {
+      if (skip) return { ok: true, action: 'excluded' }
+      if (!accept) return { ok: true, action: 'available' }
+      if (!questData.freeSlots()) return { ok: false, reason: '任务栏已满，请腾出一个位置' }
+    } else if (target.state !== COMPLETED) return { ok: false, reason: '任务状态未知' }
+    if (choice && target.state === COMPLETED) return { ok: true, action: 'manual' }
+    const spot = locate(fresh.quests, target)
+    const tab = await readTab(spot.tab)
+    if (!tab.ok) return tab
+    const index = tab.quests.findIndex(q => q.no === no && q.state === target.state)
+    if (index < 0) return { ok: false, reason: '任务位置或状态已变化' }
+    if (!current()) return { ok: false, reason: '队列已暂停' }
+    const claim = target.state === COMPLETED
+    const result = claim ? await claimReward(target, index) : await acceptQuest(target, index)
+    return { ...result, action: claim ? 'claimed' : 'active' }
+  } finally {
+    try {
+      if (opened && !(await leaveQuestScreen()).ok) throw new Error('任务操作后未确认返回母港')
+    } finally {
+      releaseLock()
+    }
+  }
+}
+
 module.exports = {
+  syncTarget,
   QUEST_ENTRY: questUi.QUEST_ENTRY,
   QUEST_DISMISS_TAP: questUi.QUEST_DISMISS_TAP,
   QUEST_TABS: questUi.QUEST_TABS,
@@ -905,6 +1006,8 @@ module.exports = {
   installQuestWatcher,
   openQuestScreen,
   refreshQuestList,
+  beginQuestVisit,
+  currentBoard,
   readTab,
   goToPage,
   claimReward,

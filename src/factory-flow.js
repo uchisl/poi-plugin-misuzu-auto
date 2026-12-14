@@ -3,7 +3,7 @@
 /**
  * Daily 開發 / 建造 / 解体 chain (quests Fd1–Fd5).
  *
- * The whole chain is a fixed list of steps.  Each engine tick runs exactly one step and
+ * The whole chain is a fixed list of steps.  A completed factory action can submit its reward in the same tick. The chain
  * advances only on success, so a construction that takes minutes simply leaves the step
  * in place (it reports `waiting`) instead of blocking the engine.
  *
@@ -11,6 +11,9 @@
  * from the port's 表示 → 工廠 buttons.
  */
 
+const fs = require('fs')
+const path = require('path')
+const png = require('./vision/png')
 const bridge = require('./bridge')
 const poi = require('./poi')
 const pacing = require('./pacing')
@@ -145,39 +148,81 @@ function anyBuilding() {
   return dockStates().some(state => state === 'building')
 }
 
+// Only the hub shows the 解体 label here. Check absolute colour too, so a
+// dimmed hub behind a modal cannot authorize pressing a dock.
+let hubPatch
+async function factoryHubShowing() {
+  if (!hubPatch) {
+    hubPatch = png.decode(fs.readFileSync(path.join(__dirname, '..', 'assets', 'templates', 'factory-hub.png')))
+  }
+  const frame = await uiAnchors.grabFrame(bridge)
+  const { width, height, data } = hubPatch
+  const actual = png.crop(frame, 306, 324, width, height).data
+  let error = 0
+  for (let i = 0; i < actual.length; i += 4) {
+    error += Math.abs(data[i] - actual[i]) + Math.abs(data[i + 1] - actual[i + 1]) +
+      Math.abs(data[i + 2] - actual[i + 2])
+  }
+  return error < width * height * 3 * 14
+}
+
+async function waitForFactoryHub() {
+  await bridge.hoverAway().catch(() => {})
+  for (let i = 0; i < 4; i += 1) {
+    if (await factoryHubShowing().catch(() => false)) return true
+    await pacing.pause(450)
+  }
+  return false
+}
+
 /** Enter the 工廠 screen from the port. */
 async function goToFactory() {
   const expeditionFlow = require('./expedition-flow')
-  if (!(await expeditionFlow.portIsShowing().catch(() => false))) {
-    // We can be left on the 工廠 tab when a previous step failed before its leaveFactory()
-    // (e.g. a speedup that timed out).  工廠 is a port tab with no 母港 of its own, so tapping
-    // (100,695) here does nothing and the step dies with "没能回到母港" on every retry.
-    // leaveFactory() is idempotent: it is the correct 工廠 → 任務 → 母港 exit, and a no-op when
-    // we are already at the port.
-    const home = await leaveFactory()
-    if (!home.ok) return { ok: false, reason: home.reason || '没能回到母港' }
+  const fd4 = chainRunning && CHAIN[stepIndex].key.startsWith('fd4-')
+  if (fd4) {
+    if (await factoryHubShowing().catch(() => false)) return { ok: true, via: 'factory' }
+    if (expeditionFlow.apiScreen().screen === 'factory') {
+      if (await waitForFactoryHub()) return { ok: true, via: 'factory' }
+      return { ok: false, reason: '工廠主界面尚未就绪，暂停点击建造渠' }
+    }
   }
+  const home = await recoverPort()
+  if (!home.ok) return home
   // The port menu is hidden behind 表示; pressing it when already shown lands on empty space.
   await tap(UI.portShow, '母港「表示」')
   await pacing.pause(700)
+  const before = Date.now()
   await tap(UI.portFactory, '「工廠」')
   await pacing.pause(1800)
-  return { ok: true }
+  for (let i = 0; i < 8; i += 1) {
+    const current = expeditionFlow.apiScreen()
+    if (current.screen === 'factory' && current.at >= before) {
+      if (fd4 && !(await waitForFactoryHub())) return { ok: false, reason: '没有识别到工廠主界面' }
+      return { ok: true }
+    }
+    await sleep(350)
+  }
+  return { ok: false, reason: '没有收到新的工廠页面响应，停止操作' }
 }
 
-/**
- * Leave the 工廠 screens and get back to the port.
- *
- * 工廠 is a *port tab*, not a sub-screen: it has no 母港 button of its own, which is why
- * `returnToPort` reported "没能确认回到母港" and the chain stalled right after 開発.  The
- * 任務 tab does have one, and it is reachable from every port tab, so the exit is
- * 任務 → 任务页「母港」 → port.  Nothing here taps blind coordinates on the factory page:
- * an earlier version pressed (900,430), which is empty ground there and could land on a
- * build dock.
- */
-async function leaveFactory() {
+// On resume the open page can be 任務, 補給 or a previous factory result.
+async function recoverPort() {
+  const flow = require('./expedition-flow')
+  if (await flow.portIsShowing().catch(() => false)) return { ok: true }
+  const home = await flow.returnToPort(1, { verifiedOnly: true, manual: manualRun })
+  if (home.ok || home.via === 'sidebar' || flow.apiScreen().screen !== 'factory') return home
+  return leaveFactory()
+}
+
+async function leaveFactory({ keepQuest = false } = {}) {
   const expeditionFlow = require('./expedition-flow')
   const questUi = require('./quest-ui')
+  if (keepQuest && expeditionFlow.apiScreen().screen === 'quest') {
+    if (await require('./quest-flow').currentBoard()) return { ok: true, via: 'quest' }
+  }
+  if (expeditionFlow.apiScreen().screen !== 'factory') {
+    return expeditionFlow.returnToPort(1, { verifiedOnly: true, manual: manualRun })
+  }
   if (await expeditionFlow.portIsShowing().catch(() => false)) return { ok: true, via: 'already-port' }
   // Every popup on the 工廠 screens — 開発/建造 result, material confirmation — is dismissed at
   // (300,180); these screens have no battle-report overlay, so the generic report taps must not
@@ -188,37 +233,49 @@ async function leaveFactory() {
   // 開発, after which the client was back on the 工廠 hub — because the whole page is one hit
   // area, so the 「帰」 button never has to be aimed at.  That matters: on the 工廠 hub that same
   // corner is inside the dock column.
-  await tap(UI.dismissPopup, '关闭工廠弹窗').catch(() => {})
-  await pacing.pause(800)
-  // 工廠 is a port tab with no 母港 of its own: go out through 任務, which has one.
+  if (!(await factoryHubShowing().catch(() => false))) {
+    await tap(UI.dismissPopup, '关闭工廠弹窗').catch(() => {})
+    await pacing.pause(800)
+  }
+  if (!keepQuest && await expeditionFlow.sidebarHomeShowing().catch(() => false)) {
+    return expeditionFlow.returnToPort(1, { verifiedOnly: true, manual: manualRun })
+  }
+  if (expeditionFlow.apiScreen().screen !== 'factory') return { ok: false, reason: '已离开工廠，停止点击' }
+  if (keepQuest) require('./quest-flow').beginQuestVisit()
+  const since = Date.now()
   await tap({ gx: 835, gy: 70 }, '顶部「任務」').catch(() => {})
-  if (!(await waitForQuestScreen(2500))) {
+  if (!(await waitForQuestScreen(since))) {
+    if (expeditionFlow.apiScreen().screen !== 'factory') return { ok: false, reason: '未确认工廠页面' }
     // The press went nowhere, which means something was still covering the screen — a result page
     // that had not finished animating in when the first tap landed.  Repeating (300,180) is the
     // safe retry: it is blank artwork on every 工廠 screen, while the 「帰」 corner is not.
     await tap(UI.dismissPopup, '关闭工廠弹窗（重试）').catch(() => {})
     await pacing.pause(900)
-    await tap({ gx: 835, gy: 70 }, '顶部「任務」重试').catch(() => {})
-    await waitForQuestScreen(2500)
+    if (expeditionFlow.apiScreen().screen === 'factory') {
+      await tap({ gx: 835, gy: 70 }, '顶部「任務」重试').catch(() => {})
+    }
+    if (!(await waitForQuestScreen(since))) return { ok: false, reason: '没有收到新的任务列表，停止点击' }
   }
   // The 任務 screen paints a full-screen 立絵 over everything the moment its list arrives, and
   // that artwork eats the next press wherever it lands.  Measured twice: 戻る at (60,685) did
   // nothing, and the *same* point worked a moment later — because the failed press had dismissed
   // the artwork.  So the artwork is dismissed on purpose here, and only then is 戻る pressed.
+  await pacing.pause(questUi.QUEST_SETTLE_MS)
+  if (expeditionFlow.apiScreen().screen !== 'quest') return { ok: false, reason: '任务页已切换' }
+  // The claim owns artwork dismissal, tab selection and the eventual exit.
+  if (keepQuest) {
+    const board = await require('./quest-flow').currentBoard(since)
+    return board ? { ok: true, via: 'quest' } : { ok: false, reason: '任务列表尚未就绪' }
+  }
   await tap(questUi.QUEST_DISMISS_TAP, '关闭任务页立绘').catch(() => {})
   await pacing.pause(questUi.QUEST_DISMISS_MS)
   // The 任務 screen returns to port via the bottom-left 「戻る」 button.  Measured box: x 2–165,
   // y 652–717, so (84,685) is its centre.  The old (100,695) and (60,685) both sat inside it —
   // the misses blamed on the coordinate were the artwork above.
+  if (expeditionFlow.apiScreen().screen !== 'quest') return { ok: false, reason: '任务页已切换' }
   await tap(UI.questReturn, '任务页「戻る」').catch(() => {})
-  await pacing.pause(1500)
-  if (await expeditionFlow.portIsShowing().catch(() => false)) return { ok: true, via: 'quest home' }
-  // The panel can be slow to paint; one more press on 戻る before giving up.
-  await pacing.pause(800)
-  await tap(UI.questReturn, '任务页「戻る」重试').catch(() => {})
-  await pacing.pause(1500)
-  const atPort = await expeditionFlow.portIsShowing().catch(() => false)
-  return atPort ? { ok: true, via: 'quest home retry' } : { ok: false, reason: '没能确认回到母港' }
+  const atPort = await expeditionFlow.waitForVisiblePort()
+  return atPort ? { ok: true, via: 'quest home' } : { ok: false, reason: '没能确认回到母港' }
 }
 
 /**
@@ -227,11 +284,12 @@ async function leaveFactory() {
  * The quest list is the proof: pressing 任務 sends `api_get_member/questlist`, and `apiScreen()`
  * records it.  Asking costs nothing and catches the case where the press was swallowed.
  */
-async function waitForQuestScreen(timeoutMs = 2500) {
+async function waitForQuestScreen(since, timeoutMs = 5000) {
   const expeditionFlow = require('./expedition-flow')
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (expeditionFlow.apiScreen().screen === 'quest') return true
+    const current = expeditionFlow.apiScreen()
+    if (current.screen === 'quest' && current.at >= since) return true
     // eslint-disable-next-line no-await-in-loop
     await sleep(250)
   }
@@ -467,6 +525,23 @@ async function setConcentrate(want, options = {}) {
   }
 }
 
+// Commit the factory operation before navigating to its claim. Navigation
+// failures must never be caught as a failed construction/development request.
+async function finishFactoryAction() {
+  const next = CHAIN[stepIndex + 1]
+  if (chainRunning && next && next.key.endsWith('-claim')) return { ok: true, openClaim: true }
+  if (chainRunning && next && ['fd4-speedup', 'fd4-build3'].includes(next.key)) {
+    // Both builds lead straight to another dock operation. Clear a delayed
+    // result only while the factory is still the active screen.
+    if (!(await waitForFactoryHub()) && require('./expedition-flow').apiScreen().screen === 'factory') {
+      await tap(UI.dismissPopup, '关闭建造结果').catch(() => {})
+      await pacing.pause(800)
+    }
+    return { ok: true }
+  }
+  return { ok: true, home: await leaveFactory() }
+}
+
 /** 開発 once (or three at once with 集中開発). */
 async function develop(options = {}) {
   const concentrated = options.concentrated === true
@@ -493,8 +568,7 @@ async function develop(options = {}) {
   try {
     await response
     log.info(concentrated ? '集中開発（3 次）已执行' : '開発 1 次已执行')
-    const home = await leaveFactory()
-    return { ok: true, home }
+    return finishFactoryAction()
   } catch (_) {
     return { ok: false, reason: '没有收到開発响应（api_req_kousyou/createitem）' }
   }
@@ -504,10 +578,11 @@ async function develop(options = {}) {
 async function construct(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 20000
   const free = freeDockIndex()
-  if (free < 0) return { ok: false, reason: '没有空闲建造渠' }
+  if (free < 0 || !UI.docks[free]) return { ok: false, reason: '没有空闲建造渠' }
   const entered = await goToFactory()
   if (!entered.ok) return entered
-  const point = UI.docks[free] || UI.docks[0]
+  if (dockStates()[free] !== 'empty') return { ok: false, reason: '建造渠状态已变化' }
+  const point = UI.docks[free]
   await tap(point, `建造渠 ${free + 1}「選択」`)
   await pacing.pause(1500)
   const response = poi.onceResponse(
@@ -519,8 +594,7 @@ async function construct(options = {}) {
   try {
     await response
     log.info(`建造已开始（渠 ${free + 1}）`)
-    const home = await leaveFactory()
-    return { ok: true, home }
+    return finishFactoryAction()
   } catch (_) {
     return { ok: false, reason: '没有收到建造响应（api_req_kousyou/createship）' }
   }
@@ -593,9 +667,11 @@ async function receiveCompleted(options = {}) {
     // Clear the previous ship's acquisition page *before* the press as well as after it: the page
     // is one big hit area, and leaving it up is what ate the second dock's press.
     // eslint-disable-next-line no-await-in-loop
-    await tap(UI.dismissPopup, '收取前清除获得弹窗')
-    // eslint-disable-next-line no-await-in-loop
-    await pacing.pause(600)
+    if (!(await factoryHubShowing().catch(() => false))) {
+      await tap(UI.dismissPopup, '收取前清除获得弹窗')
+      await pacing.pause(600)
+      if (!(await waitForFactoryHub())) return { ok: false, reason: '收取前未识别到工廠主界面' }
+    }
     // eslint-disable-next-line no-await-in-loop
     const collected = await collectOne(index, timeoutMs)
     if (!collected.ok) return collected
@@ -706,8 +782,7 @@ async function scrapNewest(count, options = {}) {
     const gone = shipsBefore - shipsAfter
     if (gone !== n) log.warn(`解体数量不对：预期 ${n} 艘，实际少了 ${gone} 艘（解体前 ${shipsBefore}）`)
     else log.info(`已解体最新 ${n} 艘`)
-    const home = await leaveFactory()
-    return { ok: true, count: n, scrapped: gone, home }
+    return { ...(await finishFactoryAction()), count: n, scrapped: gone }
   } catch (_) {
     return { ok: false, reason: '没有收到解体响应（api_req_kousyou/destroyship）' }
   }
@@ -774,33 +849,10 @@ function questByNo(no) {
   return questData.known().find(item => Number(item.no) === Number(no)) || null
 }
 
-/**
- * A quest list to act on, without paying for a second visit to 任務 when one is already open.
- *
- * The player's complaint: 「为什么一直进任务界面 不能一次性做完再去么」.  Every accept and every
- * claim opened 任務, read the list, pressed one row and went back to the port — so a day where Fd1
- * was 達成, Fd2 had already been submitted and Fd3 was 達成 cost four round trips (measured
- * 01:12–01:14: 提交 FD1 → 接取 FD2 → 接取 FD3 → 接取 FD4) for what is one pass over the list.
- *
- * When the screen is already up (`questFlow.screenOpen()`, i.e. a list arrived and has not been
- * left since) the 日常 tab is simply re-read.  A stale read falls back to a real visit, so the worst
- * case is exactly the old behaviour and never a press against a list that moved.
- */
+// Inspect the live board first. A skipped or already-active quest needs no tab click.
 async function questListForStep(questFlow) {
-  if (questFlow.screenOpen && questFlow.screenOpen()) {
-    const read = await questFlow.readTab('daily', { waitMs: 1500 })
-    if (read.ok) {
-      // `read.stale` means "no new packet arrived", not "wrong data": switching to the tab that is
-      // already showing sends nothing, so a step that pressed nothing (an already-collected claim,
-      // a skipped Fd) always reads back stale — and the board it returns is still the live one.
-      // Every press that *does* change the board raises a packet, and `claimReward` / `acceptQuest`
-      // both wait for the state change, so the list is current by the time we re-read it.
-      log.debug(`复用已打开的任务界面${read.stale ? '（无新数据包，列表未变）' : ''}`)
-      return { ok: true, quests: read.quests, reused: true }
-    }
-    log.debug('读不到任务列表，重新打开任务界面')
-  }
-  return questFlow.refreshQuestList()
+  const board = await questFlow.currentBoard()
+  return board || questFlow.refreshQuestList()
 }
 
 /** Chain steps that work on the 任務 screen — a run of these is worth one visit. */
@@ -836,7 +888,8 @@ async function leaveQuestIfDone(questFlow, nextKey) {
     const next = nextKey ? { key: nextKey } : CHAIN[stepIndex + 1]
     if (next && QUEST_STEPS.has(next.key)) return
   }
-  await questFlow.leaveQuestScreen()
+  const home = await questFlow.leaveQuestScreen()
+  if (home && !home.ok) pendingHome = true
 }
 
 /** Accept one quest by number, then leave the quest screen. */
@@ -990,6 +1043,7 @@ const CHAIN = [
 
 let stepIndex = 0
 let started = false
+let pendingHome = false
 
 /**
  * Where the chain should resume from, read from the live quest states.
@@ -1065,6 +1119,10 @@ async function resume() {
     return progress()
   }
   stepIndex = detectStage()
+  if (!CHAIN[stepIndex] || !QUEST_STEPS.has(CHAIN[stepIndex].key)) {
+    const home = await questFlow.leaveQuestScreen()
+    pendingHome = Boolean(home && !home.ok)
+  }
   started = true
   log.info(`工廠日常：从第 ${Math.min(stepIndex + 1, CHAIN.length)} 步继续（${CHAIN[stepIndex] ? CHAIN[stepIndex].label : '全部完成'}）`)
   return progress()
@@ -1093,17 +1151,24 @@ const STEP_GUARDS = {
 }
 
 
+function homeRetry() {
+  const reason = '本步已完成，下一轮仅重试返回母港'
+  log.warn(reason)
+  return { ok: true, waiting: true, step: 'return-home', reason }
+}
+
 function progress() {
-  return { index: stepIndex, total: CHAIN.length, step: CHAIN[stepIndex] ? CHAIN[stepIndex].key : null, done: stepIndex >= CHAIN.length }
+  return { index: stepIndex, total: CHAIN.length, step: pendingHome ? 'return-home' : CHAIN[stepIndex] ? CHAIN[stepIndex].key : null, done: !pendingHome && stepIndex >= CHAIN.length }
 }
 
 function reset() {
   stepIndex = 0
   started = false
+  pendingHome = false
 }
 
 /**
- * Run the current step.  One step per call; advance only on success.
+ * Run the current step and any immediate factory reward. Commit each success independently.
  *
  * @returns {Promise<{ok: boolean, waiting?: boolean, done?: boolean, step?: string, reason?: string}>}
  */
@@ -1111,13 +1176,17 @@ async function runStep(options = {}) {
   if (isBusy()) return { ok: false, reason: '工廠日常流程已在执行' }
   const live = require('./settings').settings.get()
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
-  if (stepIndex >= CHAIN.length) return { ok: true, done: true }
-  // First tick of a run: pick up wherever the game already is (達成未提交 → 提交, 進行中 → 动作).
-  if (!started) await resume()
-  if (stepIndex >= CHAIN.length) return { ok: true, done: true }
   takeLock()
   manualRun = Boolean(options.manual)
   try {
+    if (!started) await resume()
+    if (pendingHome) {
+      const home = await recoverPort()
+      if (!home.ok) return { ok: false, step: 'return-home', reason: home.reason || '尚未回到母港' }
+      pendingHome = false
+      return { ok: true, step: 'return-home', done: stepIndex >= CHAIN.length }
+    }
+    if (stepIndex >= CHAIN.length) return { ok: true, done: true }
     const step = CHAIN[stepIndex]
     // Quest steps navigate to 任務 themselves; only the factory actions enter 工廠, and they do it
     // inside `develop` / `construct` / `scrapNewest`.  Navigating here for every step is what sent the
@@ -1132,6 +1201,8 @@ async function runStep(options = {}) {
       log.warn(`工廠日常：${step.label} 失败 —— ${(result && result.reason) || '未知原因'}`)
       return { ok: false, step: step.key, reason: (result && result.reason) || '未知原因' }
     }
+    // Keep the completed action committed even if navigation needs another tick.
+    if (result.home && !result.home.ok) pendingHome = true
     // Never advance into the factory on an accept that did not actually take.  The accept step
     // reports the state it verified against the freshly read list; re-reading the cached board
     // here failed accepts that had in fact succeeded (the cache lags behind the client).
@@ -1143,6 +1214,7 @@ async function runStep(options = {}) {
         const claimAt = CHAIN.findIndex(item => item.key === claimKey)
         stepIndex = claimAt >= 0 ? claimAt + 1 : stepIndex + 1
         log.info(`工廠日常：${step.label} 时该任务已完成并提交，跳到第 ${Math.min(stepIndex + 1, CHAIN.length)} 步`)
+        if (pendingHome) return homeRetry()
         return { ok: true, step: step.key, skipped: 'collected', done: stepIndex >= CHAIN.length }
       }
       if (result.state !== 'in-progress') {
@@ -1152,6 +1224,21 @@ async function runStep(options = {}) {
     }
     log.info(`工廠日常：${step.label} 完成`)
     stepIndex += 1
+    if (result.openClaim) {
+      const claim = CHAIN[stepIndex]
+      const exit = await leaveFactory({ keepQuest: true })
+      if (!exit.ok) return { ok: false, step: claim.key, reason: exit.reason }
+      if (exit.via === 'quest') {
+        const reward = await claim.run()
+        if (!reward.ok) {
+          log.warn(`工廠日常：${claim.label} 失败 —— ${reward.reason}`)
+          return { ...reward, step: claim.key }
+        }
+        log.info(`工廠日常：${claim.label} 完成`)
+        stepIndex += 1
+      }
+    }
+    if (pendingHome) return homeRetry()
     return { ok: true, step: step.key, done: stepIndex >= CHAIN.length }
   } finally {
     chainRunning = false

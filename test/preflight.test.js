@@ -576,7 +576,7 @@ test('the list is awaited first and the artwork dismissed only afterwards', () =
   // worked), so look for the one on the main path, after the wait
   const waitAt = body.indexOf('if (lastList && lastList.at >= before) { listed = true; break }')
   assert.ok(waitAt > 0, 'it waits for the list')
-  const dismissAt = body.indexOf('关闭任务页立绘', waitAt)
+  const dismissAt = body.indexOf('await dismissArtworkIfCovering()', waitAt)
   assert.ok(dismissAt > waitAt, 'and dismisses the artwork only after the list has arrived')
 })
 
@@ -609,7 +609,7 @@ test('the screen settles after the list arrives, before anything is pressed', ()
   const listedAt = body.indexOf('if (listed) {')
   const settleAt = body.indexOf('QUEST_SETTLE_MS', listedAt)
   assert.ok(settleAt > listedAt, 'it waits')
-  assert.ok(body.indexOf('QUEST_DISMISS_TAP', listedAt) > settleAt, 'and only then dismisses')
+  assert.ok(body.indexOf('await dismissArtworkIfCovering()', listedAt) > settleAt, 'and only then dismisses')
 })
 
 test('a tab is never pressed through the artwork', () => {

@@ -328,11 +328,36 @@ async function goToEquipPage(page) {
   return { ok: false, reason: `没能翻到装备第 ${page} 页` }
 }
 
+// The open expansion is a separate gold-rimmed circle on the ship portrait.
+// Require both the live roster flag and this visible control, never the unlock dialog.
+const expansionPoint = { gx: 1132, gy: 480 }
+function expansionVisible(frame) {
+  if (!frame || frame.width !== 1200 || frame.height !== 720 || !frame.data) return false
+  let hits = 0
+  for (let i = 0; i < 32; i += 1) {
+    const angle = i * Math.PI / 16
+    const at = r => 4 * (1200 * Math.round(expansionPoint.gy + r * Math.sin(angle)) +
+      Math.round(expansionPoint.gx + r * Math.cos(angle)))
+    const outer = at(25)
+    const pixels = frame.data
+    if (pixels[outer] < 200 || pixels[outer + 1] < 180 || pixels[outer + 2] < 160) continue
+    for (let r = 20; r <= 23; r += 1) {
+      const k = at(r)
+      if (pixels[k] > 110 && pixels[k] - pixels[k + 2] > 32 && pixels[k + 1] - pixels[k + 2] > 22) {
+        hits++
+        break
+      }
+    }
+  }
+  return hits >= 16
+}
+
 function readShipSlot(shipId, slotIndex) {
   const ships = poi.getShips() || {}
   const ship = ships[shipId] || ships[String(shipId)]
   if (!ship || !Array.isArray(ship.api_slot)) return null
-  const instanceId = Math.max(0, Number(ship.api_slot[slotIndex]) || 0)
+  if (slotIndex === 6 && !equipment.expansionOpen(ship)) return null
+  const instanceId = Math.max(0, Number(slotIndex === 6 ? ship.api_slot_ex : ship.api_slot[slotIndex]) || 0)
   if (!instanceId) return { instanceId: 0, masterId: 0, level: 0, alv: 0 }
   const equips = poi.getStore('info.equips') || {}
   const inst = equips[instanceId] || equips[String(instanceId)]
@@ -389,6 +414,9 @@ function liveShipObject(shipId) {
     displayName: master.api_name || `#${shipId}`,
     api_stype: Number(master.api_stype) || 0,
     api_slot: raw.api_slot || [],
+    api_slot_ex: raw.api_slot_ex,
+    api_ship_id: raw.api_ship_id,
+    api_ctype: master.api_ctype,
     slotCount: Number(raw.api_slotnum) || (raw.api_slot || []).length || 4,
     equipType: typeMaster.api_equip_type || null,
   }
@@ -397,7 +425,10 @@ function liveShipObject(shipId) {
 /** Equip one slot of the currently selected ship on the 改装 screen. */
 async function equipOneSlot(ship, slotPlan, caps, options = {}) {
   const slotIndex = slotPlan.slot
+  const expansion = slotIndex === 6
   const current = readShipSlot(ship.id, slotIndex)
+  if (expansion && (!current || !options.useFilter || slotPlan.action !== 'equip'))
+    return { ok: false, reason: '无法确认已开孔或实例筛选未就绪，不操作增设' }
   const previousInstanceId = current ? current.instanceId : 0
 
   if (slotPlan.action === 'remove') {
@@ -427,7 +458,12 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     return { ok: true, already: true }
   }
 
-  const useDeprive = Number(slotPlan.fromShip) > 0
+  const inv = equipment.inventory({ forDeck: 0 })
+  const selected = inv.find(item => item.instanceId === slotPlan.instanceId)
+  if (!selected || !selected.available || selected.masterId !== slotPlan.masterId) {
+    return { ok: false, reason: '目标装备已被舰队占用或不可用，停止换装' }
+  }
+  const useDeprive = selected.holder > 0
   if (useDeprive && !caps.canDeprive) {
     return {
       ok: false,
@@ -435,11 +471,10 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     }
   }
 
-  const inv = equipment.inventory({ forDeck: 0 })
   // One row per physical instance, matching the picker: it does not group identical
   // equipment, so a stacked model shifted every target row.
   const rows = equipPlan.pickerRowsForShip(ship, inv, { includeEquipped: useDeprive, stack: false })
-  const target = equipPlan.findPickerTarget(rows, slotPlan)
+  const target = expansion ? 0 : equipPlan.findPickerTarget(rows, slotPlan)
   if (target < 0) {
     return { ok: false, reason: `在可用装备列表里找不到「${slotPlan.name || `#${slotPlan.masterId}`}」` }
   }
@@ -451,14 +486,21 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     let rowInPage = index % EQUIP_ROWS_PER_PAGE
     if (!equipRowPoint(rowInPage)) return { ok: false, reason: '未校准 remodel.equipRow1 / remodel.equipRow2' }
 
-    await pressAnchor(`remodel.slot${slotIndex + 1}`, `改装：打开第 ${slotIndex + 1} 装备槽`)
+    if (expansion) {
+      const frame = await uiAnchors.grabFrame(bridge)
+      const deck = domain.getDeck(options.deckId)
+      if (!expansionVisible(frame) || Number(deck?.api_ship?.[options.shipIndex]) !== ship.id ||
+          !equipment.expansionOpen((poi.getShips() || {})[ship.id])) {
+        return { ok: false, reason: '未确认已开孔的补强增设槽，停止换装' }
+      }
+      await tap(expansionPoint, '改装：已开孔的补强增设槽')
+    } else {
+      await pressAnchor(`remodel.slot${slotIndex + 1}`, `改装：打开第 ${slotIndex + 1} 装备槽`)
+    }
     await pacing.pause(1200)
 
-    // With the page filter on, the picker holds only the items this slot needs — the plan's item
-    // and nothing else — so it is row 1 of page 1, and neither the 他艦装備中 toggle nor the pager
-    // has any say.  The filter is asked what it actually produced rather than assumed: if it is
-    // not filtering this ship and slot (page reloaded, another plugin took over), the old
-    // paging path below runs instead of pressing row 1 blind.
+    // A master id may match several copies, including one just mounted on a teammate.
+    // Only a single verified physical instance is safe to click in the filtered picker.
     let filtered = false
     if (options.useFilter) {
       // eslint-disable-next-line global-require
@@ -466,24 +508,26 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
         .status()
         .catch(() => null)
       const meta = st && st.ok ? st.equipMeta : null
-      filtered = Boolean(meta && meta.memShipId === Number(ship.id) && meta.slotIndex === slotIndex && meta.shown > 0)
-      if (filtered) {
-        page = 1
-        rowInPage = 0
-      } else {
-        log.warn(`改装：${ship.name || `#${ship.id}`} 第 ${slotIndex + 1} 槽筛选未生效，改用逐页查找`)
-      }
+      filtered = Boolean(meta && meta.memShipId === Number(ship.id) && meta.slotIndex === (expansion ? -1 : slotIndex) &&
+        meta.shown === 1 && meta.instanceId === slotPlan.instanceId)
+      if (!filtered) return { ok: false, reason: '筛选结果未唯一匹配装备实例 #' + slotPlan.instanceId + '，停止换装' }
+      page = 1
+      rowInPage = 0
     }
 
     if (!filtered) {
-      // Match the picker's list to the row model: free-only for a plain equip, other-ship
-      // equipment only when the item has to be taken off another ship.
+      if (useDeprive) return { ok: false, reason: '未能确认跨船装备实例，停止换装' }
+      // Only warehouse equipment is safe on the unfiltered path.
       await setShowEquipped(useDeprive)
 
       const paged = await goToEquipPage(page)
       if (!paged.ok) return { ok: false, reason: paged.reason }
     }
 
+    const holder = equipment.equippedMap().get(slotPlan.instanceId) || 0
+    if (holder !== selected.holder || (holder && options.deckMembers.includes(holder))) {
+      return { ok: false, reason: '装备持有者已变化或属于同队，停止换装' }
+    }
     const rowPt = equipRowPoint(rowInPage)
     await tap(rowPt, `选装备第 ${rowInPage + 1} 行（第 ${page} 页）${filtered ? '·筛选' : ''}`)
     await pacing.pause(800)
@@ -510,6 +554,9 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     const res = await attempt(targetIndex)
     if (res.reason) return { ok: false, reason: res.reason }
     observed = res.observed
+    if (options.useFilter && (!res.ok || !observed || observed.instanceId !== slotPlan.instanceId)) {
+      return { ok: false, reason: '换装结果与指定装备实例不符，停止换装' }
+    }
     if (res.ok && observed && observed.masterId === slotPlan.masterId) {
       return { ok: true, row: targetIndex }
     }
@@ -574,6 +621,9 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
   })
 
   for (const warn of plan.warnings) log.warn(`[自动换装] ${warn}`)
+  if (plan.missingCount) {
+    return { ok: false, changed: 0, warnings: plan.warnings, reason: plan.warnings.join('；') }
+  }
   if (!plan.needsChange) {
     return {
       ok: true,
@@ -608,8 +658,18 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
   // The equipment half of the plan goes to the game page before the first slot is opened, so each
   // picker lists only the item that slot needs — one row, one page, no 他艦装備中 toggle.
   const gameFilter = require('./game-filter')
-  const useFilter = options.useFilter === false ? false : await gameFilter.beginForApply(id, ships, desiredEquips)
+  const allocated = []
+  for (const step of plan.steps) {
+    const slots = []
+    for (const p of step.slots) slots[p.slot] = p
+    allocated[step.slotIndex] = slots
+  }
+  let useFilter = false
   try {
+    if (options.useFilter !== false) useFilter = await gameFilter.beginForApply(id, ships, allocated)
+    if (!useFilter && changedSteps.some(step => step.slots.some(p => p.action === 'equip' && (p.slot === 6 || p.fromShip)))) {
+      return { ok: false, changed, reason: '实例筛选未就绪，不能安全换装增设或跨舰装备' }
+    }
     const entered = await goToRemodel()
     if (!entered.ok) return { ok: false, changed, reason: entered.reason, warnings: plan.warnings }
 
@@ -650,7 +710,7 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
         // picker's answer is what decides the row.  Forgetting to pass it made every slot fall
         // through to the paging path with the filter plainly on — measured, 40 presses of the
         // pager looking for page 39 of a list that had one item on page 1.
-        const res = await equipOneSlot(ship, slotPlan, caps, { ...options, useFilter })
+        const res = await equipOneSlot(ship, slotPlan, caps, { ...options, useFilter, deckMembers: ships, deckId: id, shipIndex: step.slotIndex })
         if (!res.ok) {
           return { ok: false, changed, reason: `${step.shipName} ${res.reason}`, warnings: plan.warnings }
         }
@@ -674,6 +734,7 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
 }
 
 module.exports = {
+  expansionVisible,
   EQUIP_ROWS_PER_PAGE,
   REQUIRED_BASE,
   isBusy,

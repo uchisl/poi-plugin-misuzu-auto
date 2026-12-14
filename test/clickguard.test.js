@@ -28,9 +28,13 @@ try {
 }
 
 let passed = 0
+const cases = []
 function test(name, fn) {
+  cases.push({ name, fn })
+}
+async function runCase({ name, fn }) {
   try {
-    fn()
+    await fn()
     passed += 1
     console.log(`  ok  ${name}`)
   } catch (err) {
@@ -50,6 +54,7 @@ function fakeBridge() {
   const clicks = []
   return {
     clicks,
+    hoverAway: async () => {},
     getGameWebContents: () => null,
     gameViewportSize: async () => ({ width: 800, height: 480 }),
     clickGameDirect: async (x, y) => {
@@ -106,4 +111,8 @@ test('an uncalibrated anchor is reported clearly', async () => {
   assert.match(message, /锚点未校准/)
 })
 
-console.log(`\n${passed} tests passed`)
+async function run() {
+  for (const entry of cases) await runCase(entry)
+  console.log(`\n${passed} tests passed`)
+}
+run().catch(err => { console.error(err); process.exitCode = 1 })

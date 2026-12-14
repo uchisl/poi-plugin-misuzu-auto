@@ -26,6 +26,7 @@ function listOwned(inventory) {
     const entry = map.get(key)
     if (entry) {
       entry.count += 1
+      entry.level = Math.max(entry.level, Number(item.level) || 0)
       if (item.available) entry.available += 1
       continue
     }
@@ -34,6 +35,7 @@ function listOwned(inventory) {
       name: item.name,
       equipType: item.equipType,
       count: 1,
+      level: Number(item.level) || 0,
       available: item.available ? 1 : 0,
     })
   }
@@ -68,7 +70,7 @@ function EquipPicker({ index, owned, typeNames, value, gameName, onPick }) {
   return h(
     'div',
     { style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 4, marginTop: 3 } },
-    h('span', { style: { width: 22, color: C.dim, fontSize: 10, textAlign: 'right' } }, `${index + 1}`),
+    h('span', { style: { width: 22, color: C.dim, fontSize: 10, textAlign: 'right' } }, index === 6 ? '增设' : `${index + 1}`),
     h(
       'button',
       {
@@ -93,14 +95,14 @@ function EquipPicker({ index, owned, typeNames, value, gameName, onPick }) {
         ? `${picked.name}${picked.count > 1 ? ` ×${picked.count}` : ''}`
         : gameName
           ? `${gameName}（游戏内）`
-          : '（空）',
+          : index === 6 ? '（保留现状）' : '（空）',
     ),
     picked
       ? h(
           'button',
           {
             type: 'button',
-            title: '清空',
+            title: index === 6 ? '保留现有增设' : '清空',
             onClick: () => {
               onPick(null)
               setOpen(false)

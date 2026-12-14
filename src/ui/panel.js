@@ -2048,6 +2048,83 @@ function SortieTab({ status }) {
   )
 }
 
+function QuestChain() {
+  const { cfg, patch } = useSettings()
+  const chain = cfg.questChain
+  const catalog = require('../quest-catalog')
+  const [query, setQuery] = React.useState('')
+  const board = questData.known()
+  const listed = new Set(board.map(q => q.no))
+  const all = [...board.map(item => ({ ...catalog.lookup(item.no), title: item.title })),
+    ...catalog.load().quests.filter(q => !listed.has(q.no))]
+  const candidates = all.filter(q => (q.no + ' ' + q.code + ' ' + q.title + ' ' + (q.raw?.name || ''))
+    .toLowerCase().includes(query.trim().toLowerCase()))
+  let order = [], error = ''
+  try { order = catalog.parseOrder(chain.order) } catch (err) { error = err.message }
+  const change = value => patch('questChain', { ...chain, order: value, index: 0, attempts: 0, progress: {}, status: '' })
+  const toggle = enabled => patch('questChain', {
+    ...chain, enabled, session: Date.now(), notices: enabled ? [] : chain.notices,
+    status: enabled ? '等待调度' : '已暂停，当前操作结束后停止',
+  })
+  return h(Section, { title: '连续任务 · brainoff' },
+    h(Row, { label: '自动执行' },
+      h(Switch, { checked: chain.enabled, disabled: !chain.enabled && Boolean(error), onChange: toggle }),
+      h(Hint, null, !cfg.master ? '需打开总开关，独立于下方自动任务' : '独立于下方自动任务'),
+    ),
+    !chain.enabled && h(Row, { label: '添加任务' },
+      h(TextField, { value: query, width: 105, placeholder: '名称或编号', onChange: setQuery }),
+      h(Select, {
+        value: '', width: 250,
+        options: [{ value: '', label: '选择追加 · 任务栏优先' }, ...candidates.map(q => ({
+          value: q.no, label: (listed.has(q.no) ? '● ' : '') + q.code + ' ' + q.title,
+        }))],
+        onChange: value => {
+          if (!value || order.some(q => q.no === Number(value))) return
+          change([chain.order.trim(), value].filter(Boolean).join(', '))
+          setQuery('')
+        },
+      }),
+    ),
+    !chain.enabled && h(Row, { label: '任务顺序' },
+      h(TextField, { value: chain.order, width: 280, placeholder: '代号或任务号，逗号分隔', onChange: change }),
+      h(Button, { small: true, onClick: () => change('') }, '清空'),
+    ),
+    !chain.enabled && h(Row, { label: '批量添加' },
+      h(Button, {
+        small: true, disabled: !board.length || Boolean(chain.order.trim() && error),
+        onClick: () => {
+          const ids = new Set(order.map(q => q.no))
+          for (const item of board) {
+            const q = catalog.lookup(item.no)
+            if (q.map || q.raw?.category === 'sortie') ids.add(item.no)
+          }
+          change([...ids].join(', '))
+        },
+      }, '追加任务栏全部出击任务'),
+      h(Hint, null, board.length ? '自动去重，执行前重新核对' : '在游戏中打开任务页后可用')),
+    error && h(Hint, null, error),
+    h('div', { style: { maxHeight: 162, overflowY: 'auto' } },
+      order.map((q, i) => {
+        let text
+        try {
+          const steps = catalog.stages(q)
+          text = steps.map(t => t.map + ' ' + t.rank + '×' + (t.count || (t.no === 249 ? 1 : 3))).join(' → ') || (q.raw?.category === 'composition' ? '自动编成' : '仅接取和检查领奖')
+        } catch (err) { text = '跳过 · ' + err.message }
+        return h('div', { key: q.no, style: { padding: '3px 0', color: i === chain.index ? C.text : C.muted } },
+          (i === chain.index ? '▶ ' : '') + (i + 1) + '. ' + q.code + ' ' + q.title + ' · ' + text +
+          (q.choice ? ' · 手动领奖' : ''))
+      })),
+    h(Row, { label: '每项出击上限' }, chain.enabled ? String(chain.limit) :
+      h(NumberField, { value: chain.limit, min: 1, max: 99, onChange: value => patch('questChain.limit', value) }),
+      h(Hint, null, 'Boss 目标胜率低于 30% 或无法确认时跳过')),
+    h(Hint, null, '阵型和夜战按 brainoff 的实际地图节点执行，能动分歧沿用出击页设置。'),
+    h(Hint, null, '更换第一舰队装备，补强增设只换已开孔的槽位。运行时暂停普通周回、刷闪、特殊出击、开发建造日常和通用接领。'),
+    chain.status && h('div', { style: { marginTop: 6 } }, chain.status),
+    h('div', { style: { maxHeight: 110, overflowY: 'auto', color: '#e4a34b' } },
+      chain.notices.map((text, i) => h('div', { key: i }, '⚠ ' + text))),
+  )
+}
+
 function QuestTab() {
   const { cfg, patch } = useSettings()
   const quest = cfg.quest
@@ -2086,6 +2163,7 @@ function QuestTab() {
   return h(
     'div',
     null,
+    h(QuestChain),
     h(
       Section,
       { title: '自动任务' },
@@ -2210,7 +2288,7 @@ function QuestTab() {
 function FleetTab() {
   const { cfg } = useSettings()
   const ships = domain.candidateShips()
-  const byId = React.useMemo(() => new Map(ships.map(ship => [ship.id, ship])), [ships.length])
+  const byId = new Map(ships.map(ship => [ship.id, ship]))
   const inventory = React.useMemo(() => {
     try {
       return listOwned(equipment.inventory())
@@ -2386,6 +2464,7 @@ function FleetTab() {
         const instance = instances[Number(instId)]
         plan.push(instance ? Number(instance.api_slotitem_id) : 0)
       }
+      if (equipment.expansionOpen(ship)) plan[6] = Number(instances[ship.api_slot_ex]?.api_slotitem_id) || 0
       equips[i] = plan
     }
     return equips
@@ -2510,6 +2589,7 @@ function FleetTab() {
     for (let s = 0; s < slots; s += 1) {
       if ((Number(wanted[s]) || 0) !== (Number(actual[s]) || 0)) diff += 1
     }
+    if (equipment.expansionOpen(ship) && wanted[6] && wanted[6] !== actual[6]) diff += 1
     return sum + diff
   }, 0)
 
@@ -2603,11 +2683,14 @@ function FleetTab() {
                 ? h(
                     'div',
                     { style: { marginLeft: 30 } },
-                    Array.from({ length: slots }, (_, equipIndex) =>
+                    Array.from({ length: slots }, (_, i) => i)
+                      .concat(equipment.expansionOpen(pickedShip) ? [6] : []).map(equipIndex =>
                       h(EquipPicker, {
                         key: equipIndex,
                         index: equipIndex,
-                        owned: inventory,
+                        owned: equipIndex === 6
+                          ? inventory.filter(item => equipment.canMountExpansion(pickedShip, item))
+                          : inventory,
                         typeNames,
                         value: Number(currentEquips[equipIndex]) || 0,
                         gameName: (() => {

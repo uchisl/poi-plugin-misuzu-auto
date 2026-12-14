@@ -189,6 +189,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           (ctx.settings.sparkle && ctx.settings.sparkle.enabled) ||
           (ctx.settings.repair && ctx.settings.repair.enabled) ||
           (ctx.settings.modernize && ctx.settings.modernize.enabled) ||
+          (ctx.settings.questChain && ctx.settings.questChain.enabled) ||
           (ctx.settings.quest && ctx.settings.quest.enabled),
       )
       if (!anyEnabled) return null
@@ -545,7 +546,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         types: questData.ACCEPT_TYPES,
         categories: questData.USABLE_CATEGORIES,
         preferCategories: questData.preferredCategories(ctx.settings),
-        skip: questData.parseQuestNumbers(cfg.skipQuests),
+        skip: questData.acceptanceSkips(cfg.skipQuests),
         meets: no => conditions.allowQuest(no, conditionTable, ctx.settings),
         // A quest is ready to collect when its counters are full *and* the player actually holds it.
         // The counters alone are not enough: poi keeps goal records for quests that were never
@@ -797,6 +798,19 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     },
   },
 
+  {
+    id: 'questChain',
+    title: '连续出击任务',
+    priority: 55,
+    evaluate(ctx) {
+      const chain = ctx.settings.questChain
+      if (!chain || !chain.enabled || !ctx.sortieReady || !ctx.questReady) return null
+      return {
+        taskId: 'questChain', label: chain.status || '连续出击任务',
+        flow: { type: 'questChain' }, cooldownMs: 6000,
+      }
+    },
+  },
   /* ---------------------------- sortie ---------------------------- */
   {
     id: 'sortie',
@@ -933,6 +947,9 @@ const TASKS = [  /* ---------------------------- repair ------------------------
 function evaluateAll(ctx) {
   const proposals = []
   for (const task of TASKS) {
+    // Keep the quest slots and first fleet reserved even during the chain's cooldown.
+    if (ctx.settings.questChain && ctx.settings.questChain.enabled &&
+        ['quest', 'dailyCraft', 'sortie', 'sortie-repair', 'sparkle', 'farm', 'farmMaterials', 'modernize'].includes(task.id)) continue
     try {
       const proposal = task.evaluate(ctx)
       if (proposal) proposals.push({ ...proposal, priority: task.priority })
