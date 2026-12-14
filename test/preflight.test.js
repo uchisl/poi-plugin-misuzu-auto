@@ -926,7 +926,7 @@ test('without a bucket the sortie waits instead of sailing', () => {
 })
 
 test('the speed-up presses the measured dock row', () => {
-  assert.match(dockSrc, /async function speedUpDock\(slot, label\)/)
+  assert.match(dockSrc, /async function speedUpDock\(slot, label, options = \{\}\)/)
   assert.match(dockSrc, /gy: DOCK_UI\.slot1\.gy \+ \(row - 1\) \* DOCK_UI\.slotPitch/, 'same arithmetic as a docking')
   assert.match(dockSrc, /DOCK_UI\.confirm2/, 'the confirmation dialog is the same one')
 })

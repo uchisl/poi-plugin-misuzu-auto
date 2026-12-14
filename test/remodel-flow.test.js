@@ -27,6 +27,10 @@ let mockAnchors = {}
 let mockShips = {}
 let mockEquips = {}
 let mockFleets = []
+let mockDocks = []
+let buckets = 1
+let screen = 'remodel'
+let onDockClick = () => {}
 const clicks = []
 const responses = []
 
@@ -59,6 +63,8 @@ require.cache[poiFile] = {
       return {}
     },
     getShips: () => mockShips,
+    getDockStatus: () => mockDocks,
+    getResourceMap: () => ({ 桶: buckets }),
     getFleets: () => mockFleets,
     fleetMission: () => ({ state: 0, id: 0, remain: 0 }),
     onResponse: () => () => {},
@@ -88,6 +94,7 @@ require.cache[bridgeFile] = {
     assertNotStopped() {},
     clickGameDirect: async (gx, gy, opts) => {
       clicks.push({ gx, gy, source: opts && opts.source })
+      if (screen === 'dock') onDockClick(gx, gy)
       // Simulate game state changes when equipConfirm is clicked
       if (opts && opts.source === '确认装備') {
         const lastRow = clicks[clicks.length - 2]
@@ -114,9 +121,10 @@ require.cache[expFlowFile] = {
   filename: expFlowFile,
   loaded: true,
   exports: {
-    apiScreen: () => ({ screen: 'remodel', at: Date.now() }),
+    apiScreen: () => ({ screen, at: Date.now() }),
+    clearPendingReports: async () => ({ ok: true }),
     clearPortOverlays: async () => {},
-    returnToPort: async () => ({ ok: true, via: 'stub' }),
+    returnToPort: async () => { screen = 'remodel'; return { ok: true, via: 'stub' } },
   },
 }
 
@@ -183,6 +191,68 @@ async function main() {
     assert.strictEqual(res.ok, true)
     assert.strictEqual(res.skipped, true)
     assert.strictEqual(clicks.length, 0)
+  })
+
+  const equip = () => remodelFlow.applyDeckEquipment(2, [[68, 0, 0]], { useFilter: false })
+  function setupDock() {
+    clicks.length = 0
+    screen = 'dock'
+    mockDocks = [{ id: 1, shipId: 88 }, { id: 3, shipId: 10, state: 1 }]
+    mockEquips[902] = { api_id: 902, api_slotitem_id: 68 }
+    mockShips[10].api_slot = [901, -1, -1]
+    buckets = 1
+    onDockClick = () => {}
+  }
+  await test('matched loadouts never spend a bucket, even in dock', async () => {
+    setupDock()
+    const result = await remodelFlow.applyDeckEquipment(2, [[75, 0, 0]])
+    assert.ok(result.skipped)
+    assert.deepStrictEqual(clicks, [])
+  })
+  await test('an idle ship in dock cannot donate equipment', async () => {
+    setupDock()
+    mockShips[88] = { api_id: 88, api_ship_id: 100, api_slot: [902] }
+    assert.strictEqual((await equip()).ok, false)
+    assert.deepStrictEqual(clicks, [])
+    delete mockShips[88]
+  })
+  await test('an empty bucket stock blocks the loadout before opening any slot', async () => {
+    setupDock()
+    buckets = 0
+    const res = await equip()
+    assert.ok(res.repairBlocked)
+    assert.match(res.reason, /高速修复桶/)
+    assert.deepStrictEqual(clicks, [])
+  })
+  await test('do not spend a bucket when repair has finished but the ship is still listed', async () => {
+    setupDock()
+    mockDocks[1].due = true
+    assert.ok((await equip()).repairBlocked)
+    assert.deepStrictEqual(clicks, [])
+  })
+  await test('never confirm if the dock changed occupant', async () => {
+    setupDock()
+    onDockClick = x => { if (x === 1130) mockDocks[1].shipId = 99 }
+    assert.ok((await equip()).repairBlocked)
+    assert.deepStrictEqual(clicks.map(c => c.gx), [1130])
+  })
+  await test('a failed speedup never proceeds into remodel', async () => {
+    setupDock()
+    const res = await equip()
+    assert.ok(res.repairBlocked)
+    assert.deepStrictEqual(clicks.map(c => c.gx), [1130, 760])
+  })
+  await test('finish the target repair before selecting the ship and equipping', async () => {
+    setupDock()
+    onDockClick = x => { if (x === 760) mockDocks[1].shipId = 0 }
+    responses.push(() => { mockShips[10].api_slot[0] = 902 })
+    const result = await equip()
+    assert.strictEqual(result.ok, true, result.reason)
+    assert.deepStrictEqual(clicks.slice(0, 2).map(c => [c.gx, c.gy]), [[1130, 495], [760, 600]])
+    assert.strictEqual(clicks.filter(c => c.gx === 1130).length, 1)
+    assert.strictEqual(mockDocks[0].shipId, 88)
+    assert.ok(clicks.some(c => c.source === '确认装備'))
+    mockDocks = []
   })
 
   await test('equips item and self-corrects when list offset differs', async () => {

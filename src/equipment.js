@@ -88,6 +88,7 @@ function inventory(options = {}) {
   const forDeck = Number(options.forDeck) || 0
   const equips = poi.getStore('info.equips') || {}
   const holders = equippedMap()
+  const docked = require('./domain').dockedShipIds()
   const fleetShips = new Set()
   for (const deck of poi.getFleets()) {
     // the deck being planned does not count as "occupied"
@@ -123,7 +124,7 @@ function inventory(options = {}) {
       onFleetShip,
       locked: Boolean(item.api_locked),
       // equipment on an idle ship can be moved over
-      available: holder === 0 || !onFleetShip,
+      available: holder === 0 || (!onFleetShip && !docked.has(holder)),
     })
   }
   return out

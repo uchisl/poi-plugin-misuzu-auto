@@ -110,11 +110,8 @@ async function clearAllEquipment(label) {
       await tap({ gx: hit.gx, gy: hit.gy }, label)
       return { ok: true, gx: hit.gx, gy: hit.gy, score: hit.score }
     }
-    log.warn(`改装：没找到装备槽左侧的 ×（匹配 ${hit.score || 0}），改用「全解除」坐标`)
   }
-  if (!uiAnchors.ready('remodel.unsetAll')) return { ok: false, reason: '未校准「全解除」×' }
-  await pressAnchor('remodel.unsetAll', label)
-  return { ok: true, via: 'unsetAll' }
+  return { ok: false, reason: '未识别到全解除按钮，跳过清空' }
 }
 
 /**
@@ -181,9 +178,7 @@ function readiness(options = {}) {
     ok: missing.length === 0,
     missing,
     canPage: Boolean(anchors['remodel.pager1'] && anchors['remodel.pager5']),
-    // Either the × at the left of the slot list (image-located, see `clearAllEquipment`) or the
-    // older 「全解除」 coordinate.
-    canUnsetAll: Boolean(anchors['remodel.clearAll'] || anchors['remodel.unsetAll']),
+    canUnsetAll: Boolean(anchors['remodel.clearAll']),
     canRemove: Boolean(anchors['remodel.equipRemove']),
     canDeprive: Boolean(anchors['remodel.showEquipped'] && anchors['remodel.depriveConfirm']),
   }
@@ -424,6 +419,7 @@ function liveShipObject(shipId) {
 
 /** Equip one slot of the currently selected ship on the 改装 screen. */
 async function equipOneSlot(ship, slotPlan, caps, options = {}) {
+  if (domain.dockedShipIds().has(ship.id)) return { ok: false, repairBlocked: true, reason: '入渠中，暂停换装' }
   const slotIndex = slotPlan.slot
   const expansion = slotIndex === 6
   const current = readShipSlot(ship.id, slotIndex)
@@ -666,6 +662,18 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
   }
   let useFilter = false
   try {
+    const docked = domain.dockedShipIds()
+    const repairing = changedSteps.filter(step => docked.has(step.shipId))
+    if (repairing.length) {
+      const repair = await require('./dock-flow').finishForEquipment(id, repairing, { manual: manualRun })
+      if (!repair.ok) return { ...repair, changed, repairBlocked: true }
+      const freshDeck = domain.getDeck(id)
+      const remaining = domain.dockedShipIds()
+      if (!poi.getDockStatus().length || changedSteps.some(step =>
+        remaining.has(step.shipId) || Number(freshDeck?.api_ship?.[step.slotIndex]) !== step.shipId)) {
+        return { ok: false, changed, repairBlocked: true, reason: '修复后舰队位置或出渠状态未确认，暂停换装' }
+      }
+    }
     if (options.useFilter !== false) useFilter = await gameFilter.beginForApply(id, ships, allocated)
     if (!useFilter && changedSteps.some(step => step.slots.some(p => p.action === 'equip' && (p.slot === 6 || p.fromShip)))) {
       return { ok: false, changed, reason: '实例筛选未就绪，不能安全换装增设或跨舰装备' }
@@ -677,12 +685,19 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
     await pacing.pause(1100)
 
     for (const step of changedSteps) {
+      if (domain.dockedShipIds().has(step.shipId) ||
+          Number(domain.getDeck(id)?.api_ship?.[step.slotIndex]) !== step.shipId) {
+        return { ok: false, changed, repairBlocked: true, reason: step.shipName + ' 已入渠或位置变化，暂停换装' }
+      }
       await pressAnchor(`remodel.ship${step.slotIndex + 1}`, `改装：选择第 ${step.slotIndex + 1} 号位 ${step.shipName}`)
       await pacing.pause(1200)
 
       const ship = liveShipObject(step.shipId)
       if (!ship) return { ok: false, changed, reason: `找不到舰娘 #${step.shipId}`, warnings: plan.warnings }
 
+      if (domain.dockedShipIds().has(step.shipId)) {
+        return { ok: false, changed, repairBlocked: true, reason: step.shipName + ' 入渠中，无法换装' }
+      }
       if (step.useUnsetAll && caps.canUnsetAll) {
         const hasAny = Array.from({ length: step.slotCount }, (_, idx) => readShipSlot(ship.id, idx))
           .some(slot => slot && slot.instanceId > 0)
@@ -712,7 +727,7 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
         // pager looking for page 39 of a list that had one item on page 1.
         const res = await equipOneSlot(ship, slotPlan, caps, { ...options, useFilter, deckMembers: ships, deckId: id, shipIndex: step.slotIndex })
         if (!res.ok) {
-          return { ok: false, changed, reason: `${step.shipName} ${res.reason}`, warnings: plan.warnings }
+          return { ok: false, changed, repairBlocked: res.repairBlocked, reason: `${step.shipName} ${res.reason}`, warnings: plan.warnings }
         }
         if (!res.already && !res.skipped) changed += 1
       }

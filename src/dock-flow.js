@@ -319,9 +319,9 @@ async function detectDockScreen() {
 }
 
 /** Click a fixed game-space point. */
-async function tap(point, label) {
+async function tap(point, label, manual = false) {
   bridge.assertNotStopped()
-  await bridge.clickGameDirect(point.gx, point.gy, { source: label, force: true })
+  await bridge.clickGameDirect(point.gx, point.gy, { source: label, force: true, manual })
   // Park the cursor: a button left under the pointer animates, and the next screen's
   // template match reads that animation as 'not the screen I expected'.
   await bridge.hoverAway().catch(() => {})
@@ -329,7 +329,7 @@ async function tap(point, label) {
 }
 
 /** Get from the port into the docking screen. */
-async function goToDock(maxSteps = 6) {
+async function goToDock(maxSteps = 6, options = {}) {
   // A pending expedition report swallows the next tap anywhere on the port, so collect it first —
   // otherwise pressing 入渠 lands on the report and the dock screen never opens.
   await require('./expedition-flow').clearPendingReports().catch(() => {})
@@ -358,7 +358,7 @@ async function goToDock(maxSteps = 6) {
       await pacing.pause(1500)
       continue
     }
-    await tap(DOCK_UI.entry, '母港「入渠」')
+    await tap(DOCK_UI.entry, '母港「入渠」', options.manual)
     clicks += 1
     await pacing.pause(2000)
   }
@@ -526,15 +526,65 @@ function dockedShipIds() {
  * @param {number} slot 1..4
  * @returns {Promise<{ok: boolean, reason?: string}>}
  */
-async function speedUpDock(slot, label) {
+async function speedUpDock(slot, label, options = {}) {
   const row = Number(slot)
-  if (!row) return { ok: false, reason: '入渠栏位数据异常' }
+  if (!Number.isInteger(row) || row < 1 || row > 4) return { ok: false, reason: '入渠栏位数据异常' }
+  const stillTarget = () => !options.shipId || (expeditionFlow.apiScreen().screen === 'dock' &&
+    poi.getDockStatus().some(d => Number(d.id) === row && Number(d.shipId) === options.shipId && d.state === 1 &&
+      !d.due && (!d.completeAt || d.completeAt > Date.now())))
+  if (!stillTarget()) return { ok: false, reason: '入渠栏位已变化，取消高速修复' }
   const point = { gx: DOCK_UI.speedup.gx, gy: DOCK_UI.slot1.gy + (row - 1) * DOCK_UI.slotPitch }
-  await tap(point, label || `高速修復 栏位 ${row}`)
+  await tap(point, label || `高速修復 栏位 ${row}`, options.manual)
   await pacing.pause(1200)
-  await tap(DOCK_UI.confirm2, '确认高速修復（二次确认）')
+  if (!stillTarget()) return { ok: false, reason: '入渠栏位已变化，不确认高速修复' }
+  await tap(DOCK_UI.confirm2, '确认高速修復（二次确认）', options.manual)
   // the animation owns the row until it ends; the caller re-reads the dock afterwards
   await pacing.pause(SPEEDUP_ANIMATION_MS)
+  return { ok: true }
+}
+
+// Limit instant repairs to changed slots in the actual deck. Entering 入渠
+// refreshes the dock list, so a timer that finished in transit costs no bucket.
+async function finishForEquipment(deckId, steps, options = {}) {
+  if (dockRunning) return { ok: false, reason: '入渠流程已在执行' }
+  dockRunning = true
+  let entered = false
+  let home
+  try {
+    const opened = await goToDock(6, options)
+    if (!opened.ok) return opened
+    entered = true
+    const docks = poi.getDockStatus()
+    if (!docks.length) return { ok: false, reason: '无法读取入渠状态' }
+    const targets = steps.filter(step => docks.some(d => d.shipId === step.shipId && !d.due))
+    const buckets = () => Number(poi.getResourceMap()['桶']) || 0
+    if (buckets() < targets.length) {
+      return { ok: false, reason: `换装前需要 ${targets.length} 个高速修复桶，现有 ${buckets()} 个，暂停换装` }
+    }
+    for (const step of targets) {
+      const dock = poi.getDockStatus().find(d => d.shipId === step.shipId)
+      if (!dock || dock.due) continue
+      if (Number(domain.getDeck(deckId)?.api_ship?.[step.slotIndex]) !== step.shipId) {
+        return { ok: false, reason: '编队已变化，取消高速修复' }
+      }
+      if (!buckets()) return { ok: false, reason: '高速修复桶不足，暂停换装' }
+      const result = await speedUpDock(dock.id, '换装前高速修復 ' + step.shipName,
+        { shipId: step.shipId, manual: options.manual })
+      if (!result.ok) return result
+      const updated = poi.getDockStatus().find(d => Number(d.id) === Number(dock.id))
+      if (!updated || updated.shipId !== 0 || domain.dockedShipIds().has(step.shipId)) {
+        return { ok: false, reason: step.shipName + ' 未确认出渠，暂停换装' }
+      }
+      log.info('已用高速修复桶完成修理：' + step.shipName)
+    }
+  } finally {
+    try {
+      if (entered) home = await expeditionFlow.returnToPort(1, { manual: options.manual, verifiedOnly: true })
+    } finally {
+      dockRunning = false
+    }
+  }
+  if (!home?.ok) return { ok: false, reason: '高速修复后未确认回港，暂停换装' }
   return { ok: true }
 }
 
@@ -632,4 +682,5 @@ module.exports = {
   detectDockScreen,
   goToDock,
   speedUpDock,
+  finishForEquipment,
 }

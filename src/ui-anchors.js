@@ -152,7 +152,6 @@ const CATALOG = [
   { name: 'remodel.slot3', screen: '改装', label: '装备槽 3', w: 180, h: 36 },
   { name: 'remodel.slot4', screen: '改装', label: '装备槽 4（可选）', w: 180, h: 36, optional: true },
   { name: 'remodel.slot5', screen: '改装', label: '装备槽 5（可选）', w: 180, h: 36, optional: true },
-  { name: 'remodel.unsetAll', screen: '改装', label: '「全解除」卸装按钮（可选）', w: 100, h: 32, optional: true },
   {
     name: 'remodel.clearAll',
     screen: '改装',

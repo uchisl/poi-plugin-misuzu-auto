@@ -130,7 +130,7 @@ async function applyComposition(deckId, composition, options = {}) {
     ignoreEmptyWithoutRemove: Boolean(options.ignoreEmptyWithoutRemove),
   })
   if (!equipRes.ok) {
-    if (options.equipOptional) {
+    if (options.equipOptional && !equipRes.repairBlocked) {
       log.warn(`[一键应用配队] 第 ${id} 舰队舰娘已编成，但自动换装跳过：${equipRes.reason}`)
       return {
         ...shipRes,
