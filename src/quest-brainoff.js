@@ -38,10 +38,20 @@ async function optimize(q) {
   const dir = await fs.mkdtemp(path.join(require('os').tmpdir(), 'kan-quest-'))
   const file = path.join(dir, 'plan.json')
   try {
-    const args = [path.join(__dirname, 'quest-brainoff-cli.js'), cli, 'opt', q.map, '--global', '--healthy', '--workers', '2',
-      '--max-wall', '40', '--push-plan', ...q.args]
+    // 5 minutes of search at full width.  The old 40 s / 2-worker cap cut every stage after the
+    // first (brainoff says so itself: 「截断阶段: 第 2 阶段初筛…第 3 阶段局部搜索…第 4 阶段最终复验」),
+    // and the 2-5 answer it returned was 76.4 % boss reach with an empty 5th slot on 武蔵改二,
+    // against 84.8 % with the same fleet shape when the web UI ran to convergence.
+    //
+    // No `--healthy`.  It only adds one exclusion on top of the web UI's defaults (which already
+    // drop docked and expedition ships): HP <= 50 %.  That turned a scratched 那智改二 (14/56) into
+    // 「任务约束无解 … 可用 2 艘（另有 那智改二 被 --healthy 排除）」 and the whole quest was skipped.
+    // A hurt ship is the sortie's repair gate's business, not a reason to give up the quest.
+    const args = [path.join(__dirname, 'quest-brainoff-cli.js'), cli, 'opt', q.map, '--global', '--workers', '10',
+      '--max-wall', '300', '--push-plan', ...q.args]
     const { stdout } = await promisify(execFile)(process.execPath, args, {
-      windowsHide: true, timeout: 180000, maxBuffer: 4 * 1024 * 1024,
+      // The child has to outlive its own wall cap: 5 min of search plus start-up and the plan push.
+      windowsHide: true, timeout: 420000, maxBuffer: 4 * 1024 * 1024,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KC_PLAN_PATH: file },
     })
     for (const line of stdout.split(/\r?\n/)) if (line.includes('⚠')) log.warn(line)
