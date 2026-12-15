@@ -675,6 +675,56 @@ function gameFilterRuntime(payload) {
     return { ok: false, reason: 'no-remodel-selector' }
   }
 
+  // Keep the client's row indices and click handlers intact. Hide only
+  // identified rows in the active drawer, never the underlying roster.
+  var hiddenFodder = []
+  function restoreFodder() {
+    hiddenFodder.forEach(function (row) {
+      if (!row._destroyed) row.visible = true
+    })
+    hiddenFodder = []
+  }
+
+  function filterFodderRows(layout, ids) {
+    if (!layout || !(layout.pitch > 0)) return null
+    var rows = new Array(10).fill(0)
+    var stack = [state.stage]
+    var found = []
+    for (var count = 0; stack.length && count < 4000; count++) {
+      var node = stack.pop()
+      if (!node || node._destroyed || node.worldVisible === false || node.visible === false) continue
+      if (Array.isArray(node.children)) {
+        for (var j = 0; j < node.children.length; j++) stack.push(node.children[j])
+      }
+      if (typeof node.getBounds !== 'function') continue
+      var id = remodelId(node) || remodelId(node.ship) || remodelId(node._ship) ||
+        remodelId(node.shipModel) || remodelId(node._shipModel) || remodelId(node._memShipId)
+      if (!id || ids.indexOf(id) < 0) continue
+      // A name or portrait may carry the id while its parent owns the row's hit area.
+      var b = node.getBounds()
+      for (var level = 0; level < 3 && b && (b.x > layout.x || b.x + b.width < layout.x); level++) {
+        if (!node.parent || typeof node.parent.getBounds !== 'function') break
+        node = node.parent
+        b = node.getBounds()
+      }
+      if (!b || b.x > layout.x || b.x + b.width < layout.x || b.height > layout.pitch * 1.5) continue
+      var i = Math.round((b.y + b.height / 2 - layout.y) / layout.pitch)
+      var y = layout.y + i * layout.pitch
+      if (i < 0 || i >= 10 || b.y > y || b.y + b.height < y) continue
+      rows[i] = rows[i] && rows[i] !== id ? -1 : id
+      found.push({ node: node, id: id })
+    }
+    if (!found.length) return null
+    if (state.enabled && state.fodderIds.length && rows.indexOf(-1) < 0) {
+      found.forEach(function (entry) {
+        if (entry.node.visible === false || (state.fodderIds.indexOf(entry.id) >= 0 && !state.exclude[entry.id])) return
+        hiddenFodder.push(entry.node)
+        entry.node.visible = false
+      })
+    }
+    return rows
+  }
+
   /**
    * The 近代化改修 fodder list, in the order the picker is drawing it.
    *
@@ -687,7 +737,8 @@ function gameFilterRuntime(payload) {
    * ties, and the client breaks them by rules of its own: a five-fodder run that guessed consumed
    * 満潮/曙/敷波/多摩/千歳 while the plan named 長良/多摩/満潮/黒潮/如月.
    */
-  function fodderOrder() {
+  function fodderOrder(layout) {
+    restoreFodder()
     // Closing 改装 may detach the task without destroying it. Only trust the current stage.
     var task = findKindaikaTask()
     var choice = task && task.taskShipChoice
@@ -698,7 +749,7 @@ function gameFilterRuntime(payload) {
       ids.push(remodelId(choice.targets[i]))
       names.push(shipMstId(choice.targets[i]))
     }
-    return { ok: true, count: ids.length, ids: ids, mstIds: names }
+    return { ok: true, count: ids.length, ids: ids, mstIds: names, rows: filterFodderRows(layout, ids) }
   }
 
   function findKindaikaTask() {
@@ -988,6 +1039,7 @@ function gameFilterRuntime(payload) {
   // --------------------------------------------------------------- lifecycle
 
   function refilter() {
+    restoreFodder()
     // Held off *before* the lists are rebuilt, so the rebuild that follows already sees the other
     // filter switched off and lands on our plan.
     if (state.enabled && hasPlan()) suspendForeign()
@@ -1027,6 +1079,7 @@ function gameFilterRuntime(payload) {
   }
 
   function dispose() {
+    restoreFodder()
     state.disposed = true
     restoreForeign()
     if (state.timer) {

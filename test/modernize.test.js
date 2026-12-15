@@ -344,7 +344,10 @@ async function main() {
     const gameFilter = require('../src/game-filter')
     const origFilter = { ...gameFilter }
     const activeFodder = []
+    const planned = []
     gameFilter.beginForModernize = async ids => {
+      assert.equal(ids.length, 1)
+      if (!planned.includes(ids[0])) planned.push(ids[0])
       activeFodder.length = 0
       activeFodder.push(...ids)
       return true
@@ -354,6 +357,11 @@ async function main() {
       shipMeta: { mode: 'fodder', shown: activeFodder.length, ids: activeFodder.slice() },
     })
     gameFilter.endApply = async () => {}
+    gameFilter.fodderOrder = async () => ({ ok: true, ids: activeFodder.slice() })
+    gameFilter.remodelSelection = async () => ({
+      ok: true, selected: 101, target: 101,
+      fodder: planned.slice(0, clicks.filter(c => c.source.startsWith('近代化：选素材')).length).reverse(),
+    })
 
     clicks.length = 0
     onConfirmPowerup = () => {
@@ -377,7 +385,8 @@ async function main() {
     }
   })
 
-  for (const mode of ['success', 'stale screen', 'slow ui', 'already other', 'wrong row', 'wrong target', 'wrong fodder', 'missing picker', 'stuck pager', 'changed at confirm']) {
+  for (const mode of ['success', 'stale screen', 'slow ui', 'already other', 'swapped rows', 'swapped picks', 'duplicate pick',
+    'replaced pick', 'wrong row', 'wrong target', 'wrong fodder', 'missing picker', 'unknown rows', 'stuck pager', 'changed at confirm']) {
     await test('fleetless modernization / ' + mode, async () => {
       setupSampleRoster()
       mockFleets[0].api_ship[0] = -1
@@ -402,9 +411,16 @@ async function main() {
       const ids = Array.from({ length: 42 }, (_, i) => 400 + i)
       ids[41] = 101
       clicks.length = 0
-      filter.beginForModernize = async () => true
+      const updates = []
+      filter.beginForModernize = async (remaining, opts) => {
+        if (opts.exclude) updates.push({ remaining, excluded: opts.exclude })
+        return true
+      }
       filter.endApply = async () => {}
-      filter.fodderOrder = async () => mode === 'missing picker' ? null : ({ ok: true, ids: plan.fodderIds })
+      filter.fodderOrder = async layout => mode === 'missing picker' ? null : ({
+        ok: true, ids: plan.fodderIds,
+        rows: !layout || mode === 'unknown rows' ? null : mode === 'swapped rows' ? plan.fodderIds.slice().reverse() : plan.fodderIds,
+      })
       const seen = new Set()
       filter.remodelSelection = async () => {
         if (mode === 'stale screen' && !recoveries) return { ok: true, target: 104, fodder: [205] }
@@ -419,6 +435,9 @@ async function main() {
         const picked = clicks.some(c => c.gx === 315 && c.gy === 265)
         const started = clicks.some(c => c.source === '点击「近代化改修開始」')
         const fodder = plan.fodderIds.slice(0, clicks.filter(c => c.source.startsWith('近代化：选素材')).length)
+        if (mode === 'swapped picks' && fodder.length === 1) fodder[0] = plan.fodderIds[1]
+        if (mode === 'duplicate pick' && fodder.length === 2) fodder[1] = fodder[0]
+        if (mode === 'replaced pick' && fodder.length === 2) fodder[0] = plan.fodderIds[2]
         if (mode === 'wrong fodder' && fodder.length) fodder[0] = 207
         if (mode === 'slow ui') fodder.reverse()
         const active = clicks.some(c => c.source === '切换到「近代化改修」')
@@ -428,13 +447,18 @@ async function main() {
       onConfirmPowerup = () => { for (const id of plan.fodderIds) delete mockShips[id] }
       try {
         const result = await modernizeFlow.runModernize(plan)
-        const success = ['success', 'slow ui', 'stale screen', 'already other'].includes(mode)
+        const success = ['success', 'slow ui', 'stale screen', 'already other', 'swapped rows'].includes(mode)
+        if (mode === 'swapped rows') {
+          assert.deepStrictEqual(updates.map(u => u.remaining), plan.fodderIds.map(id => [id]))
+          const taps = clicks.filter(c => c.source.startsWith('近代化：选素材'))
+          assert.deepStrictEqual(taps.map(c => c.gy), [294, 252, 210])
+        }
         assert.strictEqual(result.ok, success, result.reason)
         assert.strictEqual(clicks.some(c => c.source === '确认执行近代化改修'), success)
         assert.strictEqual(JSON.stringify(mockFleets), before)
         assert.strictEqual(clicks.some(c => c.gx === 402), mode !== 'already other')
-        if (mode === 'wrong fodder') assert.equal(clicks.filter(c => c.source.startsWith('近代化：选素材')).length, 1)
-        if (mode === 'missing picker') assert(!clicks.some(c => c.source.startsWith('近代化：选素材')))
+        if (mode === 'wrong fodder' || mode === 'swapped picks') assert.equal(clicks.filter(c => c.source.startsWith('近代化：选素材')).length, 1)
+        if (mode === 'missing picker' || mode === 'unknown rows') assert(!clicks.some(c => c.source.startsWith('近代化：选素材')))
         if (mode === 'stale screen' || (!success && mode !== 'changed at confirm')) assert.equal(recoveries, 1)
         assert.ok(clicks.length < 30)
       } finally {

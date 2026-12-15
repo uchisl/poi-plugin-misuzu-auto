@@ -8,8 +8,7 @@
  *
  * Flow:
  *   → 母港 → 「改装」 → select ship in fleet or 他 → 「近代化改修」
- *   → pick 1..5 verified safe fodder ships (filtered via `game-filter` when available,
- *     else paged by `Lv順`) → 「近代化改修開始」 → 「はい」
+ *   → pick 1..5 verified safe fodder ships by instance → 「近代化改修開始」 → 「はい」
  *   → wait for `api_req_kaisou/powerup` / consumed fodder → dismiss animation → 母港
  */
 
@@ -200,43 +199,30 @@ function pagerLayout(anchors = uiAnchors.load()) {
   }
 }
 
-/**
- * Which page and row is this fodder on, in the list the picker is showing right now?
- *
- * The client's answer comes first: `gameFilter.fodderOrder()` returns the very array the list view
- * draws from, so the row is exact.  Guessing the order from the roster is what went wrong before —
- * the sort is by level and the ties are broken by rules of the plugin's own, and a five-fodder run
- * that guessed consumed 満潮/曙/敷波/多摩/千歳 while the plan named 長良/多摩/満潮/黒潮/如月.
- *
- * The two fallbacks are kept for a client whose scene graph cannot be read: the filtered list puts
- * the wanted ship on row 1 by construction, and the model's own sort is the last resort.
- *
- * @returns {Promise<{ok: boolean, page?: number, row?: number, via?: string, reason?: string}>}
- */
-async function fodderPlacement(fid, fodder, context) {
+// The powerup drawer has its own order. Never guess from the roster or a
+// previous formation filter. Read again after navigation, before clicking.
+async function fodderPlacement(fid, page) {
   const filter = require('./game-filter')
-  let client = await filter.fodderOrder().catch(() => null)
-  if (context.requireLive) {
-    for (let n = 0; n < 5 && !(client?.ok && client.ids?.includes(Number(fid))); n++) {
-      await pacing.pause(300)
-      client = await filter.fodderOrder().catch(() => null)
-    }
-    if (!client?.ok || !Array.isArray(client.ids) || !client.ids.length) {
-      return { ok: false, reason: '未读到当前素材列表，已停止选船' }
+  const first = fodderRowPoint(0)
+  const second = fodderRowPoint(1)
+  if (!first || !second) return { ok: false, reason: '未校准素材列表' }
+  const layout = { x: first.gx, y: first.gy, pitch: second.gy - first.gy }
+  for (let n = 0; n < 6; n++) {
+    if (n) await pacing.pause(250)
+    const view = await filter.fodderOrder(page ? layout : null).catch(() => null)
+    if (!view?.ok || !Array.isArray(view.ids)) continue
+    const at = view.ids.indexOf(fid)
+    if (at < 0 || view.ids.lastIndexOf(fid) !== at) continue
+    const desired = Math.floor(at / ROWS_PER_PAGE) + 1
+    if (!page) return { ok: true, page: desired }
+    if (view.rows) {
+      const row = view.rows.indexOf(fid)
+      if (!view.rows.includes(-1) && row >= 0 && row === view.rows.lastIndexOf(fid)) return { ok: true, page, row }
+    } else if (view.ids.length === 1 && page === 1) {
+      return { ok: true, page, row: 0 }
     }
   }
-  if (client && client.ok && Array.isArray(client.ids) && client.ids.length) {
-    const at = client.ids.indexOf(Number(fid))
-    if (at < 0) return { ok: false, reason: `素材列表里没有 ${fodder.name}（#${fid}），已停止` }
-    return { ok: true, page: Math.floor(at / ROWS_PER_PAGE) + 1, row: at % ROWS_PER_PAGE, via: 'client' }
-  }
-  if (context.filteredMatch) return { ok: true, page: 1, row: 0, via: 'filter' }
-  const list = modernizePlan
-    .inGameFodderList(context.all, context.targetId)
-    .filter(ship => !context.used.includes(ship.id))
-  const at = list.findIndex(ship => ship.id === Number(fid))
-  if (at < 0) return { ok: false, reason: `在素材列表中找不到 ${fodder.name} (#${fid})` }
-  return { ok: true, page: Math.floor(at / ROWS_PER_PAGE) + 1, row: at % ROWS_PER_PAGE, via: 'model' }
+  return { ok: false, reason: `无法定位素材 #${fid} 的实际行，停止选船` }
 }
 
 async function goToFodderPage(page) {
@@ -373,10 +359,10 @@ async function selectOtherShip(target, gameFilter, view) {
   }
 }
 
-async function verifyOtherBatch(target, ids, gameFilter) {
+// Display order can change, but each click must add exactly the requested instance.
+async function verifyBatch(target, ids, gameFilter) {
   const live = modernizePlan.listAllShips().find(s => s.id === target.id)
-  if (!live || live.deckId || live.sailing || live.docked || !live.canModernize) return false
-  // Slot order does not affect consumption. Require the exact same unique instances.
+  if (!live || live.deckId !== target.deckId || live.sailing || live.docked || !live.canModernize) return false
   return Boolean(await waitSelection(gameFilter, view =>
     view.selected === target.id && view.target === target.id &&
     Array.isArray(view.fodder) && view.fodder.length === ids.length &&
@@ -442,12 +428,6 @@ async function runModernize(planInput, options = {}) {
       }
     }
 
-    if (options.useFilter !== false) {
-      useFilter = await gameFilter.beginForModernize(fodderIds, {
-        label: `近代化素材(${target.name})`,
-      })
-    }
-
     const entered = await remodelFlow.goToRemodel()
     if (!entered.ok) return { ok: false, reason: entered.reason }
 
@@ -474,8 +454,9 @@ async function runModernize(planInput, options = {}) {
     await pressAnchor('modernize.tab', '切换到「近代化改修」')
     await pacing.pause(1100)
 
-    if (!target.deckId && !(await verifyOtherBatch(target, [], gameFilter))) {
-      return { ok: false, reason: '未确认舰队外改修目标，停止选择素材' }
+    recover = true
+    if (!(await verifyBatch(target, [], gameFilter))) {
+      return { ok: false, reason: '未确认改修目标或素材槽未清空，停止选择素材' }
     }
 
     const beforeStats = {
@@ -491,12 +472,13 @@ async function runModernize(planInput, options = {}) {
       const slotPt = fodderSlotPoint(k)
       if (!slotPt) return { ok: false, reason: '未校准 modernize.slot1 / modernize.slot2' }
 
-      const remainingIds = fodderIds.slice(k)
-      if (useFilter) {
-        await gameFilter.beginForModernize(remainingIds, {
+      if (options.useFilter !== false) {
+        const applied = await gameFilter.beginForModernize([fid], {
           exclude: fodderIds.slice(0, k),
           label: `近代化素材(${target.name})`,
         })
+        if (!applied) return { ok: false, reason: '未能更新素材筛选，停止选船' }
+        useFilter = true
       }
 
       await tap(slotPt, `近代化：选择第 ${k + 1} 素材槽`)
@@ -510,33 +492,15 @@ async function runModernize(planInput, options = {}) {
         }
       }
 
-      let filteredMatch = false
-      if (useFilter) {
-        const st = await gameFilter.status().catch(() => null)
-        const meta = st && st.ok ? st.shipMeta : null
-        filteredMatch = Boolean(
-          meta &&
-            meta.mode === 'fodder' &&
-            meta.shown > 0 &&
-            Array.isArray(meta.ids) &&
-            Number(meta.ids[0]) === fid,
-        )
-      }
-
-      const spot = await fodderPlacement(fid, fodder, {
-        requireLive: !target.deckId,
-        filteredMatch,
-        all: safetyCheck.all,
-        targetId: target.id,
-        used: fodderIds.slice(0, k),
-      })
-      if (!spot.ok) return { ok: false, reason: spot.reason }
-
-      const paged = await goToFodderPage(spot.page)
+      const dest = await fodderPlacement(fid)
+      if (!dest.ok) return dest
+      const paged = await goToFodderPage(dest.page)
       if (!paged.ok) return { ok: false, reason: paged.reason }
+      const spot = await fodderPlacement(fid, dest.page)
+      if (!spot.ok) return spot
       const rowPt = fodderRowPoint(spot.row)
       if (!rowPt) return { ok: false, reason: '未校准 modernize.shipRow1 / modernize.shipRow2' }
-      await tap(rowPt, `近代化：选素材 ${fodder.name} Lv${fodder.lv}（第 ${spot.page} 页第 ${spot.row + 1} 行）`)
+      await tap(rowPt, `近代化：选素材（第 ${spot.page} 页第 ${spot.row + 1} 行）`)
 
       await pacing.pause(800)
       // This client closes the list as soon as a row is pressed, so there is nothing to confirm.
@@ -545,15 +509,16 @@ async function runModernize(planInput, options = {}) {
         await pressAnchor('modernize.shipConfirm', '近代化：确认素材舰')
         await pacing.pause(1000)
       }
-      if (!target.deckId && !(await verifyOtherBatch(target, fodderIds.slice(0, k + 1), gameFilter))) {
-        return { ok: false, reason: `第 ${k + 1} 艘素材核对失败，预期 #${fid}，已停止` }
+      if (!(await verifyBatch(target, fodderIds.slice(0, k + 1), gameFilter))) {
+        return { ok: false, reason: `第 ${k + 1} 艘素材不符，预期 ${fodder.name} #${fid}，已停止` }
       }
+      log.info(`近代化：已核对 ${fodder.name} Lv${fodder.lv} #${fid}（${k + 1}/${fodderIds.length}）`)
     }
 
     const preConfirm = assertFodderStillSafe(fodderIds, target.id, maxLv)
     if (!preConfirm.ok) return { ok: false, reason: preConfirm.reason }
 
-    if (!target.deckId && !(await verifyOtherBatch(target, fodderIds, gameFilter))) {
+    if (!(await verifyBatch(target, fodderIds, gameFilter))) {
       return { ok: false, reason: '改修目标或素材实例不符，取消改修' }
     }
 
@@ -566,7 +531,7 @@ async function runModernize(planInput, options = {}) {
     recover = false
     await pressAnchor('modernize.start', '点击「近代化改修開始」')
     await pacing.pause(1000)
-    if (!target.deckId && !(await verifyOtherBatch(target, fodderIds, gameFilter))) {
+    if (!(await verifyBatch(target, fodderIds, gameFilter))) {
       return { ok: false, reason: '改修确认时目标或素材已变化，未提交' }
     }
     const finalCheck = assertFodderStillSafe(fodderIds, target.id, maxLv)

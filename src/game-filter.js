@@ -485,12 +485,12 @@ async function screen() {
 }
 
 // Read either the current 改装 target selection or the open fodder picker.
-async function readRemodelView(method) {
+async function readRemodelView(method, layout) {
   const saved = read()
   const payload = payloadFor(saved.plan, saved.enabled, null, { label: saved.label, fodderIds: saved.fodderIds })
   const install = `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
   const script =
-    'window.__kanauto_filter && window.__kanauto_filter.' + method + '()'
+    'window.__kanauto_filter && window.__kanauto_filter.' + method + '(' + JSON.stringify(layout || null) + ')'
 
   const first = await queryGame(script, install)
   if (first && first.ok) return first
@@ -573,7 +573,7 @@ module.exports = {
   setEnabled,
   status,
   screen,
-  fodderOrder: () => readRemodelView('fodderOrder'),
+  fodderOrder: layout => readRemodelView('fodderOrder', layout),
   remodelSelection: () => readRemodelView('remodelSelection'),
   tick,
   read,

@@ -627,6 +627,30 @@ test('the fodder rows are read from the list the client is drawing', () => {
   assert.strictEqual(res.count, 3)
 })
 
+test('the powerup drawer filters same-master copies by visible instance, and restores hidden rows', () => {
+  const { page } = runRuntime({ version: 'single', enabled: true, fodderIds: [31] })
+  const filter = page.window.__kanauto_filter
+  const row = (memID, y) => ({
+    visible: true, ship: { memID, mstID: 5 },
+    getBounds: () => ({ x: 700, y, width: 400, height: 40 }),
+  })
+  const first = row(17, 190)
+  const second = row(31, 232)
+  const choice = { targets: [second.ship, first.ship] }
+  const stage = { children: [{ _taskKindaika: { taskShipChoice: choice }, children: [first, second] }] }
+  page.window.PIXI.WebGLRenderer.prototype.render.call({}, stage)
+  const layout = { x: 800, y: 210, pitch: 42 }
+  assert.deepStrictEqual(filter.fodderOrder(layout).rows.slice(0, 2), [17, 31])
+  assert(!first.visible && second.visible)
+  filter.setPlan({ enabled: true, fodderIds: [17] })
+  assert(first.visible && second.visible)
+  filter.fodderOrder(layout)
+  assert(first.visible && !second.visible)
+  filter.setEnabled(false)
+  assert(first.visible && second.visible)
+  assert.deepStrictEqual(choice.targets.map(s => s.memID), [31, 17])
+})
+
 test('with the fodder list closed the order is not invented', () => {
   const res = fodderOrderOf({ children: [] })
   assert.strictEqual(res.ok, false)
