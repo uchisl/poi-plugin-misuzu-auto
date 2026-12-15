@@ -580,13 +580,34 @@ async function develop(options = {}) {
   }
 }
 
-/** 建造 one ship on the first free dock. */
+/**
+ * 建造 one ship on the first free dock.
+ *
+ * A finished ship waiting in a dock still occupies it (`complete`, not `empty`), so "no free dock"
+ * usually means "one collect away from a free dock" — especially in the daily chain, where the
+ * previous build can be done by the time the next 建造 step comes round.  Collect those first and
+ * look again; only a row that is genuinely still building is a refusal.
+ */
 async function construct(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 20000
-  const free = freeDockIndex()
+  let free = freeDockIndex()
+  let atHub = false
+  if (free < 0 && dockStates().includes('complete')) {
+    const collected = await receiveCompleted({ timeoutMs })
+    if (!collected.ok) return collected
+    if (collected.count) log.info(`没有空闲建造渠，已先收取 ${collected.count} 艘完成舰娘`)
+    atHub = true
+    free = freeDockIndex()
+  }
   if (free < 0 || !UI.docks[free]) return { ok: false, reason: '没有空闲建造渠' }
-  const entered = await goToFactory()
-  if (!entered.ok) return entered
+  if (atHub) {
+    // receiveCompleted() leaves the client on the 工廠 hub; re-entering from the port would be a
+    // pointless round trip (and a second chance to land on a popup).
+    if (!(await waitForFactoryHub())) return { ok: false, reason: '收取后未确认工廠主界面，暂停建造' }
+  } else {
+    const entered = await goToFactory()
+    if (!entered.ok) return entered
+  }
   if (dockStates()[free] !== 'empty') return { ok: false, reason: '建造渠状态已变化' }
   const point = UI.docks[free]
   await tap(point, `建造渠 ${free + 1}「選択」`)

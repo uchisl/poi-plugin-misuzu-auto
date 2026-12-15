@@ -760,6 +760,17 @@ test('a grey band that is the wrong shape is not mistaken for the switch', () =>
   assert.match(read.reason, /高度|宽度|不像/)
 })
 
+test('建造 collects finished ships first when no dock is empty', () => {
+  const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
+  const fn = src.slice(src.indexOf('async function construct'), src.indexOf('// Both the hub and the ship reveal'))
+  const collectAt = fn.indexOf('receiveCompleted(')
+  const failAt = fn.indexOf("reason: '没有空闲建造渠'")
+  assert.match(fn, /dockStates\(\)\.includes\('complete'\)/)
+  assert.ok(collectAt >= 0 && failAt > collectAt, 'collect before refusing for lack of a free dock')
+  assert.ok(fn.indexOf('freeDockIndex()') < collectAt, 'only after the first free-dock check fails')
+  assert.match(fn, /waitForFactoryHub\(\)/, 'stays on the hub receiveCompleted left it on')
+})
+
 test('開発 sets the mode explicitly and never presses the old blind coordinate', () => {
   const src = fs.readFileSync(path.join(SRC, 'factory-flow.js'), 'utf8')
   const develop = src.slice(src.indexOf('async function develop'), src.indexOf('async function construct'))
