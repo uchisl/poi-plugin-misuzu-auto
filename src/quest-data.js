@@ -69,10 +69,8 @@ const CATEGORY = {
 /**
  * Categories this plugin can actually finish.
  *
- * 演習 (3) is excluded outright: exercises are a separate screen with their own opponent list, and
- * nothing here touches them.  Accepting an exercise quest just parks it in one of the six slots until
- * it expires — measured, that is exactly what happened: #303「演習」で練度向上！ was accepted while
- * only expeditions were running.
+ * 演習 (3) is reserved for the exercise module. The general quest queue does
+ * not accept exercise quests on its own.
  *
  * 編成 (1) is excluded for the same reason: the composition flow serves expedition requirements, not
  * the composition quests.

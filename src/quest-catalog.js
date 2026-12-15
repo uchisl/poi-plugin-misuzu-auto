@@ -2,6 +2,7 @@
 
 const path = require('path')
 const { log } = require('./log')
+const questData = require('./quest-data')
 const types = 'X DE DD CL CLT CA CAV CVL FBB BB BBV CV X SS SSV AP AV LHA CVB AR AS CT AO'.split(' ')
 let catalog
 
@@ -57,6 +58,9 @@ function fleets(expr) {
 
 function testSelector(selector, ship) {
   const { domain, indexes } = load()
+  if (!domain && Object.keys(selector).every(key => key === 'masterIds')) {
+    return !selector.masterIds?.length || selector.masterIds.includes(Number(ship.api_ship_id))
+  }
   return domain.selectorMatchesShip(selector, ship, ship.master, indexes)
 }
 
@@ -123,6 +127,17 @@ function compile(predicates, rank) {
   return args
 }
 
+function distinctMatches(demands, ships, matches, index = 0, used = new Set()) {
+  if (index === demands.length) return true
+  return ships.some((ship, slot) => {
+    if (used.has(slot) || !matches(demands[index], ship, slot)) return false
+    used.add(slot)
+    const ok = distinctMatches(demands, ships, matches, index + 1, used)
+    used.delete(slot)
+    return ok
+  })
+}
+
 function validFleet(predicates, ships) {
   return predicates.every(f => {
     const matches = (g, ship, i) => (!g.role || i === 0) && testSelector(g.selector, ship)
@@ -132,11 +147,13 @@ function validFleet(predicates, ships) {
     if (f.allowOnlyListed && ships.some(s => ![...f.positions, ...f.groups].some(g => testSelector(g.selector, s)))) return false
     for (const g of f.groups) {
       const selected = ships.filter(s => testSelector(g.selector, s))
-      const count = g.distinctBy === 'family' ? new Set(selected.map(s => load().indexes.ships.get(s.api_ship_id)?.familyId)).size : selected.length
+      const count = g.distinctBy === 'family'
+        ? new Set(selected.map(s => load().indexes?.ships.get(s.api_ship_id)?.familyId || s.api_ship_id)).size
+        : selected.length
       if (count < g.min || count > g.max) return false
     }
     return f.distinct === false ? demands.every(g => ships.some((s, i) => matches(g, s, i))) :
-      load().domain.assignDistinct(demands, ships, matches)
+      (load().domain?.assignDistinct || distinctMatches)(demands, ships, matches)
   })
 }
 
@@ -207,4 +224,74 @@ function stages(q) {
   })
 }
 
-module.exports = { load, lookup, parseOrder, stages, validFleet, formation }
+const practiceEvents = new Set(['practice', 'practice_win', 'practice_win_a', 'practice_win_s'])
+const unrestrictedPractice = new Set([301, 302, 303, 304, 311])
+const sauryParticipants = [14, 15, 16, 74, 93, 94, 144, 145, 167, 208, 230, 231, 232, 233, 282, 320,
+  330, 357, 407, 421, 423, 557, 627, 665, 944, 949, 961, 962, 963, 967, 968, 995, 1000, 1053, 1055, 1058, 1060]
+// 秋月型 (class 54: 秋月/照月/涼月/初月/冬月/花月) plus 秋雲, 秋霜, 秋津洲 — the 2611Cw1 lineup.
+const akizukiAutumn = [421, 422, 423, 532, 533, 1041, 132, 625, 445]
+// 2611Cw2 (current, after the 2026-11-24 maintenance): しまね丸/熊野丸/山汐丸/Béarn/狭霧/天霧/
+// 村雨/夕立/敷波/大潮/曙 as flagship.  Base masterIds only: remodelAccepted accepts the whole family.
+const sauryPrep = [1003, 943, 900, 1055, 480, 479, 44, 45, 14, 96, 15]
+
+// Exercise quests the external quest-planner catalog does not carry yet.  That catalog was last
+// written on 2026-10-26 and stops at #383, so the November saury-season exercise quests have no
+// entry there; without these they never appear in the 演习任务 dropdown.  The rules come from the
+// quest text (same wording as poi-plugin-quest-info-2).
+const builtinPractice = [
+  { no: 369, code: '2611Cw3', title: '【鎮守府秋刀魚祭り】秋刀魚塩焼き演習！', choice: true,
+    rules: [{ positions: [], groups: [{ selector: { masterIds: sauryParticipants }, min: 4 }],
+      forbidden: [], size: {}, distinct: true }] },
+  // 【期間限定任務】秋月型演習任務 2026 — 3+ ships from 秋月型 / 秋雲 / 秋霜 / 秋津洲, 3× A win.
+  { no: 381, code: '2611Cw1', title: '【期間限定任務】秋月型演習任務 2026', choice: true,
+    rules: [{ positions: [], groups: [{ selector: { masterIds: akizukiAutumn }, min: 3 }],
+      forbidden: [], size: {}, distinct: true }] },
+  // 【期間限定任務】秋刀魚祭準備演習！ — one of the listed ships as flagship, fleet of 4+ ships in
+  // total (the other three are unrestricted), 3× S win.
+  { no: 386, code: '2611Cw2', title: '【期間限定任務】秋刀魚祭準備演習！', choice: true,
+    rules: [{ positions: [{ role: 'flagship', selector: { masterIds: sauryPrep } }],
+      groups: [{ selector: {}, min: 3 }],
+      forbidden: [], size: {}, distinct: true }] },
+]
+
+function practiceQuests() {
+  const builtin = new Set(builtinPractice.map(q => q.no))
+  const entries = load().quests.filter(q => q.raw.category === 'exercise' && !builtin.has(q.no))
+  for (const no of unrestrictedPractice) {
+    if (!entries.some(q => q.no === no) && !builtin.has(no)) entries.push({ no, title: `演习任务 #${no}`, choice: false })
+  }
+  const out = [...entries, ...builtinPractice]
+  // The game's own quest list (`api_get_member/questlist`, cached in quest-data) knows every
+  // exercise quest the client currently offers, including ones newer than the catalog.  It only
+  // carries the number, title, category and progress — no wiki code and no structured requirements —
+  // so these are listed by live title and practiceQuest() refuses them until rules are written.
+  for (const q of questData.known()) {
+    if (q.category !== 3 || !q.no || out.some(item => item.no === q.no)) continue
+    out.push({ no: q.no, code: '', title: q.title || `演习任务 #${q.no}`, choice: true, live: true })
+  }
+  return out.sort((a, b) => a.no - b.no)
+}
+
+function practiceQuest(no) {
+  const quest = practiceQuests().find(q => q.no === Number(no))
+  if (!quest) throw new Error('未找到可核对的演习任务资料')
+  if (quest.rules) return { ...quest, rules: quest.rules }
+  if (!quest.raw) {
+    if (unrestrictedPractice.has(quest.no)) return { ...quest, rules: [] }
+    throw new Error(`演习任务 #${quest.no} 只有游戏里的标题，还没有编成规则，无法自动编队`)
+  }
+  const req = quest.raw.requirements
+  if (req.unresolved.length || req.costs.length || req.completion.logic !== 'all' || !req.objectives.length ||
+      req.objectives.some(o => !practiceEvents.has(o.event) ||
+        [o.target.mapIds, o.target.mapNodes, o.target.missionIds, o.target.enemyShipTypeIds].some(target => target?.length))) {
+    throw new Error('此演习任务包含无法核对的条件或额外操作')
+  }
+  const rules = [...fleets(req.conditions), ...req.objectives.flatMap(o => fleets(o.constraints))]
+  if (rules.some(rule => rule.positions.some(pos => pos.role !== 'flagship'))) throw new Error('此任务有指定僚舰顺位')
+  return { ...quest, rules }
+}
+
+module.exports = {
+  load, lookup, parseOrder, stages, validFleet, formation, practiceQuests, practiceQuest, testSelector,
+  familyOf: ship => load().indexes?.ships.get(Number(ship.api_ship_id))?.familyId,
+}

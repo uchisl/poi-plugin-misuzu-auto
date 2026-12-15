@@ -146,6 +146,9 @@ function SlotPicker({ slot, gameShip, picked, ships, onPick }) {
               zIndex: 50,
               left: 32,
               right: 0,
+              // The dropdown is sized by its slot.  In a flex row an empty slot collapses to
+              // 「（空）」, which left the search box a few pixels wide; keep a usable minimum.
+              minWidth: 220,
               top: '100%',
               marginTop: 2,
               background: '#1b2530',

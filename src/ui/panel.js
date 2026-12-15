@@ -15,6 +15,7 @@ const daihatsu = require('../daihatsu')
 const { SlotPicker } = require('./ship-picker')
 const { EquipPicker, listOwned } = require('./equip-picker')
 const { ModernizeTab } = require('./modernize-tab')
+const { PracticeTab } = require('./practice-tab')
 const fleetPresets = require('../fleet-presets')
 const uiAnchors = require('../ui-anchors')
 const pngCodec = require('../vision/png')
@@ -3829,6 +3830,7 @@ const TABS = [
   { id: 'modernize', label: '近代化' },
   { id: 'repair', label: '修理' },
   { id: 'sortie', label: '出击' },
+  { id: 'practice', label: '演习' },
   { id: 'special', label: '特殊出击' },
   { id: 'sparkle', label: '刷闪' },
   { id: 'quest', label: '任务' },
@@ -4261,6 +4263,8 @@ function Panel(props) {
             ? toolView(h(CalibrationTab))
             : tab === 'repair'
               ? h(RepairTab, { status })
+              : tab === 'practice'
+                ? h(PracticeTab, { cfg, patch })
               : tab === 'sortie'
                 ? h(SortieTab, { status })
                 : tab === 'special'

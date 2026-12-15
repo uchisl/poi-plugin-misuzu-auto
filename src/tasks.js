@@ -188,6 +188,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
           (ctx.settings.modernize && ctx.settings.modernize.enabled) ||
           (ctx.settings.dailyCraft && ctx.settings.dailyCraft.enabled) ||
           (ctx.settings.questChain && ctx.settings.questChain.enabled) ||
+          (ctx.settings.practice && ctx.settings.practice.enabled) ||
           (ctx.settings.quest && ctx.settings.quest.enabled),
       )
       if (!anyEnabled) return null
@@ -791,6 +792,15 @@ const TASKS = [  /* ---------------------------- repair ------------------------
   },
 
   {
+    id: 'practice',
+    title: '演习',
+    priority: 47,
+    evaluate(ctx) {
+      if (!require('./practice-plan').planDue(ctx.settings.practice, ctx.practiceProgress, ctx.now)) return null
+      return { taskId: 'practice', label: '进行本轮演习', flow: { type: 'practice' }, cooldownMs: 3000 }
+    },
+  },
+  {
     id: 'questChain',
     title: '连续出击任务',
     priority: 55,
@@ -945,7 +955,7 @@ function evaluateAll(ctx) {
     if (factoryOnly && task.id !== 'dailyCraft' && task.id !== 'game-start') continue
     // Keep the quest slots and first fleet reserved even during the chain's cooldown.
     if (!factoryOnly && ctx.settings.questChain && ctx.settings.questChain.enabled &&
-        ['quest', 'dailyCraft', 'sortie', 'sortie-repair', 'sparkle', 'farm', 'farmMaterials', 'modernize'].includes(task.id)) continue
+        ['quest', 'dailyCraft', 'sortie', 'sortie-repair', 'sparkle', 'farm', 'farmMaterials', 'modernize', 'practice'].includes(task.id)) continue
     try {
       const proposal = task.evaluate(ctx)
       if (proposal) proposals.push({ ...proposal, priority: task.priority })

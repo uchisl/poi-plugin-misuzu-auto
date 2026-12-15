@@ -149,6 +149,14 @@ const DEFAULTS = {
     hpThreshold: 50,
     resupplyFirst: true,
   },
+  practice: {
+    enabled: false,
+    mode: 'quest',
+    questNo: 303,
+    traineeIds: [],
+    fixedShips: [],
+    nightBattle: false,
+  },
   questChain: {
     enabled: false, order: 'Bw10, Bm1, Bm2', limit: 12,
     index: 0, attempts: 0, status: '', session: 0, progress: {}, notices: [],

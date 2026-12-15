@@ -18,6 +18,7 @@ const sortieFlow = require('./sortie-flow')
 const bossWatch = require('./boss-watch')
 const sparkleFlow = require('./sparkle-flow')
 const resupplyFlow = require('./resupply-flow')
+const practiceFlow = require('./practice-flow')
 const uiAnchors = require('./ui-anchors')
 const gameFilter = require('./game-filter')
 const poi = require('./poi')
@@ -280,7 +281,7 @@ class Engine {
     // master switch off on its own — which is what happened while a sortie was being tested by
     // hand.  The sortie flow itself owns the client until it returns the fleet home, so the
     // engine waits.
-    if (sortieFlow.isBusy() || sortieFlow.currentSortieDeck()) {
+    if (sortieFlow.isBusy() || sortieFlow.currentSortieDeck() || practiceFlow.battleOpen()) {
       this.lastProposal = { taskId: 'idle', label: '舰队出击中，等待回港' }
       this.notify()
       return
@@ -375,6 +376,7 @@ class Engine {
       settings: cfg,
       counters: this.counters,
       now,
+      practiceProgress: practiceFlow.readProgress(),
       state: { sparkleBusy: Boolean(this.sparkleActive) || sparkleFlow.isBusy() },
       // tasks can ask whether the anchors their flow needs are calibrated, so they
       // only propose an anchor-driven action when it can actually run
@@ -578,6 +580,8 @@ class Engine {
                     ? await expeditionFlow.refreshExpeditionState()
                     : flow.type === 'recall'
                       ? await expeditionFlow.recall(flow.deckId)
+                    : flow.type === 'practice'
+                      ? await practiceFlow.run()
                     : flow.type === 'dispatchAll'
                       // the whole batch in one flow, so nothing else can take the port between two
                       // dispatches and leave a fleet idle

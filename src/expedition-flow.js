@@ -45,6 +45,8 @@ const SCREEN_BY_API = [
   ['api_port/port', 'port'],
   ['api_get_member/chart_additional_info', 'sortieMenu'],
   ['api_get_member/mission', 'list'],
+  ['api_get_member/practice', 'practice'],
+  ['api_req_member/get_practice_enemyinfo', 'practice'],
   ['api_get_member/mapinfo', 'sortieMap'],
   // Opening 入渠 refetches the dock list; that request is the only announcement of
   // the dock screen, which otherwise has no unique element to match against.

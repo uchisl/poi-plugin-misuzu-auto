@@ -51,8 +51,9 @@ async function main() {
 
   // switch through every tab by rendering each one directly
   const panelModule = require('../src/ui/panel')
-  for (const tab of ['overview', 'expedition', 'fleet', 'modernize', 'repair', 'sortie', 'special', 'quest', 'record', 'vision', 'log', 'settings']) {
+  for (const tab of ['overview', 'expedition', 'fleet', 'modernize', 'repair', 'sortie', 'practice', 'special', 'quest', 'record', 'vision', 'log', 'settings']) {
     const html2 = renderToString(React.createElement(panelModule.Panel, { initialTab: tab }))
+    if (tab === 'practice') assert(html2.includes('固定阵容练级') && html2.includes('下一次刷新'))
     assert.ok(html2.includes('自动提督'))
     console.log(`tab ${tab}: ok (${html2.length} bytes)`)
   }
