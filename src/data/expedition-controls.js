@@ -23,7 +23,8 @@ const layout = {
   "expedition.sector505": [505, 675, 841, 46, 43],
   "expedition.sector565": [565, 675, 884, 46, 43],
   "expedition.next": [451, 626, 927, 40, 44],
-  "expedition.list": [494, 213, 971, 659, 39]
+  "expedition.list": [494, 213, 971, 659, 39],
+  "expedition.fleet-heading": [561, 123, 1010, 91, 30]
 }
 
 let atlas

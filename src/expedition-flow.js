@@ -961,9 +961,16 @@ async function dispatchInner(deckId, missionId, spec, options) {
     return { ok: false, reason: `找不到远征 #${missionId}（可能尚未解锁，或编号识别不清）` }
   }
   await clickExpeditionPoint(row, `选择远征 ${spec.number} ${spec.name}`)
-  const detail = await expeditionFrame()
-  if (!expeditionVision.confirmsSelection(detail, row)) {
-    return { ok: false, reason: `远征 ${spec.number} 的选中行与详情无法核对，已停止` }
+  let detail
+  let issue
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await pacing.pause(350)
+    detail = await expeditionFrame()
+    issue = expeditionVision.selectionIssue(detail, row)
+    if (issue === null) break
+  }
+  if (issue !== null) {
+    return { ok: false, reason: `远征 ${spec.number} 的选中行与详情无法核对（${issue}），已停止` }
   }
 
   const controls = expeditionVision.controls
@@ -985,6 +992,9 @@ async function dispatchInner(deckId, missionId, spec, options) {
 
   if (!expeditionVision.confirmsFleetScreen(frame, detail) || expeditionVision.selectedFleet(frame) !== Number(deckId)) {
     return { ok: false, reason: `远征 ${spec.number} 或第 ${deckId} 舰队无法确认，已停止` }
+  }
+  if (!expeditionVision.canStart(frame)) {
+    return { ok: false, reason: `第 ${deckId} 舰队的「遠征開始」按钮未启用，已停止` }
   }
   await clickExpeditionPoint(controls[REQUIRED.start], '遠征開始')
 

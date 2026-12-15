@@ -69,15 +69,15 @@ function trim(bitmap) {
     .map(row => row.slice(left, right))
 }
 
-function overlap(first, second, width, height) {
+function overlap(first, second, width, height, dx = 0, dy = 0) {
   let common = 0
   let total = 0
   for (let y = 0; y < height; y++) {
     const a = first[Math.floor(y * first.length / height)]
-    const b = second[Math.floor(y * second.length / height)]
+    const b = second[Math.floor((y + dy) * second.length / height)]
     for (let x = 0; x < width; x++) {
       const p = a[Math.floor(x * a.length / width)]
-      const q = b[Math.floor(x * b.length / width)]
+      const q = b?.[Math.floor((x + dx) * b.length / width)] || 0
       common += p && q
       total += p || q
     }
@@ -130,41 +130,74 @@ function findRow(rows, number) {
   return matching.length === 1 ? matching[0] : null
 }
 
-function sameTitle(expected, actual) {
-  if (!expected.length || !actual.length) return false
+function titleScore(expected, actual) {
+  if (!expected.length || !actual.length) return 0
   const expectedRatio = expected[0].length / expected.length
   const actualRatio = actual[0].length / actual.length
-  if (Math.abs(expectedRatio - actualRatio) > expectedRatio * 0.13) return false
-  return overlap(expected, actual, expected[0].length * 2, 35) >= 0.53
+  if (Math.abs(expectedRatio - actualRatio) > expectedRatio * 0.13) return 0
+  // The list and details render Japanese glyphs at different sizes. Allow a
+  // small alignment adjustment after resizing the two masks to the same grid.
+  const width = expected[0].length
+  let score = 0
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      score = Math.max(score, overlap(expected, actual, width, 26, dx, dy))
+    }
+  }
+  return score
+}
+
+function selectedRows(frame) {
+  return rowCenters.filter(gy => {
+    let green = 0
+    for (let y = gy - 10; y <= gy + 10; y += 5) {
+      for (let x = 465; x <= 487; x += 2) {
+        const i = (y * frame.width + x) * 4
+        const [r, g, b] = [frame.data[i], frame.data[i + 1], frame.data[i + 2]]
+        if (g >= 212 && g > r && g - b >= 9) green++
+      }
+    }
+    return green >= 30
+  })
+}
+
+function selectionIssue(frame, row) {
+  if (!controlVisible(frame, 'expedition.decide')) return '未出现可确认的「決定」按钮'
+  const rows = scanList(frame)
+  const current = rows && findRow(rows, row.number)
+  if (!current || current.gy !== row.gy) return '目标编号或行位置已变化'
+  const active = selectedRows(frame)
+  if (active.length !== 1 || active[0] !== current.gy) return '未确认目标行已高亮'
+  const detailTitle = trim(readInk(frame, 857, 200, 337, 29))
+  const targetScore = titleScore(row.title, detailTitle)
+  const similarRow = rows.some(item => item.gy !== current.gy && titleScore(item.title, detailTitle) > targetScore - 0.04)
+  if (targetScore < 0.53 || similarRow) return '列表名称与详情标题无法匹配'
+  return null
 }
 
 function confirmsSelection(frame, row) {
-  if (!controlVisible(frame, 'expedition.decide')) return false
-  const rows = scanList(frame)
-  const current = rows && findRow(rows, row.number)
-  if (!current || current.gy !== row.gy) return false
-  // The selected row is pale green, whereas the unselected rows are beige.
-  const i = (row.gy * frame.width + 482) * 4
-  if (frame.data[i + 1] <= frame.data[i] || frame.data[i + 1] - frame.data[i + 2] < 9) return false
-  return sameTitle(row.title, trim(readInk(frame, 857, 200, 337, 29)))
+  return selectionIssue(frame, row) === null
 }
 
 function confirmsFleetScreen(frame, detail) {
-  if (!controlVisible(frame, 'expedition.start')) return false
+  if (!controlVisible(frame, 'expedition.fleet-heading')) return false
   // The details pane shifts left when the fleet pane opens. Compare the visible
   // start of its title with the title already checked on the selection screen.
-  const title = match.prepare(match.toGray(png.crop(detail, 858, 202, 108, 24)))
-  const region = match.toGray(png.crop(frame, 313, 199, 116, 31))
+  const titleInk = trim(readInk(detail, 858, 200, 162, 29))
+  if (!titleInk.length) return false
+  const width = Math.min(162, titleInk[0].length + 6)
+  const title = match.prepare(match.toGray(png.crop(detail, 858, 202, width, 24)))
+  const region = match.toGray(png.crop(frame, 313, 199, width + 8, 31))
   for (let y = 0; y <= 7; y++) {
     for (let x = 0; x <= 8; x++) {
-      if (match.scoreAt(region, title, x, y) >= 0.84) return true
+      if (match.scoreAt(region, title, x, y) >= 0.89) return true
     }
   }
   return false
 }
 
 function selectedFleet(frame) {
-  if (!controlVisible(frame, 'expedition.start')) return null
+  if (!controlVisible(frame, 'expedition.fleet-heading')) return null
   const active = [542, 587, 632, 677].flatMap((x, index) => {
     let teal = 0
     for (let y = 157; y < 184; y++) {
@@ -178,6 +211,24 @@ function selectedFleet(frame) {
   return active.length === 1 ? active[0] : null
 }
 
+function canStart(frame) {
+  if (!controlVisible(frame, 'expedition.start')) return false
+  // Check both ends of the button so the cursor glow on a disabled grey
+  // button cannot look like the enabled blue or orange button.
+  return [806, 1013].every(left => {
+    let colored = 0
+    for (let y = 648; y < 686; y += 2) {
+      for (let x = left; x < left + 20; x += 2) {
+        const i = 4 * (y * frame.width + x)
+        const [r, g, b] = [frame.data[i], frame.data[i + 1], frame.data[i + 2]]
+        if ((b - g >= 15 && g - r >= 32) || (r - g >= 18 && g - b >= 26)) colored++
+      }
+    }
+    return colored >= 45
+  })
+}
+
 module.exports = {
-  controls, sectorX, missionSpec, controlVisible, scanList, findRow, confirmsSelection, confirmsFleetScreen, selectedFleet,
+  controls, sectorX, missionSpec, controlVisible, scanList, findRow, selectionIssue, confirmsSelection,
+  confirmsFleetScreen, selectedFleet, canStart,
 }
