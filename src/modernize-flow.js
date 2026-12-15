@@ -444,8 +444,18 @@ async function runModernize(planInput, options = {}) {
       }
     }
 
-    const entered = await remodelFlow.goToRemodel()
+    const navigation = { requireSelector: true, manual: manualRun }
+    const entered = await remodelFlow.goToRemodel(3, navigation)
     if (!entered.ok) return { ok: false, reason: entered.reason }
+    let initial = entered.selection
+    if (!initial?.ok) return { ok: false, reason: '未确认改装选船界面，停止选择舰娘' }
+    if (initial.target > 0) {
+      if (!(await recoverPort()).ok) return { ok: false, reason: '上次改修页面未退出，请手动返回母港' }
+      const reopened = await remodelFlow.goToRemodel(3, navigation)
+      if (!reopened.ok) return reopened
+      initial = reopened.selection
+      if (!initial?.ok || initial.target > 0) return { ok: false, reason: '未确认改装选船界面已恢复，已停止' }
+    }
 
     if (target.deckId > 0) {
       await pressAnchor('remodel.deck' + target.deckId, '近代化：切到第 ' + target.deckId + ' 舰队')
@@ -454,16 +464,6 @@ async function runModernize(planInput, options = {}) {
       await pacing.pause(1100)
     } else {
       recover = true
-      let initial = await gameFilter.remodelSelection().catch(() => null)
-      if (initial?.ok && initial.target > 0) {
-        recover = false
-        if (!(await recoverPort()).ok) return { ok: false, reason: '上次改修页面未退出，请手动返回母港' }
-        const reopened = await remodelFlow.goToRemodel()
-        if (!reopened.ok) return reopened
-        initial = await gameFilter.remodelSelection().catch(() => null)
-        if (initial?.target > 0) return { ok: false, reason: '改修页面仍有未退出的目标，已停止' }
-        recover = true
-      }
       const selected = await selectOtherShip(target, gameFilter, initial)
       if (!selected.ok) return selected
     }

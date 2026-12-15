@@ -53,12 +53,12 @@ function releaseLock() {
 }
 
 /** Single click primitive; always parks the pointer away from animated UI buttons. */
-async function tap(point, label) {
+async function tap(point, label, manual = manualRun) {
   bridge.assertNotStopped()
   if (!point || !Number.isFinite(point.gx) || !Number.isFinite(point.gy)) {
     throw new Error(`改装坐标缺失：${label}`)
   }
-  await bridge.clickGameDirect(point.gx, point.gy, { source: label, force: true, manual: manualRun })
+  await bridge.clickGameDirect(point.gx, point.gy, { source: label, force: true, manual })
   await bridge.hoverAway().catch(() => {})
   return point
 }
@@ -235,49 +235,47 @@ function pagerLayout(anchors = uiAnchors.load()) {
   }
 }
 
-/**
- * Is the 改装 screen showing?
- *
- * The scene graph answers first for the same reason it does in `formation-flow`: a run that starts
- * with 改装 already open has no packet to wait for, and pressing 「改装」 at the port's coordinate
- * while on 改装 lands on the ship portrait instead of opening anything.
- */
-async function detectRemodelScreen() {
-  const { apiScreen } = require('./expedition-flow')
-  const page = await require('./game-filter').screen().catch(() => null)
-  if (page && page.ok) {
-    if (page.overlay === 'remodel') return { screen: 'remodel', via: 'scene' }
-    if (page.overlay) return { screen: 'unknown', via: 'scene', overlay: page.overlay }
+// ship3 can arrive at port and the deck-number tab is not unique to 改装.
+// Check the port buttons together on one frame before trusting any scene object.
+async function detectRemodelScreen({ requireSelector = false } = {}) {
+  const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
+  if (!frame) return { screen: 'unknown' }
+  const check = name => uiAnchors.verify(bridge, name, { frame, local: true }).catch(() => null)
+  const sortie = await check('port.sortie')
+  const button = await check('port.remodel')
+  if (sortie?.ok || button?.ok) {
+    return sortie?.ok && button?.ok ? { screen: 'port', button } : { screen: 'unknown' }
   }
-  if (apiScreen().screen === 'remodel') return { screen: 'remodel', via: 'api' }
-  if (uiAnchors.ready('remodel.deck1')) {
-    const hit = await uiAnchors.verify(bridge, 'remodel.deck1', { local: true }).catch(() => ({ ok: false }))
-    if (hit.ok) return { screen: 'remodel', via: 'anchor', score: hit.score }
+  const filter = require('./game-filter')
+  const selection = await filter.remodelSelection().catch(() => null)
+  if (selection?.ok) return { screen: 'remodel', via: 'selector', selection }
+  if (!requireSelector) {
+    const page = await filter.screen().catch(() => null)
+    if (page?.ok && page.overlay === 'remodel') return { screen: 'remodel', via: 'scene' }
   }
   return { screen: 'unknown' }
 }
 
-/** Navigate from the port into the 改装 screen. */
-async function goToRemodel(maxSteps = 3) {
-  const expeditionFlow = require('./expedition-flow')
-  for (let i = 0; i < maxSteps; i += 1) {
-    const state = await detectRemodelScreen()
-    if (state.screen === 'remodel') return { ok: true }
-    if (i === 0) {
-      await expeditionFlow.clearPortOverlays({ manual: manualRun }).catch(() => {})
-    }
-    // 改装 is opened from the port, and every sub-screen (編成, 補給…) is drawn over that button:
-    // pressing its coordinate from 編成 lands on a ship portrait.  Going home is a precondition.
-    if (!(await expeditionFlow.portIsShowing())) {
-      await expeditionFlow.returnToPort(3, { manual: manualRun }).catch(() => ({}))
-      await pacing.pause(800)
-    }
-    await pressAnchor('port.remodel', '母港「改装」')
-    await pacing.pause(2400)
+async function goToRemodel(maxSteps = 3, options = {}) {
+  const expedition = require('./expedition-flow')
+  const manual = options.manual ?? manualRun
+  let state = await detectRemodelScreen(options)
+  if (state.screen === 'remodel') return { ok: true, selection: state.selection }
+  if (state.screen !== 'port') {
+    const home = await expedition.returnToPort(maxSteps, { manual, verifiedOnly: true })
+    if (!home.ok) return { ok: false, reason: '未确认母港或改装页面，停止导航' }
+    state = await detectRemodelScreen(options)
   }
-  const finalState = await detectRemodelScreen()
-  if (finalState.screen === 'remodel') return { ok: true }
-  return { ok: false, reason: '没有进入改装界面（未收到 api_get_member/ship3）' }
+  if (state.screen !== 'port') return { ok: false, reason: '未同时识别母港「出撃」和「改装」，未点击' }
+  await tap(state.button, '母港「改装」', manual)
+  await pacing.pause(1500)
+  // Poll through the transition without pressing the port button a second time.
+  for (let i = 0; i < 8; i++) {
+    state = await detectRemodelScreen(options)
+    if (state.screen === 'remodel') return { ok: true, selection: state.selection }
+    await pacing.pause(350)
+  }
+  return { ok: false, reason: '点击「改装」后未确认选船界面，已停止' }
 }
 
 async function goToEquipPage(page) {

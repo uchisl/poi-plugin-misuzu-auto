@@ -67,8 +67,8 @@ require.cache[uiAnchorsFile] = {
   exports: {
     load: () => mockAnchors,
     ready: name => Boolean(mockAnchors[name]),
-    verify: async (_b, name) => ({ ok: Boolean(mockAnchors[name]), score: 0.99, gx: mockAnchors[name]?.gx, gy: mockAnchors[name]?.gy }),
-    grabFrame: async () => null,
+    verify: async (_b, name) => ({ ok: !name.startsWith('port.') && Boolean(mockAnchors[name]), score: 0.99, gx: mockAnchors[name]?.gx, gy: mockAnchors[name]?.gy }),
+    grabFrame: async () => ({ screen: 'remodel' }),
     CATALOG: [],
   },
 }
@@ -359,7 +359,7 @@ async function main() {
     gameFilter.endApply = async () => {}
     gameFilter.fodderOrder = async () => ({ ok: true, ids: activeFodder.slice() })
     gameFilter.remodelSelection = async () => ({
-      ok: true, selected: 101, target: 101,
+      ok: true, selected: 101, target: clicks.some(c => c.source === '切换到「近代化改修」') ? 101 : 0,
       fodder: planned.slice(0, clicks.filter(c => c.source.startsWith('近代化：选素材')).length).reverse(),
     })
 
@@ -384,6 +384,44 @@ async function main() {
       onConfirmPowerup = null
     }
   })
+
+  for (const mode of ['port', 'stuck port', 'missing selector', 'partial port']) {
+    await test('fleetless navigation with stale remodel API / ' + mode, async () => {
+      setupSampleRoster()
+      mockFleets[0].api_ship[0] = -1
+      mockAnchors = fullModernizeAnchors()
+      const cfg = { ...DEFAULTS.modernize, targetIds: [101], autoComposeTarget: true }
+      settings.update(s => ({ ...s, master: true, modernize: cfg }))
+      const filter = require('../src/game-filter')
+      const anchors = require('../src/ui-anchors')
+      const saved = { ...filter }
+      const originalVerify = anchors.verify
+      clicks.length = 0
+      const atPort = () => !clicks.length || mode === 'stuck port'
+      anchors.verify = async (_, key) => ({
+        ok: key === 'remodel.deck1' || (atPort() && (key === 'port.sortie' || (key === 'port.remodel' && mode !== 'partial port'))),
+        gx: 478, gy: 332,
+      })
+      filter.screen = async () => ({ ok: true, overlay: 'remodel' })
+      let reads = 0
+      filter.remodelSelection = async () => {
+        if (atPort()) return { ok: true, other: false }
+        if (mode === 'missing selector' || ++reads < 3) return null
+        return { ok: true, other: clicks.length > 1, size: 10, ids: [405], page: 0,
+          rows: [405], pages: [1], selected: 405, target: 0 }
+      }
+      try {
+        const result = await modernizeFlow.runModernize(modernizePlan.planNextAction(cfg))
+        assert(!result.ok)
+        const expected = mode === 'partial port' ? [] : ['母港「改装」']
+        if (mode === 'port') expected.push('近代化：舰队外「他」')
+        assert.deepStrictEqual(clicks.map(c => c.source), expected)
+      } finally {
+        anchors.verify = originalVerify
+        Object.assign(filter, saved)
+      }
+    })
+  }
 
   for (const mode of ['success', 'stale screen', 'slow ui', 'already other', 'swapped rows', 'swapped picks', 'duplicate pick',
     'replaced pick', 'wrong row', 'wrong target', 'wrong fodder', 'missing picker', 'unknown rows', 'stuck pager',

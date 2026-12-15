@@ -79,8 +79,8 @@ require.cache[uiAnchorsFile] = {
   exports: {
     load: () => mockAnchors,
     ready: name => Boolean(mockAnchors[name]),
-    verify: async (_b, name) => ({ ok: Boolean(mockAnchors[name]), score: 0.99, gx: mockAnchors[name]?.gx, gy: mockAnchors[name]?.gy }),
-    grabFrame: async () => null,
+    verify: async (_b, name) => ({ ok: !name.startsWith('port.') && Boolean(mockAnchors[name]), score: 0.99, gx: mockAnchors[name]?.gx, gy: mockAnchors[name]?.gy }),
+    grabFrame: async () => ({ width: 1200, height: 720, data: Buffer.alloc(1200 * 720 * 4) }),
     CATALOG: [],
   },
 }
@@ -129,6 +129,7 @@ require.cache[expFlowFile] = {
 }
 
 const remodelFlow = require('../src/remodel-flow')
+require('../src/game-filter').remodelSelection = async () => ({ ok: screen === 'remodel' })
 const applyFleet = require('../src/apply-fleet')
 const { settings } = require('../src/settings')
 
