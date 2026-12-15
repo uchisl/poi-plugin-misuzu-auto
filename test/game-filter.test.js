@@ -588,6 +588,25 @@ test('remodel selection reads the active 他 tab, drawn instances and actual pow
   assert.deepStrictEqual(Array.from(snapshot.rows), [22, 0])
   assert.deepStrictEqual(Array.from(snapshot.pages), [1, 2, 0])
   assert.deepStrictEqual(Array.from(snapshot.fodder), [88])
+  scene._taskKindaika.targetShips = [88, { api_id: 91 }, { memShipId: 92 }, null, 0]
+  assert.deepStrictEqual(Array.from(page.window.__kanauto_filter.remodelSelection().fodder), [88, 91, 92])
+  scene._taskKindaika.targetShips = [{ mstID: 88 }]
+  assert.deepStrictEqual(Array.from(page.window.__kanauto_filter.remodelSelection().fodder), [0])
+})
+
+test('a previous modernization drawer cannot supply rows for the next one', () => {
+  const { page } = runRuntime({ version: 'new-drawer', enabled: false, ships: [] })
+  const drawer = id => ({ _taskKindaika: { taskShipChoice: { targets: [{ memID: id }] } } })
+  const old = drawer(11)
+  const stage = { children: [old] }
+  page.window.PIXI.WebGLRenderer.prototype.render.call({}, stage)
+  const read = () => page.window.__kanauto_filter.fodderOrder()
+  assert.deepStrictEqual(read().ids, [11])
+  old.worldVisible = false
+  stage.children.unshift(drawer(22))
+  assert.deepStrictEqual(read().ids, [22])
+  stage.children = []
+  assert.strictEqual(read().ok, false)
 })
 
 function fodderOrderOf(stage) {

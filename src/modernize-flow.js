@@ -214,9 +214,17 @@ function pagerLayout(anchors = uiAnchors.load()) {
  * @returns {Promise<{ok: boolean, page?: number, row?: number, via?: string, reason?: string}>}
  */
 async function fodderPlacement(fid, fodder, context) {
-  const client = await require('./game-filter')
-    .fodderOrder()
-    .catch(() => null)
+  const filter = require('./game-filter')
+  let client = await filter.fodderOrder().catch(() => null)
+  if (context.requireLive) {
+    for (let n = 0; n < 5 && !(client?.ok && client.ids?.includes(Number(fid))); n++) {
+      await pacing.pause(300)
+      client = await filter.fodderOrder().catch(() => null)
+    }
+    if (!client?.ok || !Array.isArray(client.ids) || !client.ids.length) {
+      return { ok: false, reason: '未读到当前素材列表，已停止选船' }
+    }
+  }
   if (client && client.ok && Array.isArray(client.ids) && client.ids.length) {
     const at = client.ids.indexOf(Number(fid))
     if (at < 0) return { ok: false, reason: `素材列表里没有 ${fodder.name}（#${fid}），已停止` }
@@ -305,18 +313,36 @@ async function waitForPowerupResult(targetId, fodderIds, packetWaiter, timeoutMs
   return { ok: false, packet: packetWaiter.packet }
 }
 
+async function waitSelection(gameFilter, matches) {
+  let view
+  for (let n = 0; n < 6; n++) {
+    if (n) await pacing.pause(300)
+    view = await gameFilter.remodelSelection().catch(() => null)
+    if (view?.ok && matches(view)) return view
+  }
+  log.warn(`改修界面未就绪，其他舰列表=${!!view?.other} 页=${view?.page ?? '?'} 选中=${view?.selected ?? '?'} 目标=${view?.target ?? '?'} 素材=${view?.fodder?.join(',') ?? '?'}`)
+  return null
+}
+
+function otherList(view) {
+  return view?.ok && view.other && view.size === 10 && Array.isArray(view.ids) &&
+    Array.isArray(view.rows) && Array.isArray(view.pages) && Number.isInteger(view.page) &&
+    view.page >= 0 && view.page * view.size < view.ids.length &&
+    view.ids.slice(view.page * view.size, (view.page + 1) * view.size)
+      .every((id, i) => id > 0 && view.rows[i] === id)
+}
+
 // Coordinates in 1200x720 game space. 他 uses its own ten-row list and three-number
 // mini pager. Never infer the order from level or name, including after paging.
-async function selectOtherShip(target, gameFilter) {
-  const read = () => gameFilter.remodelSelection().catch(() => null)
-  await tap(anchorOf('remodel.other') || { gx: 402, gy: 175 }, '近代化：舰队外「他」')
-  await pacing.pause(900)
+async function selectOtherShip(target, gameFilter, view) {
+  if (!view?.other) {
+    await tap(anchorOf('remodel.other') || { gx: 402, gy: 175 }, '近代化：舰队外「他」')
+    await pacing.pause(900)
+  }
   const visited = new Set()
   while (true) {
-    const view = await read()
-    if (!view?.ok || !view.other || view.size !== 10 || !Array.isArray(view.ids) ||
-        !Array.isArray(view.rows) || !Array.isArray(view.pages) || !Number.isInteger(view.page) ||
-        view.page < 0 || view.page * view.size >= view.ids.length) {
+    if (!otherList(view)) view = await waitSelection(gameFilter, v => otherList(v) && !visited.has(v.page))
+    if (!view) {
       return { ok: false, reason: '未能读取改装「他」列表，已停止' }
     }
     const at = view.ids.indexOf(target.id)
@@ -328,8 +354,8 @@ async function selectOtherShip(target, gameFilter) {
       if (view.selected === target.id) return { ok: true }
       await tap({ gx: 315, gy: 220 + 45 * row }, '近代化：选择舰队外 ' + target.name)
       await pacing.pause(950)
-      const selected = await read()
-      if (selected?.other && selected.selected === target.id) return { ok: true }
+      const selected = await waitSelection(gameFilter, v => v.other && v.selected === target.id)
+      if (selected) return { ok: true }
       return { ok: false, reason: '未选中目标舰娘 #' + target.id + '，已停止' }
     }
     if (visited.has(view.page) || visited.size >= Math.ceil(view.ids.length / view.size)) {
@@ -343,16 +369,18 @@ async function selectOtherShip(target, gameFilter) {
     if (!gx) return { ok: false, reason: '无法确认「他」列表页码' }
     await tap({ gx, gy: 672 }, '近代化：「他」列表翻页')
     await pacing.pause(650)
+    view = null
   }
 }
 
 async function verifyOtherBatch(target, ids, gameFilter) {
   const live = modernizePlan.listAllShips().find(s => s.id === target.id)
   if (!live || live.deckId || live.sailing || live.docked || !live.canModernize) return false
-  const view = await gameFilter.remodelSelection().catch(() => null)
-  return view?.ok && view.selected === target.id && view.target === target.id &&
+  // Slot order does not affect consumption. Require the exact same unique instances.
+  return Boolean(await waitSelection(gameFilter, view =>
+    view.selected === target.id && view.target === target.id &&
     Array.isArray(view.fodder) && view.fodder.length === ids.length &&
-    ids.every((id, i) => view.fodder[i] === id)
+    ids.every(id => view.fodder.includes(id))))
 }
 
 /**
@@ -389,6 +417,9 @@ async function runModernize(planInput, options = {}) {
   }
 
   const fodderIds = plan.batch.map(f => Number(f.id)).filter(n => n > 0)
+  if (!fodderIds.length || fodderIds.length > 5 || new Set(fodderIds).size !== plan.batch.length) {
+    return { ok: false, reason: '改修素材编号重复或数量异常，已停止' }
+  }
   const maxLv = cfg.maxFodderLevel !== undefined ? Math.max(1, Number(cfg.maxFodderLevel) || 1) : 1
   const safetyCheck = assertFodderStillSafe(fodderIds, target.id, maxLv)
   if (!safetyCheck.ok) return { ok: false, reason: safetyCheck.reason }
@@ -398,6 +429,8 @@ async function runModernize(planInput, options = {}) {
   const gameFilter = require('./game-filter')
   let useFilter = false
   let offResponse = null
+  let recover = false
+  const recoverPort = () => require('./expedition-flow').returnToPort(2, { verifiedOnly: true, manual: manualRun })
 
   try {
     const caps = readiness({ deckId: target.deckId, shipIndex: target.slotIndex })
@@ -424,7 +457,18 @@ async function runModernize(planInput, options = {}) {
       await pressAnchor('remodel.ship' + (target.slotIndex + 1), '近代化：选择 ' + target.name)
       await pacing.pause(1100)
     } else {
-      const selected = await selectOtherShip(target, gameFilter)
+      recover = true
+      let initial = await gameFilter.remodelSelection().catch(() => null)
+      if (initial?.ok && initial.target > 0) {
+        recover = false
+        if (!(await recoverPort()).ok) return { ok: false, reason: '上次改修页面未退出，请手动返回母港' }
+        const reopened = await remodelFlow.goToRemodel()
+        if (!reopened.ok) return reopened
+        initial = await gameFilter.remodelSelection().catch(() => null)
+        if (initial?.target > 0) return { ok: false, reason: '改修页面仍有未退出的目标，已停止' }
+        recover = true
+      }
+      const selected = await selectOtherShip(target, gameFilter, initial)
       if (!selected.ok) return selected
     }
     await pressAnchor('modernize.tab', '切换到「近代化改修」')
@@ -480,6 +524,7 @@ async function runModernize(planInput, options = {}) {
       }
 
       const spot = await fodderPlacement(fid, fodder, {
+        requireLive: !target.deckId,
         filteredMatch,
         all: safetyCheck.all,
         targetId: target.id,
@@ -500,6 +545,9 @@ async function runModernize(planInput, options = {}) {
         await pressAnchor('modernize.shipConfirm', '近代化：确认素材舰')
         await pacing.pause(1000)
       }
+      if (!target.deckId && !(await verifyOtherBatch(target, fodderIds.slice(0, k + 1), gameFilter))) {
+        return { ok: false, reason: `第 ${k + 1} 艘素材核对失败，预期 #${fid}，已停止` }
+      }
     }
 
     const preConfirm = assertFodderStillSafe(fodderIds, target.id, maxLv)
@@ -515,11 +563,14 @@ async function runModernize(planInput, options = {}) {
       if (p.endsWith('api_req_kaisou/powerup')) waiter.packet = detail
     })
 
+    recover = false
     await pressAnchor('modernize.start', '点击「近代化改修開始」')
     await pacing.pause(1000)
     if (!target.deckId && !(await verifyOtherBatch(target, fodderIds, gameFilter))) {
       return { ok: false, reason: '改修确认时目标或素材已变化，未提交' }
     }
+    const finalCheck = assertFodderStillSafe(fodderIds, target.id, maxLv)
+    if (!finalCheck.ok) return { ok: false, reason: finalCheck.reason }
     await pressAnchor('modernize.confirm', '确认执行近代化改修')
 
     const settled = await waitForPowerupResult(target.id, fodderIds, waiter, 15000)
@@ -574,6 +625,9 @@ async function runModernize(planInput, options = {}) {
     }
   } finally {
     if (typeof offResponse === 'function') offResponse()
+    if (recover && (manualRun || require('./settings').settings.get().master)) {
+      await recoverPort().catch(() => {})
+    }
     if (useFilter) await gameFilter.endApply().catch(() => {})
     releaseLock()
     manualRun = false

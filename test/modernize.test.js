@@ -377,7 +377,7 @@ async function main() {
     }
   })
 
-  for (const mode of ['success', 'wrong row', 'wrong target', 'wrong fodder', 'stuck pager', 'changed at confirm']) {
+  for (const mode of ['success', 'stale screen', 'slow ui', 'already other', 'wrong row', 'wrong target', 'wrong fodder', 'missing picker', 'stuck pager', 'changed at confirm']) {
     await test('fleetless modernization / ' + mode, async () => {
       setupSampleRoster()
       mockFleets[0].api_ship[0] = -1
@@ -392,13 +392,27 @@ async function main() {
       assert.strictEqual(plan.target.deckId, 0)
       const filter = require('../src/game-filter')
       const saved = { ...filter }
+      const exp = require('../src/expedition-flow')
+      const originalReturn = exp.returnToPort
+      let recoveries = 0
+      exp.returnToPort = async (steps, opts) => {
+        if (opts.verifiedOnly) recoveries++
+        return { ok: true }
+      }
       const ids = Array.from({ length: 42 }, (_, i) => 400 + i)
       ids[41] = 101
       clicks.length = 0
       filter.beginForModernize = async () => true
       filter.endApply = async () => {}
-      filter.fodderOrder = async () => ({ ok: true, ids: plan.fodderIds })
+      filter.fodderOrder = async () => mode === 'missing picker' ? null : ({ ok: true, ids: plan.fodderIds })
+      const seen = new Set()
       filter.remodelSelection = async () => {
+        if (mode === 'stale screen' && !recoveries) return { ok: true, target: 104, fodder: [205] }
+        if (mode !== 'already other' && !clicks.some(c => c.gx === 402)) return { ok: true, other: false, target: 0 }
+        if (mode === 'slow ui' && !seen.has(clicks.length)) {
+          seen.add(clicks.length)
+          return { ok: true, other: false, target: 0 }
+        }
         const page = mode === 'stuck pager' ? 0 : clicks.some(c => c.gx === 376) ? 4 : clicks.some(c => c.gx === 422 && c.gy === 672) ? 3 : 0
         const rows = ids.slice(page * 10, page * 10 + 10)
         if (mode === 'wrong row') rows[1] = 104
@@ -406,18 +420,25 @@ async function main() {
         const started = clicks.some(c => c.source === '点击「近代化改修開始」')
         const fodder = plan.fodderIds.slice(0, clicks.filter(c => c.source.startsWith('近代化：选素材')).length)
         if (mode === 'wrong fodder' && fodder.length) fodder[0] = 207
+        if (mode === 'slow ui') fodder.reverse()
+        const active = clicks.some(c => c.source === '切换到「近代化改修」')
         return { ok: true, other: true, size: 10, ids, page, rows, pages: page ? [3, 4, 5] : [1, 2, 3],
-          selected: picked ? 101 : rows[0], target: mode === 'wrong target' || (mode === 'changed at confirm' && started) ? 104 : 101, fodder }
+          selected: picked ? 101 : rows[0], target: !active ? 0 : mode === 'wrong target' || (mode === 'changed at confirm' && started) ? 104 : 101, fodder }
       }
       onConfirmPowerup = () => { for (const id of plan.fodderIds) delete mockShips[id] }
       try {
         const result = await modernizeFlow.runModernize(plan)
-        assert.strictEqual(result.ok, mode === 'success', result.reason)
-        assert.strictEqual(clicks.some(c => c.source === '确认执行近代化改修'), mode === 'success')
+        const success = ['success', 'slow ui', 'stale screen', 'already other'].includes(mode)
+        assert.strictEqual(result.ok, success, result.reason)
+        assert.strictEqual(clicks.some(c => c.source === '确认执行近代化改修'), success)
         assert.strictEqual(JSON.stringify(mockFleets), before)
-        assert.strictEqual(clicks[0].gx, 402)
+        assert.strictEqual(clicks.some(c => c.gx === 402), mode !== 'already other')
+        if (mode === 'wrong fodder') assert.equal(clicks.filter(c => c.source.startsWith('近代化：选素材')).length, 1)
+        if (mode === 'missing picker') assert(!clicks.some(c => c.source.startsWith('近代化：选素材')))
+        if (mode === 'stale screen' || (!success && mode !== 'changed at confirm')) assert.equal(recoveries, 1)
         assert.ok(clicks.length < 30)
       } finally {
+        exp.returnToPort = originalReturn
         Object.assign(filter, saved)
         onConfirmPowerup = null
       }

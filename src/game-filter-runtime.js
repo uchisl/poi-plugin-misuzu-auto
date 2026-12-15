@@ -82,7 +82,6 @@ function gameFilterRuntime(payload) {
     ctx: { TaskChoiceShip: null, ShipChoiceView: null, RemodelSlotTasks: [], SlotItemLists: [] },
     shipTask: null,
     shipView: null,
-    kindaikaTask: null,
     equipTask: null,
     equipList: null,
     shipMeta: null,
@@ -627,6 +626,13 @@ function gameFilterRuntime(payload) {
 
   // Read the actual 改装 selector, including the rows currently drawn on 他.
   // The first row is selected automatically on each page change.
+  function remodelId(ship) {
+    var id = typeof ship === 'object' && ship
+      ? shipMemId(ship) || ship.memShipId || ship.mem_ship_id || ship.api_id
+      : ship
+    return Number.isSafeInteger(Number(id)) && Number(id) > 0 ? Number(id) : 0
+  }
+
   function remodelSelection() {
     var stack = [state.stage]
     for (var i = 0; stack.length && i < 4000; i += 1) {
@@ -637,20 +643,23 @@ function gameFilterRuntime(payload) {
         var list = view._otherShipList
         var pager = view._miniPager
         var task = node._taskKindaika
+        if (task && task._destroyed) task = null
         var other = view._deck_id == null && list && list.parent === view
         var snapshot = {
           ok: true,
           selected: Number(view.mem_ship_id) || 0,
           target: task ? Number(task.memShipId) || 0 : 0,
-          fodder: task && Array.isArray(task.targetShips) ? task.targetShips.map(shipMemId) : null,
+          fodder: task && Array.isArray(task.targetShips) ? task.targetShips
+            .filter(function (ship) { return ship != null && ship !== 0 && ship !== -1 })
+            .map(remodelId) : null,
           other: Boolean(other),
         }
         if (other && pager && Array.isArray(view._otherShips) && Array.isArray(list.otherShipListItems)) {
-          snapshot.ids = view._otherShips.map(shipMemId)
+          snapshot.ids = view._otherShips.map(remodelId)
           snapshot.page = view._pageIndex
           snapshot.size = list.ITEM_COUNT
           snapshot.rows = list.otherShipListItems.map(function (item) {
-            return item && item.visible !== false ? shipMemId(item) : 0
+            return item && item.visible !== false ? remodelId(item) : 0
           })
           snapshot.pages = [0, 1, 2].map(function (n) {
             var text = pager['textChange_' + n]
@@ -679,17 +688,14 @@ function gameFilterRuntime(payload) {
    * 満潮/曙/敷波/多摩/千歳 while the plan named 長良/多摩/満潮/黒潮/如月.
    */
   function fodderOrder() {
-    var task = state.kindaikaTask
-    if (!task || task._destroyed) {
-      task = findKindaikaTask()
-      state.kindaikaTask = task
-    }
+    // Closing 改装 may detach the task without destroying it. Only trust the current stage.
+    var task = findKindaikaTask()
     var choice = task && task.taskShipChoice
-    if (!choice || !Array.isArray(choice.targets)) return { ok: false, reason: 'no-fodder-list' }
+    if (!choice || choice._destroyed || !Array.isArray(choice.targets)) return { ok: false, reason: 'no-fodder-list' }
     var ids = []
     var names = []
     for (var i = 0; i < choice.targets.length; i += 1) {
-      ids.push(shipMemId(choice.targets[i]))
+      ids.push(remodelId(choice.targets[i]))
       names.push(shipMstId(choice.targets[i]))
     }
     return { ok: true, count: ids.length, ids: ids, mstIds: names }
@@ -700,9 +706,9 @@ function gameFilterRuntime(payload) {
     var visited = 0
     while (stack.length > 0 && visited < 4000) {
       var node = stack.pop()
-      if (!node || typeof node !== 'object' || node._destroyed) continue
+      if (!node || typeof node !== 'object' || node._destroyed || node.worldVisible === false) continue
       visited += 1
-      if (node._taskKindaika && node._taskKindaika.taskShipChoice) return node._taskKindaika
+      if (node._taskKindaika && !node._taskKindaika._destroyed && node._taskKindaika.taskShipChoice) return node._taskKindaika
       if (Array.isArray(node.children)) {
         for (var i = 0; i < node.children.length; i += 1) stack.push(node.children[i])
       }
