@@ -95,8 +95,8 @@ require.cache[bridgeFile] = {
     clickGameDirect: async (gx, gy, opts) => {
       clicks.push({ gx, gy, source: opts && opts.source })
       if (screen === 'dock') onDockClick(gx, gy)
-      // Simulate game state changes when equipConfirm is clicked
-      if (opts && opts.source === '确认装備') {
+      // Simulate game state changes when equipConfirm or slot remove is clicked
+      if (opts && (opts.source === '确认装備' || /^卸下第 \d+ 槽装备$/.test(opts.source || ''))) {
         const lastRow = clicks[clicks.length - 2]
         const step = responses.shift()
         if (step) step(lastRow)
@@ -378,6 +378,104 @@ async function main() {
     assert.strictEqual(out.ok, true)
     assert.strictEqual(out.equipSkipped, true)
     assert.match(out.equipReason, /缺少改装锚点/)
+  })
+
+  console.log('slot compaction on remove & 3-retry resilience')
+  await test('removing slot 3 when slot 4 shifts into slot 3 counts as removed', async () => {
+    settings.update(s => ({ ...s, master: true }))
+    mockAnchors = {
+      ...fullAnchors(),
+      'remodel.slot4': { gx: 450, gy: 355 },
+      'remodel.equipRemove': { gx: 620, gy: 220 },
+    }
+    mockFleets = [{ api_id: 2, api_ship: [10, -1, -1, -1, -1, -1] }]
+    mockShips = {
+      // Slot 1 & 2 kept; slot 3 (902) & slot 4 (903) equipped
+      10: { api_id: 10, api_ship_id: 100, api_slotnum: 4, api_slot: [900, 901, 902, 903] },
+    }
+    mockEquips = {
+      900: { api_id: 900, api_slotitem_id: 2, api_level: 0 },
+      901: { api_id: 901, api_slotitem_id: 2, api_level: 0 },
+      902: { api_id: 902, api_slotitem_id: 68, api_level: 0 },
+      903: { api_id: 903, api_slotitem_id: 75, api_level: 0 },
+    }
+    clicks.length = 0
+    responses.length = 0
+    // Removing slot 4 first (bottom-up), then slot 3, leaves [900, 901, -1, -1]
+    responses.push(() => {
+      mockShips[10].api_slot = [900, 901, 902, -1]
+    })
+    responses.push(() => {
+      mockShips[10].api_slot = [900, 901, -1, -1]
+    })
+    const res = await remodelFlow.applyDeckEquipment(2, [[2, 2, 0, 0]], { useFilter: false })
+    assert.strictEqual(res.ok, true, res.reason)
+    assert.strictEqual(res.changed, 2)
+    assert.deepStrictEqual(mockShips[10].api_slot, [900, 901, -1, -1])
+
+    // Direct test of slot 3 removal while slot 4 compacts upward into slot 3
+    mockShips[10].api_slot = [900, 901, 902, 903]
+    responses.length = 0
+    // Suppose slot 4 removal was skipped / only slot 3 was removed in game (slot 4 shifts into slot 3)
+    responses.push(() => {
+      // First remove (slot 4) removes 903 -> [900, 901, 902, -1]
+      mockShips[10].api_slot = [900, 901, 902, -1]
+    })
+    // Wait: test direct `orderedStepSlots` & compaction: simulate removing slot 3 when slot 4 is present
+    // Desired [2, 2, 0, 75] -> slot 3 is removed (902), slot 4 (903) shifts to slot 3!
+    mockShips[10].api_slot = [900, 901, 902, 903]
+    responses.length = 0
+    responses.push(() => {
+      // Slot 3 remove shifts 903 into slot 3!
+      mockShips[10].api_slot = [900, 901, 903, -1]
+    })
+    responses.push(() => {
+      // Then slot 4 equip mounts 75? Actually slot 4 already shifted; verify remove itself didn't fail with "卸下未生效"
+      mockShips[10].api_slot = [900, 901, 903, 903]
+    })
+    const resCompact = await remodelFlow.applyDeckEquipment(2, [[2, 2, 0, 75]], { useFilter: false, retries: 0 })
+    assert.ok(!/第 3 槽卸下未生效/.test(resCompact.reason || ''), 'compacted slot 4 into slot 3 must not fail as 卸下未生效')
+  })
+
+  await test('applyDeckEquipment retries up to 3 times and succeeds if a retry works', async () => {
+    settings.update(s => ({ ...s, master: true }))
+    mockAnchors = fullAnchors()
+    mockFleets = [{ api_id: 2, api_ship: [10, -1, -1, -1, -1, -1] }]
+    mockShips = {
+      10: { api_id: 10, api_ship_id: 100, api_slotnum: 3, api_slot: [-1, -1, -1] },
+    }
+    mockEquips = {
+      900: { api_id: 900, api_slotitem_id: 2, api_level: 0 },
+    }
+    clicks.length = 0
+    responses.length = 0
+    // Attempt 1 fails, Attempt 2 fails, Attempt 3 succeeds!
+    responses.push(() => {})
+    responses.push(() => {})
+    responses.push(() => {
+      mockShips[10].api_slot = [900, -1, -1]
+    })
+    const res = await remodelFlow.applyDeckEquipment(2, [[2, 0, 0]], { useFilter: false, retries: 3, slotWaitMs: 50 })
+    assert.strictEqual(res.ok, true, res.reason)
+    assert.strictEqual(res.attempts, 3)
+  })
+
+  await test('applyDeckEquipment stops and reports error after 3 failed retries', async () => {
+    settings.update(s => ({ ...s, master: true }))
+    mockAnchors = fullAnchors()
+    mockFleets = [{ api_id: 2, api_ship: [10, -1, -1, -1, -1, -1] }]
+    mockShips = {
+      10: { api_id: 10, api_ship_id: 100, api_slotnum: 3, api_slot: [-1, -1, -1] },
+    }
+    mockEquips = {
+      900: { api_id: 900, api_slotitem_id: 2, api_level: 0 },
+    }
+    clicks.length = 0
+    responses.length = 0
+    const res = await remodelFlow.applyDeckEquipment(2, [[2, 0, 0]], { useFilter: false, retries: 3, slotWaitMs: 50 })
+    assert.strictEqual(res.ok, false)
+    assert.strictEqual(res.attempts, 4, '1 initial attempt + 3 retries = 4 attempts total')
+    assert.match(res.reason, /换装失败/)
   })
 
   console.log(`\n${passed} tests passed`)

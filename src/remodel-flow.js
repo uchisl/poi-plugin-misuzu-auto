@@ -364,6 +364,36 @@ function readShipSlot(shipId, slotIndex) {
   }
 }
 
+function normalSlotContains(shipId, instanceId) {
+  const id = Number(instanceId) || 0
+  if (id <= 0) return false
+  const ships = poi.getShips() || {}
+  const ship = ships[shipId] || ships[String(shipId)]
+  if (!ship || !Array.isArray(ship.api_slot)) return false
+  return ship.api_slot.some(slotId => Number(slotId) === id)
+}
+
+/**
+ * Order slot operations so normal-slot removals run from highest slot downward before equips.
+ *
+ * Removing an earlier slot in KanColle compacts later slots upward; removing bottom-to-top
+ * avoids shifting subsequent targets, and keeps slot indices aligned.
+ */
+function orderedStepSlots(slots) {
+  const removes = []
+  const equips = []
+  const expansion = []
+  for (const s of slots || []) {
+    if (!s || s.action === 'keep' || s.action === 'missing') continue
+    if (s.slot === 6) expansion.push(s)
+    else if (s.action === 'remove') removes.push(s)
+    else equips.push(s)
+  }
+  removes.sort((a, b) => b.slot - a.slot)
+  equips.sort((a, b) => a.slot - b.slot)
+  return [...removes, ...equips, ...expansion]
+}
+
 async function waitForSlotChange(shipId, slotIndex, previousInstanceId, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs
   let last = readShipSlot(shipId, slotIndex)
@@ -443,8 +473,13 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     if (!removePoint) return { ok: false, reason: '未校准 remodel.equipRemove' }
     await tap(removePoint, `卸下第 ${slotIndex + 1} 槽装备`)
     await pacing.pause(1100)
-    const waited = await waitForSlotChange(ship.id, slotIndex, previousInstanceId)
-    if (!waited.ok || waited.observed.instanceId !== 0) {
+    const waited = await waitForSlotChange(ship.id, slotIndex, previousInstanceId, options.slotWaitMs || 8000)
+    // Removing a normal slot compacts later occupied slots upward (e.g. slot 4 moves into slot 3),
+    // so `observed.instanceId` may be the shifted item rather than 0.  Verify the old item is gone.
+    const removed = expansion
+      ? waited.ok && waited.observed && waited.observed.instanceId === 0
+      : waited.ok && !normalSlotContains(ship.id, previousInstanceId)
+    if (!removed) {
       return { ok: false, reason: `第 ${slotIndex + 1} 槽卸下未生效` }
     }
     return { ok: true }
@@ -541,7 +576,7 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
       await pacing.pause(1000)
     }
 
-    const waited = await waitForSlotChange(ship.id, slotIndex, prevId, 8000)
+    const waited = await waitForSlotChange(ship.id, slotIndex, prevId, options.slotWaitMs || 8000)
     return { ok: waited.ok, observed: waited.observed }
   }
 
@@ -592,19 +627,26 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
  * @param {object} [options] `{ manual?: boolean, byInstance?: boolean, allowStripIdle?: boolean }`
  * @returns {Promise<{ok: boolean, changed: number, skipped?: boolean, warnings?: string[], reason?: string, home?: object}>}
  */
-async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
-  if (isBusy()) return { ok: false, reason: '改装换装流程已在执行' }
+const DEFAULT_EQUIP_RETRIES = 3
+
+/**
+ * Single attempt of applying desired equipment to `deckId`.
+ * Separated from `applyDeckEquipment` so failed passes can retry from the live post-failure
+ * slot state without double-applying slots that already succeeded.
+ */
+async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
+  if (isBusy()) return { ok: false, nonRetryable: true, reason: '改装换装流程已在执行' }
   const id = Number(deckId)
-  if (!id || id < 1 || id > 4) return { ok: false, reason: `无效舰队 ${deckId}` }
+  if (!id || id < 1 || id > 4) return { ok: false, nonRetryable: true, reason: `无效舰队 ${deckId}` }
   if (!equipPlan.hasManagedEquips(desiredEquips)) {
     return { ok: true, changed: 0, skipped: true, home: { ok: true, via: 'no-equips' } }
   }
 
   const live = require('./settings').settings.get()
-  if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
+  if (!live.master && !options.manual) return { ok: false, nonRetryable: true, reason: '总开关已关闭，未执行' }
 
   const deck = domain.getDeck(id)
-  if (!deck) return { ok: false, reason: `找不到第 ${id} 舰队` }
+  if (!deck) return { ok: false, nonRetryable: true, reason: `找不到第 ${id} 舰队` }
   const ships = (deck.api_ship || []).map(n => Math.max(0, Number(n) || 0)).slice(0, 6)
   const equipsMap = poi.getStore('info.equips') || {}
   const inv = equipment.inventory({ forDeck: id })
@@ -624,7 +666,7 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
 
   for (const warn of plan.warnings) log.warn(`[自动换装] ${warn}`)
   if (plan.missingCount) {
-    return { ok: false, changed: 0, warnings: plan.warnings, reason: plan.warnings.join('；') }
+    return { ok: false, nonRetryable: true, changed: 0, warnings: plan.warnings, reason: plan.warnings.join('；') }
   }
   if (!plan.needsChange) {
     return {
@@ -648,6 +690,7 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
   if (!caps.ok) {
     return {
       ok: false,
+      nonRetryable: true,
       missing: caps.missing,
       warnings: plan.warnings,
       reason: `缺少改装锚点（请在「设置 → 画面校准」校准）：${caps.missing.join('、')}`,
@@ -724,7 +767,7 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
         }
       }
 
-      for (const slotPlan of step.slots) {
+      for (const slotPlan of orderedStepSlots(step.slots)) {
         if (slotPlan.action === 'keep' || slotPlan.action === 'missing') continue
         // eslint-disable-next-line no-await-in-loop
         // `useFilter` is decided here, not by the caller: the plan was pushed above and the slot
@@ -752,6 +795,49 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
     releaseLock()
     manualRun = false
   }
+}
+
+/**
+ * Apply a desired equipment loadout to the ships currently in `deckId`.
+ * Retries up to `options.retries` (default 3) times on transient failures before failing.
+ *
+ * @param {number} deckId 1..4
+ * @param {Array<Array<number|object>|null>} desiredEquips per-slot desired equipment
+ * @param {object} [options] `{ manual?: boolean, byInstance?: boolean, allowStripIdle?: boolean, retries?: number }`
+ * @returns {Promise<{ok: boolean, changed: number, skipped?: boolean, warnings?: string[], reason?: string, home?: object}>}
+ */
+async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
+  const maxRetries = options.retries === undefined ? DEFAULT_EQUIP_RETRIES : Math.max(0, Number(options.retries) || 0)
+  let totalChanged = 0
+  let last = { ok: false, reason: '换装失败' }
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    let res
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      res = await applyDeckEquipmentOnce(deckId, desiredEquips, options)
+    } catch (err) {
+      const message = err && err.message ? err.message : String(err)
+      if (/紧急停止|总开关/.test(message)) throw err
+      res = { ok: false, changed: 0, reason: message }
+    }
+    totalChanged += Number(res && res.changed) || 0
+    if (res && res.ok) {
+      return { ...res, changed: totalChanged, attempts: attempt + 1 }
+    }
+    last = res || last
+    if (last.nonRetryable || last.repairBlocked) {
+      return { ...last, changed: totalChanged, attempts: attempt + 1 }
+    }
+    if (attempt < maxRetries) {
+      log.warn(`[自动换装] 第 ${deckId} 舰队换装失败（${last.reason || '未知原因'}），进行第 ${attempt + 1}/${maxRetries} 次重试`)
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(1200)
+    }
+  }
+
+  log.error(`[自动换装] 第 ${deckId} 舰队连续重试 ${maxRetries} 次仍失败：${last.reason || '未知原因'}`)
+  return { ...last, changed: totalChanged, attempts: maxRetries + 1 }
 }
 
 module.exports = {
