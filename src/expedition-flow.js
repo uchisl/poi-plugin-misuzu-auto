@@ -935,7 +935,9 @@ async function dispatchAll(batch) {
   }
   // however the batch ended, the caller is not staying on the expedition screens
   await returnToPort(3, { verifiedOnly: true }).catch(() => ({}))
-  return { ok: sent.length > 0, sent, failed }
+  const reason = failed.map(item => `第 ${item.deckId} 舰队 #${item.missionId}：${item.reason}`).join('；')
+  if (sent.length && reason) log.warn(reason)
+  return { ok: sent.length > 0, sent, failed, reason: reason || undefined }
 }
 
 async function dispatchInner(deckId, missionId, spec, options) {

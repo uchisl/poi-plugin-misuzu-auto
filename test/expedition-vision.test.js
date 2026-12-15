@@ -45,11 +45,9 @@ const mission30 = vision.findRow(vision.scanList(west), '30')
 assert(vision.confirmsSelection(selected30, mission30))
 assert(!vision.confirmsSelection(selected29, mission30), 'next row, similar name')
 
-// A single changed pixel must not defeat the highlighted row check. A wrong
-// title must still be refused even when the target row remains highlighted.
-const pixel = 4 * (mission30.gy * selected30.width + 482)
-selected30.data[pixel + 1] = selected30.data[pixel]
-assert(vision.confirmsSelection(selected30, mission30), 'the highlight is read across the row')
+// This frame is from a real automatic click after the pointer moved away.
+assert(vision.confirmsSelection(fixture('30-pointer-away'), mission30), 'the details survive the hover color')
+// Hovering the target row must not override a different title in the details.
 const badTitle = { ...selected30, data: Buffer.from(selected30.data) }
 for (let y = 200; y < 229; y++) {
   const offset = 4 * (y * selected29.width + 857)

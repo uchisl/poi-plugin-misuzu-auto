@@ -127,7 +127,9 @@ function scanList(frame) {
 
 function findRow(rows, number) {
   const matching = rows.filter(row => row.number === number)
-  return matching.length === 1 ? matching[0] : null
+  if (matching.length !== 1) return null
+  const row = matching[0]
+  return { ...row, otherTitles: rows.filter(item => item.gy !== row.gy).map(item => item.title) }
 }
 
 function titleScore(expected, actual) {
@@ -147,30 +149,19 @@ function titleScore(expected, actual) {
   return score
 }
 
-function selectedRows(frame) {
-  return rowCenters.filter(gy => {
-    let green = 0
-    for (let y = gy - 10; y <= gy + 10; y += 5) {
-      for (let x = 465; x <= 487; x += 2) {
-        const i = (y * frame.width + x) * 4
-        const [r, g, b] = [frame.data[i], frame.data[i + 1], frame.data[i + 2]]
-        if (g >= 212 && g > r && g - b >= 9) green++
-      }
-    }
-    return green >= 30
-  })
-}
-
 function selectionIssue(frame, row) {
   if (!controlVisible(frame, 'expedition.decide')) return '未出现可确认的「決定」按钮'
   const rows = scanList(frame)
   const current = rows && findRow(rows, row.number)
   if (!current || current.gy !== row.gy) return '目标编号或行位置已变化'
-  const active = selectedRows(frame)
-  if (active.length !== 1 || active[0] !== current.gy) return '未确认目标行已高亮'
+  // The green row follows the pointer. Moving it away leaves the chosen
+  // mission in the details panel, which is where 決定 applies.
   const detailTitle = trim(readInk(frame, 857, 200, 337, 29))
   const targetScore = titleScore(row.title, detailTitle)
-  const similarRow = rows.some(item => item.gy !== current.gy && titleScore(item.title, detailTitle) > targetScore - 0.04)
+  // Compare with the original page as well. In the new frame, the hover
+  // effect can cover some glyphs and make a competing row unreadable.
+  const otherTitles = [...(row.otherTitles || []), ...current.otherTitles]
+  const similarRow = otherTitles.some(title => titleScore(title, detailTitle) > targetScore - 0.04)
   if (targetScore < 0.53 || similarRow) return '列表名称与详情标题无法匹配'
   return null
 }
