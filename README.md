@@ -19,10 +19,16 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 - **出击与修理**：支持周回、舰队轮换、补给、修理和大破停进。普通入渠可避开待出击舰队。
 - **任务**：支持接取、领奖和开发建造日常。连续出击任务使用 brainoff 模拟，可按方案应用逐点阵型和夜战设置。预计 Boss 胜率低于 30% 或无法确认时，提示并跳过。自选奖励由玩家选择。
 
+### 依赖
+
+- **远征**：识别、派遣和回收使用 poi 的游戏数据和画面，无需另装插件。推荐在 poi 插件管理器安装 `poi-plugin-ezexped`，用于编队校验和大成功规则。未安装或加载失败时，kan-auto 使用覆盖范围较小的内置规则。
+- **连续出击任务**：需要 [BrainOff（poi-plugin-brainoff）](https://github.com/Sasye/kc-BrainOff) 和它导出的港区快照。安装后回一次母港，确认 BrainOff 已导出快照。kan-auto 优先读取 `plugins-extra` 中的本地版本，其次读取通过 poi 插件管理器安装的版本。
+- **任务资料**：推荐在 poi 插件管理器安装 `poi-plugin-quest-planner`，用于读取更多任务名称、条件和代号。缺少时只使用内置任务资料和游戏任务编号。
+
 ### 安装与使用
 
 1. 将仓库克隆为 `poi-plugin-kan-auto`，放入 poi 的插件目录。在 Windows 上可使用 `%APPDATA%\poi\plugins-extra\node_modules`。
-2. 重启 poi，打开「自动提督」。使用连续出击任务前，先安装并配置 brainoff。
+2. 按所需功能安装上面的依赖，重启 poi 并打开「自动提督」。
 3. 配置需要的模块。需要标定的功能可从「设置 → 工具入口 → 画面校准」进入。建议先单项试跑、查看日志，再打开其他模块。
 
 ## English
@@ -34,8 +40,14 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 - **Sorties and repairs**: Supports repeated sorties, fleet rotation, resupply, and repairs. It stops advancement when a ship is heavily damaged, and regular docking can skip fleets queued to sortie.
 - **Quests**: Accepts quests, claims rewards, and runs daily development and construction. Sortie quest chains use brainoff simulations and can apply the plan's per-node formation and night battle settings. A quest is skipped with a notice if its predicted boss win rate is below 30% or cannot be determined. Players select choice rewards.
 
+### Dependencies
+
+- **Expeditions**: Recognition, dispatch, and report collection use poi's game data and screen. Install `poi-plugin-ezexped` through poi's plugin manager for fleet checks and great success rules. If ezexped is missing or fails to load, kan-auto uses its built-in rules, which cover fewer cases.
+- **Sortie quest chains**: Require [BrainOff (poi-plugin-brainoff)](https://github.com/Sasye/kc-BrainOff) and a port snapshot exported by it. After installation, return to port and confirm the snapshot was exported. Kan-auto looks for a local copy in `plugins-extra` first, then checks for the copy installed through poi's plugin manager.
+- **Quest data**: Install `poi-plugin-quest-planner` through poi's plugin manager for more quest names, requirements, and codes. Without it, kan-auto uses built-in quest data and in-game quest IDs.
+
 ### Installation and use
 
 1. Clone the repository as `poi-plugin-kan-auto` in poi's plugin directory. On Windows, you can use `%APPDATA%\poi\plugins-extra\node_modules`.
-2. Restart poi and open **自动提督 (Admiral Automation)**. Install and configure brainoff before using sortie quest chains.
+2. Install the dependencies for the features you want, then restart poi and open **自动提督 (Admiral Automation)**.
 3. Configure the modules you want to use. For features that require screen calibration, open **Settings → Tools → Screen Calibration**. Run one module first and check its logs before enabling others.
