@@ -4,18 +4,9 @@ const fs = require('fs')
 const path = require('path')
 
 /**
- * Expedition automation driven by calibrated anchors and poi's store.
- *
- * Everything is driven by two sources of truth:
- *   - poi's store tells us *what* should happen (which deck is idle, which
- *     expedition is assigned to it)
- *   - calibrated UI anchors tell us *where* the buttons are, and each click is
- *     guarded by a template check so a drifted screen stops the flow instead of
- *     clicking into the void
- *
- * The final word always comes from the game: `api_req_mission/start` carries the
- * deck and expedition that really started, and if it is not what we asked for the
- * flow reports it and stops rather than pretending it worked.
+ * Dispatch through the game's expedition UI. poi identifies the requested mission
+ * and confirms the resulting fleet state. Screenshots locate the UI controls and
+ * confirm the selection before the irreversible start click.
  */
 
 const bridge = require('./bridge')
@@ -24,7 +15,7 @@ const visionMatch = require('./vision/match')
 const poi = require('./poi')
 const domain = require('./domain')
 const uiAnchors = require('./ui-anchors')
-const expeditionAreas = require('./data/expedition-areas')
+const expeditionVision = require('./expedition-vision')
 const { log } = require('./log')
 const { sleep } = require('./util')
 const pacing = require('./pacing')
@@ -326,25 +317,12 @@ function fleetAnchor(deckId) {
   return `expedition.fleet${deckId}`
 }
 
-/**
- * Anchor for one row of the expedition list.
- *
- * The screen asks for the expedition first and the fleet second, so the flow has
- * to click the right row before choosing a deck.
- */
-function missionAnchor(missionId) {
-  return `expedition.mission${Number(missionId) || 0}`
-}
-
-/** Everything calibrated and usable for dispatching a given deck? */
 function readiness(deckId, missionId) {
   const missing = []
-  for (const name of [REQUIRED.portSortie, REQUIRED.expeditionEntry, REQUIRED.decide, REQUIRED.start]) {
-    if (!uiAnchors.ready(name)) missing.push(name)
+  if (![2, 3, 4].includes(Number(deckId))) missing.push('第 2～4 舰队')
+  if (missionId && !expeditionVision.missionSpec(domain.missionMaster(missionId))) {
+    missing.push(`远征 #${missionId} 的游戏数据或普通远征界面支持`)
   }
-  if (missionId && !uiAnchors.ready(missionAnchor(missionId))) missing.push(missionAnchor(missionId))
-  const fleet = fleetAnchor(deckId)
-  if (!uiAnchors.ready(fleet)) missing.push(fleet)
   return { ok: missing.length === 0, missing }
 }
 
@@ -388,25 +366,9 @@ async function detectScreen() {
   //    requests a characteristic resource on every screen change, so whenever the
   //    last event is fresh enough it wins over anything the templates say.
   const api = apiScreen()
-  if (api.screen === 'list') return { screen: 'list', via: 'api_get_member/mission' }
   if (api.screen === 'sortieMap') return { screen: 'sortieMap', via: 'api_get_member/mapinfo' }
 
-  // 2. 決定 and the sea-area tabs only exist on the expedition list, so a couple of
-  //    them matching upgrades an older "port" event to "list" (the list itself does
-  //    request api_get_member/mission, but the event may have scrolled away).
-  const decide = await check(REQUIRED.decide)
-  if (decide.ok) return { screen: 'list', scores: seen, via: REQUIRED.decide }
-
-  const areaHits = []
-  for (const area of expeditionAreas.AREAS) {
-    const name = expeditionAreas.areaAnchor(area.key)
-    if (!uiAnchors.ready(name)) continue
-    const result = await check(name)
-    if (result.ok) {
-      areaHits.push(name)
-      if (areaHits.length >= 2) return { screen: 'list', scores: seen, via: 'sector tabs' }
-    }
-  }
+  if (expeditionVision.scanList(frame)) return { screen: 'list', scores: seen, via: '遠征一覧' }
 
   // 2b. The login screen.  It has to be named explicitly, not left as "unknown": every
   //     navigation step that sees "unknown" wants to dismiss a report or press 母港,
@@ -695,8 +657,7 @@ async function goToExpeditionList(options = {}) {
     }
 
     steps.push('回母港')
-    const knownScreen = apiScreen(180000).screen !== 'unknown'
-    if (!knownScreen || !uiAnchors.ready('port.home')) {
+    if (!(await sidebarHomeShowing().catch(() => false))) {
       return {
         ok: false,
         screen: lastScreen,
@@ -704,7 +665,7 @@ async function goToExpeditionList(options = {}) {
         reason: `当前画面无法识别（遠征 ${(state.scores || {})['expedition.entry'] || 0}），已停止`,
       }
     }
-    await pressOnce('port.home').catch(() => {})
+    await bridge.clickGameDirect(107, 386, { source: '远征导航回母港', force: true })
     const home = await waitForPort(8000)
     if (!home.ok) {
       return {
@@ -732,7 +693,7 @@ async function goToExpeditionList(options = {}) {
  * about to be pressed.
  */
 async function holdOn(name) {
-  const anchor = uiAnchors.load()[name]
+  const anchor = uiAnchors.anchorFor(name)
   if (!anchor) return
   try {
     const wc = bridge.getGameWebContents()
@@ -811,68 +772,50 @@ async function pressStep(name, label, options = {}) {
   }
 }
 
-/**
- * Find the target expedition row.
- *
- * The list is split into sea-area tabs and only one area shows at a time, so the
- * row may need a sector switch first.  The order matters: search **what is already
- * on screen** before touching any tab.  Clicking a sector unconditionally used to
- * reset the list and (worse) race with the rest of the flow, so the same row was
- * "found" and clicked five times in a row while the selection kept being cleared.
- */
-async function findMissionRow(missionId, options = {}) {
-  const anchorName = missionAnchor(missionId)
-  const search = async () => {
-    const found = await uiAnchors.locateRow(bridge, anchorName)
-    if (found) return found
-    return uiAnchors.findRowWithScroll(bridge, anchorName, options)
-  }
+async function clickExpeditionPoint(point, source) {
+  await bridge.clickGameDirect(point.gx, point.gy, { source, jitter: 0 })
+  await bridge.hoverAway().catch(() => {})
+  await settle(700)
+}
 
-  // 1) the derived sector first.  Clicking the tab that the expedition belongs to is
-  // one click and puts the row close to the top of the list, whereas searching the
-  // wrong sector costs a full time budget before the same tab is pressed anyway.
-  const derived = expeditionAreas.areaOf(missionId)
-  if (derived && uiAnchors.ready(expeditionAreas.areaAnchor(derived.key))) {
-    const tab = expeditionAreas.areaAnchor(derived.key)
-    try {
-      await uiAnchors.click(bridge, tab, { verify: false, guardMs: 0 })
-      await pacing.pause(700)
-    } catch (err) {
-      log.debug(`分区 ${derived.name} 不可用：${err.message}`)
-    }
-    const found = await search()
-    if (found) {
-      log.info(`在「${derived.name}」找到远征 #${missionId}（匹配 ${found.score}）`)
-      return found
-    }
-  } else {
-    const here = await search()
-    if (here) {
-      log.info(`在当前分区找到远征 #${missionId}（匹配 ${here.score}）`)
-      return here
-    }
-  }
+async function expeditionFrame() {
+  return uiAnchors.grabFrame(bridge)
+}
 
-  // 2) still nothing: walk every other calibrated sector
-  const calibrated = expeditionAreas
-    .areasFor(missionId)
-    .filter(area => area !== derived && uiAnchors.ready(expeditionAreas.areaAnchor(area.key)))
-  for (const area of calibrated) {
-    try {
-      await uiAnchors.click(bridge, expeditionAreas.areaAnchor(area.key), { verify: false, guardMs: 0 })
-    } catch (err) {
-      log.debug(`分区 ${area.name} 不可用：${err.message}`)
-      continue
-    }
-    await pacing.pause(700)
-    const found = await search()
-    if (found) {
-      log.info(`在「${area.name}」找到远征 #${missionId}`)
-      return found
+async function findMissionRow(spec) {
+  let frame = await expeditionFrame()
+  let rows = expeditionVision.scanList(frame)
+  if (!rows) return null
+  const current = expeditionVision.findRow(rows, spec.number)
+  if (current) return current
+
+  const sectors = expeditionVision.sectorX
+  const preferred = sectors[spec.area]
+  const order = preferred ? [preferred, ...Object.values(sectors).filter(x => x !== preferred), preferred]
+    : Object.values(sectors)
+  for (const x of order) {
+    const area = `expedition.sector${x}`
+    if (!expeditionVision.controlVisible(frame, area, 0.72)) continue
+    await clickExpeditionPoint(expeditionVision.controls[area], '切换远征海域')
+    frame = await expeditionFrame()
+    rows = expeditionVision.scanList(frame)
+    if (!rows) return null
+    const pages = new Set()
+    for (let page = 0; page < 4; page++) {
+      const row = expeditionVision.findRow(rows, spec.number)
+      if (row) return row
+      const signature = rows.map(item => item.number + ':' + item.gy).join(',')
+      if (page === 3 || pages.has(signature) || !expeditionVision.controlVisible(frame, 'expedition.next')) break
+      pages.add(signature)
+      await clickExpeditionPoint(expeditionVision.controls['expedition.next'], '远征列表下一页')
+      frame = await expeditionFrame()
+      rows = expeditionVision.scanList(frame)
+      if (!rows) return null
     }
   }
   return null
 }
+
 /**
  * One flow at a time, enforced here rather than only in the engine.
  *
@@ -924,7 +867,35 @@ function isBusy() {
  * @returns {Promise<{ok: boolean, started?: object, reason?: string}>}
  */
 async function dispatch(deckId, missionId, options = {}) {
-  return withFlow('dispatch', () => dispatchInner(deckId, missionId, options))
+  return withFlow('dispatch', async () => {
+    const live = require('./settings').settings.get()
+    if (!live.master) {
+      return { ok: false, reason: '总开关已关闭，未执行' }
+    }
+    const ready = readiness(deckId, missionId)
+    if (!ready.ok) {
+      return { ok: false, reason: `自动派遣不可用：${ready.missing.join('、')}` }
+    }
+
+    // the game must agree that this deck is idle
+    const deck = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
+    if (!deck) return { ok: false, reason: `找不到第 ${deckId} 舰队` }
+    if (Number(deck.api_mission && deck.api_mission[0]) !== 0) {
+      return { ok: false, reason: `第 ${deckId} 舰队不在待机状态` }
+    }
+
+    const spec = expeditionVision.missionSpec(domain.missionMaster(missionId))
+    if (!spec) return { ok: false, reason: `找不到可用的远征 #${missionId} 数据` }
+    let result
+    try {
+      result = await dispatchInner(deckId, missionId, spec, options)
+      return result
+    } finally {
+      if (result?.ok !== true || !options.stayInList) {
+        await returnToPort(3, { verifiedOnly: true }).catch(() => {})
+      }
+    }
+  })
 }
 
 /**
@@ -960,36 +931,14 @@ async function dispatchAll(batch) {
       sent.push({ deckId, missionId: result.mission || missionId })
     } else {
       failed.push({ deckId, missionId, reason: (result && result.reason) || '未知原因' })
-      // A failure usually means the screen is not where the next dispatch expects it.  Going home here
-      // keeps one bad deck from derailing the rest of the batch.
-      // eslint-disable-next-line no-await-in-loop
-      await returnToPort().catch(() => ({}))
     }
   }
   // however the batch ended, the caller is not staying on the expedition screens
-  await returnToPort().catch(() => ({}))
+  await returnToPort(3, { verifiedOnly: true }).catch(() => ({}))
   return { ok: sent.length > 0, sent, failed }
 }
 
-async function dispatchInner(deckId, missionId, options = {}) {
-  // last line of defence: this function physically clicks the game, so it refuses
-  // to run while the master switch is off
-  const live = require('./settings').settings.get()
-  if (!live.master) {
-    return { ok: false, reason: '总开关已关闭，未执行' }
-  }
-  const ready = readiness(deckId, missionId)
-  if (!ready.ok) {
-    return { ok: false, reason: `缺少校准锚点：${ready.missing.join('、')}` }
-  }
-
-  // the game must agree that this deck is idle
-  const deck = (poi.getFleets() || []).find(item => Number(item.api_id) === Number(deckId))
-  if (!deck) return { ok: false, reason: `找不到第 ${deckId} 舰队` }
-  if (Number(deck.api_mission && deck.api_mission[0]) !== 0) {
-    return { ok: false, reason: `第 ${deckId} 舰队不在待机状态` }
-  }
-
+async function dispatchInner(deckId, missionId, spec, options) {
   // No server-call listener here: this client does not deliver a usable
   // `api_req_mission/start` to the plugin, so success is read from poi's fleet state
   // once 遠征開始 has been pressed (see `waitForDispatch`).
@@ -1007,55 +956,37 @@ async function dispatchInner(deckId, missionId, options = {}) {
   }
   log.info(`已进入远征一览（${nav.steps.join(' → ') || '无需导航'}）`)
 
-  // The list is split into sea-area tabs and scrolls inside each, so the row has
-  // to be *found*: switch area, search, scroll, and only click the position the
-  // template actually matched.  A merely similar row is rejected rather than
-  // clicked.
-  const row = await findMissionRow(missionId, {
-    // short per-sector budget: the row is either near the current scroll position
-    // or it is in another sector, and scrolling for a minute in the wrong sector
-    // makes the whole dispatch look hung
-    budgetMs: 6000,
-    step: 240,
-    scrollPoint: { gx: 300, gy: 430 },
-  })
+  const row = await findMissionRow(spec)
   if (!row) {
-    return {
-      ok: false,
-      reason: `远征列表里找不到 #${missionId}（分区与滚动搜索后仍无可靠匹配，已停止）`,
-    }
+    return { ok: false, reason: `找不到远征 #${missionId}（可能尚未解锁，或编号识别不清）` }
   }
-  log.info(`找到远征 #${missionId} 行：( ${row.gx}, ${row.gy}）匹配 ${row.score}`)
-  await bridge.clickGameDirect(row.gx, row.gy, { source: `远征 #${missionId} 行` })
-  await settle(700)
-
-  // … then 決定 confirms the expedition pick, the fleet tab follows, and only then
-  // does 遠征開始 appear.  Each press is verified and falls back to the recorded
-  // coordinate, because these bottom-bar patches rot against the animated sea.
-  await pressStep(REQUIRED.decide, '決定')
-  await settle(700)
-
-  await pressStep(fleetAnchor(deckId), `第 ${deckId} 艦隊 tab`)
-
-  const startReady = await waitFor(REQUIRED.start)
-  if (!startReady.ok) {
-    return { ok: false, reason: '没有找到「遠征開始」按钮，已停止' }
+  await clickExpeditionPoint(row, `选择远征 ${spec.number} ${spec.name}`)
+  const detail = await expeditionFrame()
+  if (!expeditionVision.confirmsSelection(detail, row)) {
+    return { ok: false, reason: `远征 ${spec.number} 的选中行与详情无法核对，已停止` }
   }
 
-  // The confirm screen has its own 補給 button, and it is pressed every time so the
-  // fleet always leaves topped up.  The supply animation then runs for 2–3 seconds
-  // and needs nothing at all: no clicks, no checks — anything done during it lands
-  // on a moving target.  So: press 補給 once, wait it out, then press 遠征開始
-  // exactly once.
-  if (uiAnchors.ready(REQUIRED.resupply)) {
-    const supplied = await pressStep(REQUIRED.resupply, '補給', { optional: true, guardMs: 6000 })
-    if (supplied.pressed) {
-      log.info('已点击「補給」，等待补给动画（约 3.5s，期间不做任何操作）')
-      await pacing.pause(3500)
-    }
+  const controls = expeditionVision.controls
+  await clickExpeditionPoint(controls[REQUIRED.decide], '远征「決定」')
+  let frame = await expeditionFrame()
+  if (!expeditionVision.confirmsFleetScreen(frame, detail)) {
+    return { ok: false, reason: `无法确认远征 ${spec.number} 的舰队选择页` }
+  }
+  if (expeditionVision.selectedFleet(frame) !== Number(deckId)) {
+    await clickExpeditionPoint(controls[fleetAnchor(deckId)], `选择第 ${deckId} 舰队`)
+    frame = await expeditionFrame()
+  }
+  if (expeditionVision.controlVisible(frame, REQUIRED.resupply) &&
+      expeditionVision.confirmsFleetScreen(frame, detail) && expeditionVision.selectedFleet(frame) === Number(deckId)) {
+    await clickExpeditionPoint(controls[REQUIRED.resupply], '远征前补给')
+    await pacing.pause(3500)
+    frame = await expeditionFrame()
   }
 
-  await pressStep(REQUIRED.start, '遠征開始', { guardMs: 6000 })
+  if (!expeditionVision.confirmsFleetScreen(frame, detail) || expeditionVision.selectedFleet(frame) !== Number(deckId)) {
+    return { ok: false, reason: `远征 ${spec.number} 或第 ${deckId} 舰队无法确认，已停止` }
+  }
+  await clickExpeditionPoint(controls[REQUIRED.start], '遠征開始')
 
   // Success is judged by the fleet state alone: this client does not emit a usable
   // `api_req_mission/start`, so waiting for that event reported failure on
@@ -1072,8 +1003,6 @@ async function dispatchInner(deckId, missionId, options = {}) {
   if (options.stayInList) {
     // the fleet has just left; the list needs a moment before the next row can be pressed
     await pacing.pause(options.settleMs || 5000)
-  } else {
-    await returnToPort()
   }
 
   if (!confirm.ok) {
@@ -1202,7 +1131,7 @@ async function waitForVisiblePort() {
 async function returnToPort(maxSteps = 3, options = {}) {
   // Supply does not announce itself via API. Check its sidebar before trusting
   // the previous port/quest signal or attempting any report dismissal.
-  if (options.verifiedOnly && await sidebarHomeShowing().catch(() => false)) {
+  if (await sidebarHomeShowing().catch(() => false)) {
     await bridge.clickGameDirect(107, 386, { source: '侧栏「母港」', force: true, manual: options.manual })
     await bridge.hoverAway().catch(() => {})
     const ok = await waitForVisiblePort()
@@ -2043,5 +1972,5 @@ module.exports = {
   readiness,
   REQUIRED,
   fleetAnchor,
-  missionAnchor,
+  missionAnchor: uiAnchors.missionAnchor,
 }

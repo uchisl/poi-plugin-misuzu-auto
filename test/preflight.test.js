@@ -687,7 +687,11 @@ test('dispatchAll stops one bad deck from derailing the rest', () => {
   const at = src.indexOf('async function dispatchAll')
   const body = src.slice(at, at + 1400)
   assert.match(body, /failed\.push/, 'it records failures')
-  assert.match(body, /await returnToPort\(\)/, 'and goes home after one, so the next starts clean')
+  const dispatch = src.slice(src.indexOf('async function dispatch('), at)
+  assert.match(dispatch, /finally\s*\{\s*if \(result\?\.ok !== true \|\| !options\.stayInList\)/,
+    'a failed dispatch returns home even when the next expedition is queued')
+  assert.match(dispatch, /await returnToPort\(3, \{ verifiedOnly: true \}\)/,
+    'the return action is verified')
 })
 
 test('accepting a quest does not shift the rows below it', () => {
@@ -727,18 +731,18 @@ test('the port is still reached after the batch, whichever way it ended', () => 
   const at = src.indexOf('async function dispatchAll')
   const body = src.slice(at, src.indexOf('async function dispatchInner', at))
   assert.match(body, /however the batch ended/, 'it says so')
-  assert.match(body, /await returnToPort\(\)\.catch\(\(\) => \(\{\}\)\)/, 'and does it')
+  assert.match(body, /await returnToPort\(3, \{ verifiedOnly: true \}\)/, 'and confirms the way back')
 })
 
 test('a single dispatch still goes home', () => {
   // the old behaviour is right for one fleet: leaving the screens open makes the next independent flow
   // start from the wrong place
   const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
-  const at = src.indexOf('async function dispatchInner')
-  const body = src.slice(at, at + 6000)
-  assert.match(body, /if \(options\.stayInList\)/)
-  assert.match(body, /\} else \{/)
-  assert.match(body, /await returnToPort\(\)/)
+  const at = src.indexOf('async function dispatch(')
+  const body = src.slice(at, src.indexOf('async function dispatchAll', at))
+  assert.match(body, /options = \{\}/)
+  assert.match(body, /!options\.stayInList/)
+  assert.match(body, /await returnToPort\(3, \{ verifiedOnly: true \}\)/)
 })
 
 test('the list is given a moment before the next row is pressed', () => {

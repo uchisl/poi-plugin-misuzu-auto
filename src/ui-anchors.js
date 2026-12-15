@@ -18,6 +18,7 @@ const path = require('path')
 const png = require('./vision/png')
 const match = require('./vision/match')
 const expeditionAreas = require('./data/expedition-areas')
+const expeditionControls = require('./data/expedition-controls')
 const { sleep } = require('./util')
 const { log } = require('./log')
 
@@ -213,6 +214,10 @@ function save(anchors) {
   fs.mkdirSync(storeDir(), { recursive: true })
   fs.writeFileSync(storePath(), JSON.stringify(anchors, null, 2), 'utf8')
   return anchors
+}
+
+function anchorFor(name) {
+  return load()[name] || expeditionControls[name]
 }
 
 /** Anchor name for one row of the expedition list. */
@@ -543,13 +548,12 @@ function corePatch(patch) {
  * @returns {Promise<{ok: boolean, score: number, name: string, gx?: number, gy?: number}>}
  */
 async function verify(bridge, name, options = {}) {
-  const anchors = load()
-  const anchor = anchors[name]
+  const anchor = anchorFor(name)
   if (!anchor) return { ok: false, score: 0, name, reason: '没有校准' }
   // callers that need to check several anchors must pass their own frame so one
   // screenshot serves all of them (see `detectScreen`)
   const frame = options.frame || (await grabFrame(bridge))
-  const template = corePatch(fromBase64(anchor.patch))
+  const template = corePatch(anchor.image || fromBase64(anchor.patch))
   const threshold = options.threshold || thresholdFor(name)
 
   if (options.local) {
@@ -615,8 +619,7 @@ function lastClickOf(name) {
  * screen is not what we expect it throws instead of clicking blind.
  */
 async function click(bridge, name, options = {}) {
-  const anchors = load()
-  const anchor = anchors[name]
+  const anchor = anchorFor(name)
   if (!anchor) throw new Error(`锚点未校准：${name}`)
 
   const guardMs = options.guardMs === undefined ? CLICK_GUARD_MS : options.guardMs
@@ -729,7 +732,7 @@ async function findRowWithScroll(bridge, name, options = {}) {
 
 /** Names that have been calibrated. */
 function ready(name) {
-  return Boolean(load()[name])
+  return Boolean(anchorFor(name))
 }
 
 /** Every anchor with its calibration state, for the panel's table. */
@@ -759,30 +762,10 @@ function list() {
  *
  * @param {number[]} missionIds expeditions to include rows for
  */
-function calibrationOrder(missionIds = []) {
+function calibrationOrder() {
   const anchors = load()
-  const rows = CATALOG.map(item => ({ ...item, calibrated: Boolean(anchors[item.name]) }))
-  for (const area of expeditionAreas.AREAS) {
-    const name = expeditionAreas.areaAnchor(area.key)
-    rows.push({
-      name,
-      screen: '遠征一覧',
-      label: `${area.name} 分区 tab`,
-      calibrated: Boolean(anchors[name]),
-    })
-  }
-  for (const id of missionIds) {
-    const name = missionAnchor(id)
-    const entry = catalogEntry(name)
-    rows.push({
-      name,
-      screen: '遠征一覧',
-      label: `远征 #${id} 行（${expeditionAreas.areaName(id)}）`,
-      calibrated: Boolean(anchors[name]),
-    })
-    if (!entry) rows.pop()
-  }
-  return rows
+  return CATALOG.filter(item => !item.name.startsWith('expedition.') || !expeditionControls[item.name])
+    .map(item => ({ ...item, calibrated: Boolean(anchors[item.name] || expeditionControls[item.name]) }))
 }
 
 /** Next uncalibrated anchor on the same screen, else the next one overall. */
@@ -810,6 +793,7 @@ function calibratedMissions() {
 }
 
 module.exports = {
+  anchorFor,
   GAME_WIDTH,
   GAME_HEIGHT,
   CATALOG,

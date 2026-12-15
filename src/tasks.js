@@ -211,7 +211,6 @@ const TASKS = [  /* ---------------------------- repair ------------------------
     evaluate(ctx) {
       const cfg = ctx.settings.expedition
       if (!cfg.enabled) return null
-      if (!ctx.anchorsReady('port.home')) return null
       const decks = domain.expeditionDecks(cfg.fleets)
       const due = decks.find(deck => deck.due)
       if (!due) return null
@@ -234,9 +233,6 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       const decks = domain.expeditionDecks(cfg.fleets)
       const returned = decks.find(deck => deck.state === 2)
       if (!returned) return null
-      // Collect the report through the anchor flow; without calibrated anchors there
-      // is nothing safe to press, so wait for the player to calibrate instead.
-      if (!ctx.anchorsReady('expedition.report') || !ctx.anchorsReady('port.home')) return null
       return {
         taskId: 'expedition-recall',
         label: `回收远征：${returned.name}`,
@@ -385,10 +381,8 @@ const TASKS = [  /* ---------------------------- repair ------------------------
         const assignment = (cfg.assign || {})[deck.deckId] || (cfg.assign || {})[String(deck.deckId)]
         const missionId = Number(assignment) || 0
         if (!missionId) continue
-        // The expedition screen is driven by calibrated anchors; without them there
-        // is no safe way to dispatch, so skip this fleet until they are calibrated.
-        const anchorsReady = expeditionFlow.readiness(deck.deckId, missionId)
-        if (!anchorsReady.ok) continue
+        const dispatchReady = expeditionFlow.readiness(deck.deckId, missionId)
+        if (!dispatchReady.ok) continue
         // never dispatch a fleet that does not satisfy the expedition rules
         if (cfg.checkComposition !== false) {
           const wantGreat = Boolean((cfg.gsAssign || {})[deck.deckId])

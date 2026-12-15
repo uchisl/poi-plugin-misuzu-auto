@@ -376,13 +376,7 @@ function SparkleStatus({ expedition }) {
   )
 }
 
-/**
- * Anchor readiness: which calibrated buttons the dispatch flow still needs.
- *
- * Shown inline so the missing pieces are obvious before turning the engine on,
- * instead of discovering them from a failed run in the log.
- */
-function AnchorReadiness({ expedition }) {
+function ExpeditionReadiness({ expedition }) {
   const decks = (expedition.fleets || []).filter(id => Number((expedition.assign || {})[id]) > 0)
   if (!decks.length) return null
   const rows = decks.map(deckId => {
@@ -403,12 +397,12 @@ function AnchorReadiness({ expedition }) {
       'div',
       { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 } },
       allReady
-        ? h(Badge, { color: C.green }, '锚点齐全，可自动派遣')
-        : h(Badge, { color: C.yellow }, '还缺锚点'),
+        ? h(Badge, { color: C.green }, '可自动识别远征')
+        : h(Badge, { color: C.yellow }, '无法自动识别远征'),
       h(
         'span',
         { style: { fontSize: 11, color: C.dim } },
-        allReady ? '点到即走，画面不对会自动停下' : '在「设置」页打开画面校准，按提示点一遍按钮即可',
+        allReady ? '无需校准远征行或按钮，派遣前会核对画面' : '请确认游戏已加载，并选择普通远征',
       ),
     ),
     rows.map(row =>
@@ -416,7 +410,7 @@ function AnchorReadiness({ expedition }) {
         'div',
         { key: row.deckId, style: { fontSize: 11, color: row.ok ? C.muted : C.yellow, lineHeight: 1.7 } },
         `第 ${row.deckId} 舰队：` +
-          (row.ok ? '齐全' : `缺 ${row.missing.map(name => name.replace('expedition.', '')).join('、')}`),
+          (row.ok ? '可识别' : row.missing.join('、')),
       ),
     ),
   )
@@ -547,7 +541,7 @@ function ExpeditionTab() {
             null,
             '编队时自动装大发动艇/特大発動艇（撑到 20% 上限），其余槽位一律用低级船补位。',
           ),
-          h(AnchorReadiness, { expedition }),
+          h(ExpeditionReadiness, { expedition }),
           h(
             Row,
             { label: '自动刷闪' },
@@ -3939,7 +3933,7 @@ function CalibrationTab() {
         .sort((a, b) => a - b),
     ),
   )
-  // one flat list in calibration order: static buttons, then area tabs, then rows
+  // Show the controls that can still benefit from manual calibration.
   const options = uiAnchors.calibrationOrder(missionIds).map(item => ({
     value: item.name,
     label: `[${item.screen}] ${item.label}${item.calibrated ? ' ✓' : ''}`,
