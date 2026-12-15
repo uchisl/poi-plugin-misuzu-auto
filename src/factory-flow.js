@@ -140,9 +140,16 @@ function dockStates() {
   })
 }
 
+/**
+ * First free dock the plugin can actually press.
+ *
+ * Only the docks in `UI.docks` have measured 選択 points.  The client still reports the
+ * unpurchased docks as 未登録 (api_state -1), i.e. `empty`, so an unsliced search returned index 2
+ * for a player who owns two docks — and `construct()` then refused with 「没有空闲建造渠」 while
+ * two finished ships sat waiting in the real docks.
+ */
 function freeDockIndex() {
-  const states = dockStates()
-  return states.findIndex(state => state === 'empty')
+  return dockStates().slice(0, UI.docks.length).findIndex(state => state === 'empty')
 }
 
 function anyBuilding() {
@@ -592,7 +599,7 @@ async function construct(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 20000
   let free = freeDockIndex()
   let atHub = false
-  if (free < 0 && dockStates().includes('complete')) {
+  if (free < 0 && dockStates().slice(0, UI.receive.length).includes('complete')) {
     const collected = await receiveCompleted({ timeoutMs })
     if (!collected.ok) return collected
     if (collected.count) log.info(`没有空闲建造渠，已先收取 ${collected.count} 艘完成舰娘`)

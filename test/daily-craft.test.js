@@ -206,6 +206,19 @@ test('freeDockIndex picks the first 未登録 dock', () => {
   assert.strictEqual(factory.freeDockIndex(), 1)
 })
 
+test('docks without a measured 選択 point do not count as free', () => {
+  // Live 2026-12-15: docks 1 and 2 建造完了, docks 3 and 4 unpurchased (api_state -1, reads as empty).
+  // An unsliced search returned 2, which has no UI point, and 建造 gave up with 「没有空闲建造渠」.
+  kdock = [
+    { api_id: 1, api_state: 3, api_complete_time: 0 },
+    { api_id: 2, api_state: 3, api_complete_time: 0 },
+    { api_id: 3, api_state: -1, api_complete_time: 0 },
+    { api_id: 4, api_state: -1, api_complete_time: 0 },
+  ]
+  assert.strictEqual(factory.UI.docks.length, 2)
+  assert.strictEqual(factory.freeDockIndex(), -1)
+})
+
 test('anyBuilding is true for a building dock, false once it is complete', () => {
   kdock = [{ api_id: 1, api_state: 2, api_complete_time: 1 }]
   assert.strictEqual(factory.anyBuilding(), true)
@@ -765,7 +778,7 @@ test('建造 collects finished ships first when no dock is empty', () => {
   const fn = src.slice(src.indexOf('async function construct'), src.indexOf('// Both the hub and the ship reveal'))
   const collectAt = fn.indexOf('receiveCompleted(')
   const failAt = fn.indexOf("reason: '没有空闲建造渠'")
-  assert.match(fn, /dockStates\(\)\.includes\('complete'\)/)
+  assert.match(fn, /dockStates\(\)\.slice\(0, UI\.receive\.length\)\.includes\('complete'\)/)
   assert.ok(collectAt >= 0 && failAt > collectAt, 'collect before refusing for lack of a free dock')
   assert.ok(fn.indexOf('freeDockIndex()') < collectAt, 'only after the first free-dock check fails')
   assert.match(fn, /waitForFactoryHub\(\)/, 'stays on the hub receiveCompleted left it on')
