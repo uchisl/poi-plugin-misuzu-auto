@@ -892,10 +892,37 @@ async function dispatch(deckId, missionId, options = {}) {
       return result
     } finally {
       if (result?.ok !== true || !options.stayInList) {
+        // waitForDispatch resolves when poi's store flips, while the client is still fading out of
+        // 遠征開始; the verified-only return below gives up on the first unrecognised frame
+        await waitForReturnScreen().catch(() => false)
         await returnToPort(3, { verifiedOnly: true }).catch(() => {})
       }
     }
   })
+}
+
+/**
+ * Wait for the screen after a flow to actually be drawn.
+ *
+ * `waitForDispatch` resolves the moment poi's fleet store shows the deck sailing — before the
+ * client has finished its own transition out of 遠征開始.  A frame caught mid-fade matches neither
+ * the sidebar 母港 nor the port's 出撃, and the verified-only `returnToPort` that follows gives up
+ * on the first miss, so every dispatch stayed on the expedition list instead of going home.
+ * Poll (bounded) until a screen the verified return can act on is on screen.
+ *
+ * @returns {Promise<boolean>} true once the sidebar 母港 or the port is visible
+ */
+async function waitForReturnScreen(timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await sidebarHomeShowing().catch(() => false)) return true
+    // eslint-disable-next-line no-await-in-loop
+    if (await portIsShowing().catch(() => false)) return true
+    if (Date.now() >= deadline) return false
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(400)
+  }
 }
 
 /**

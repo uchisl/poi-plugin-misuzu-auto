@@ -743,6 +743,11 @@ test('a single dispatch still goes home', () => {
   assert.match(body, /options = \{\}/)
   assert.match(body, /!options\.stayInList/)
   assert.match(body, /await returnToPort\(3, \{ verifiedOnly: true \}\)/)
+  // waitForDispatch resolves while the client is still fading out of 遠征開始, and the verified
+  // return gives up on the first frame it cannot read: wait for the screen before asking
+  assert.match(body, /await waitForReturnScreen\(\)/, 'the post-dispatch screen is waited for')
+  assert.ok(body.indexOf('waitForReturnScreen()') < body.indexOf('returnToPort(3, { verifiedOnly: true })'),
+    'before the verified return decides')
 })
 
 test('the list is given a moment before the next row is pressed', () => {
