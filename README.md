@@ -2,6 +2,10 @@
 >
 > **Disclaimer**: This plugin violates the KanColle game rules. You are solely responsible for all consequences of using it, including account restrictions or bans.
 
+本插件完全由 AI 编写，使用的模型包括但不限于 ds4.1、hy4、gemini4 和 gpt6.3，仍可能有 bug，正在逐步改进。
+
+This plugin was written entirely by AI using models including ds4.1, hy4, gemini4, and gpt6.3. Expect some bugs as development continues.
+
 # poi-plugin-kan-auto（自动提督）
 
 [简体中文](#简体中文) · [English](#english)
