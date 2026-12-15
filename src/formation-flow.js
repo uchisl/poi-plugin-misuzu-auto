@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * Automatic fleet composition (編成) driven by poi's data, not by image recognition.
+ * Automatic fleet composition (編成) driven by poi's data and screen checks.
  *
  * The only thing that needs looking at is *where* a ship sits in the game's roster
  * list.  Everything else — which ships exist, their type, level, morale, equipment —
@@ -15,6 +15,8 @@
  */
 
 const bridge = require('./bridge')
+const fs = require('fs')
+const path = require('path')
 const poi = require('./poi')
 const domain = require('./domain')
 const uiAnchors = require('./ui-anchors')
@@ -22,6 +24,8 @@ const { log } = require('./log')
 const formationSort = require('./formation-sort')
 const { sleep } = require('./util')
 const pacing = require('./pacing')
+const png = require('./vision/png')
+const match = require('./vision/match')
 
 /**
  * Coordinates measured from the running client at 100% zoom.
@@ -422,23 +426,55 @@ function pageRowPoint(rowInPage) {
   return rowPoint(rowInPage)
 }
 
-/**
- * Switch the 編成 screen to a fleet.
- *
- * Every fleet shares the same six slot positions, so the whole difference between
- * composing fleet 1 and fleet 4 is this tab.  There is no API for "which tab is open",
- * so the tab is simply pressed — pressing the tab of the fleet that is already shown is
- * harmless — and the real safety net is that every single placement is verified against
- * that deck's data afterwards.
- *
- * @param {number} deckId 1..4
- */
+let fleetNameLabel
+
+/** Read the single highlighted tab on the fleet editor. The picker hides the fleet name label. */
+function selectedFormationFleet(frame) {
+  if (!frame || frame.width < 767 || frame.height < 196) return null
+  if (!fleetNameLabel) {
+    const file = path.join(__dirname, '../assets/templates/formation-fleet-label.png')
+    fleetNameLabel = png.decode(fs.readFileSync(file))
+  }
+  const labelRegion = png.crop(frame, 687, 149, 80, 43)
+  if (!match.exists(labelRegion, fleetNameLabel, 0.86)) return null
+
+  const active = []
+  for (const [deckId, { gx, gy }] of Object.entries(FORMATION_UI.fleetTabs)) {
+    let teal = 0
+    for (let y = gy - 15; y < gy + 15; y += 1) {
+      for (let x = gx - 17; x < gx + 17; x += 1) {
+        const i = 4 * (y * frame.width + x)
+        const red = frame.data[i]
+        if (frame.data[i + 1] - red >= 35 && frame.data[i + 2] - red >= 28) teal += 1
+      }
+    }
+    if (teal >= 100) active.push(Number(deckId))
+  }
+  return active.length === 1 ? active[0] : null
+}
+
+async function waitForFleetTab(expected, attempts) {
+  for (let i = 0; i < attempts; i += 1) {
+    if (i) await pacing.pause(300)
+    const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
+    const current = selectedFormationFleet(frame)
+    if (current !== null && (expected === null || current === expected)) return current
+  }
+  return null
+}
+
+/** Switch tabs only if the editor shows a different fleet, then verify the switch. */
 async function selectFleet(deckId) {
   const id = Number(deckId)
   const tab = FORMATION_UI.fleetTabs[id]
   if (!tab) return { ok: false, reason: `没有第 ${id} 舰队的标签坐标` }
+  const current = await waitForFleetTab(null, 3)
+  if (current === id) return { ok: true }
+  if (current === null) return { ok: false, reason: '无法确认编成界面当前选中的舰队' }
   await tap(tab, `切到第 ${id} 舰队`)
-  await pacing.pause(1400)
+  if (await waitForFleetTab(id, 5) === null) {
+    return { ok: false, reason: `画面未确认切到第 ${id} 舰队` }
+  }
   return { ok: true }
 }
 
@@ -703,10 +739,8 @@ async function clearSlots(deckId, options = {}) {
     const entered = await goToFormation()
     if (!entered.ok) return { ok: false, reason: entered.reason }
 
-    const tab = FORMATION_UI.fleetTabs[Number(deckId)]
-    if (!tab) return { ok: false, reason: `没有第 ${deckId} 舰队的标签坐标` }
-    await tap(tab, `切到第 ${deckId} 舰队`)
-    await pacing.pause(800)
+    const selected = await selectFleet(deckId)
+    if (!selected.ok) return { ok: false, reason: selected.reason }
 
     const before = deckShipIds(deckId)
     await tap(FORMATION_UI.clearAll, '清空舰位')
@@ -808,12 +842,6 @@ async function applyDeck(deckId, shipIds, options = {}) {
         continue
       }
 
-      // Re-assert the fleet for every slot: confirming a picker closes it and the next
-      // slot press happens on the 編成 screen again, where a stray click could have
-      // moved the tab.  Pressing the tab of the fleet already shown costs nothing.
-      const again = await selectFleet(deckId)
-      if (!again.ok) return { ok: false, placed, reason: again.reason }
-
       const ship = rosterEntries(null).find(item => Number(item.id) === shipId)
       if (!ship) {
         log.warn(`编成失败（第 ${i + 1} 号位）：找不到舰娘 #${shipId}`)
@@ -831,6 +859,8 @@ async function applyDeck(deckId, shipIds, options = {}) {
       // here rather than once at the start.
       if (useFilter) await gameFilter.beginForApply(deckId, shipIds, null)
 
+      const selected = await selectFleet(deckId)
+      if (!selected.ok) return { ok: false, placed, reason: selected.reason }
       const opened = await openPicker(i)
       if (!opened.ok) return { ok: false, placed, reason: opened.reason }
 
