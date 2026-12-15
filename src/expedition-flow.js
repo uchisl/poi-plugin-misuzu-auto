@@ -175,32 +175,46 @@ const BLANK_TAP_BLOCKED = new Set([
  * @param {boolean} portShowing whether the 出撃 template is visible
  */
 function blankTapDecision(screen, portShowing) {
-  if (BLANK_TAP_BLOCKED.has(screen)) return { ok: false, reason: `screen:${screen}` }
   if (screen === 'port') return { ok: true, via: 'api' }
+  // The 出撃 template is drawn on the port and nowhere else, so a hit proves what is on screen even
+  // when the last API announcement says otherwise.  `api_get_member/ship3` / `unsetslot` are mapped to
+  // `remodel` but can arrive while the port is up: measured right after a sortie came home, the
+  // announcement read `remodel`, an expedition report was waiting, and every blank tap was refused
+  // with `跳过母港空白点击：screen:remodel` — the report stayed up and the quest task kept failing on
+  // 「打开任务界面前没能确认在母港」 until the player cleared it by hand.
   if (portShowing) return { ok: true, via: 'template' }
+  if (BLANK_TAP_BLOCKED.has(screen)) return { ok: false, reason: `screen:${screen}` }
   return { ok: false, reason: 'screen:unknown' }
 }
 
 /**
  * May the blank port spot be pressed right now?
  *
- * Two independent sources have to agree that the port is what is showing, because a wrong
- * answer presses a real control on a screen full of them:
+ * Two sources, and either one is proof that (900,430) is the port's blank artwork:
  *
  *   - the API's most recent screen announcement (authoritative while fresh)
  *   - the 出撃 template, which is what `portIsShowing()` trusts
+ *   - the expedition result-panel template: the result page hides 出撃, so only its own panel can
+ *     recognise it when the API announcement has gone stale (the same `remodel` case above)
  *
- * A stale signal answers `unknown`, and that is *not* permission: it is exactly the state
- * the factory screen leaves behind.  Being conservative here costs one dismissed report that
- * a later pass will clear; being optimistic costs a stray press on another screen.
+ * A stale signal that nothing confirms is *not* permission: it is exactly the state the factory
+ * screen leaves behind.  Being conservative there costs one dismissed report that a later pass will
+ * clear; being optimistic costs a stray press on another screen.
  *
  * @returns {Promise<{ok: boolean, via?: string, reason?: string}>}
  */
 async function portBlankAllowed() {
   const api = apiScreen()
-  // The template check costs a screenshot, so it is only paid when the API has nothing to say.
-  const showing = api.screen === 'port' ? false : await portIsShowing().catch(() => false)
-  return blankTapDecision(api.screen, showing)
+  if (api.screen === 'port') return blankTapDecision('port', false)
+  // The template check costs a screenshot, so it is only paid when the API does not already agree.
+  const showing = await portIsShowing().catch(() => false)
+  if (showing) return blankTapDecision(api.screen, true)
+  // The result page is the one overlay that covers 出撃: without its own template a stale announcement
+  // left it unclosable, which is how the same incident got stuck a second time after the report was
+  // accepted.
+  const result = await resultScreenShowing().catch(() => ({ ok: false }))
+  if (result.ok) return { ok: true, via: 'result' }
+  return blankTapDecision(api.screen, false)
 }
 
 /**
@@ -1712,16 +1726,20 @@ async function clearPortOverlays(options = {}) {
     if (home) {
       const covering = await reportOverlayUp().catch(() => false)
       if (!covering) return { taps: 0, ok: true }
-    } else if (apiScreen().screen !== 'port') {
+    } else {
       // Not the port — so there is no port overlay here to clear, and REPORT_TAP is not blank
       // artwork on any other screen: on 編成 (900,430) is the roster list, on the sortie menu it
       // is the map list, on 工廠 it is the build-dock column.  The old code read "the port's
       // buttons are not visible" as "a report is covering the port" and tapped four times per
       // call, measured while the 編成 screen was up: it ate the navigation, the 出撃 refresh
-      // found nothing, and the cycle died on 「进出撃后状态没有刷新」 with a 60s cooldown.  A stale
-      // API signal lands here too — "don't know where we are" is not evidence that something is
-      // in the way.
-      return { taps: 0, ok: false, skipped: true, reason: 'not-port' }
+      // found nothing, and the cycle died on 「进出撃后状态没有刷新」 with a 60s cooldown.
+      //
+      // The question is delegated to `portBlankAllowed()` rather than asked of `apiScreen()` alone:
+      // a stale announcement (`remodel`, from a ship3/unsetslot refresh that landed on the port)
+      // used to skip the clear while the report page was up, and a template-confirmed port or result
+      // page is exactly the case that has to be tapped.
+      const allowed = await portBlankAllowed().catch(() => ({ ok: false }))
+      if (!allowed.ok) return { taps: 0, ok: false, skipped: true, reason: 'not-port' }
     }
     // announced `port` but its buttons are hidden: that *is* a report covering the port.
   }

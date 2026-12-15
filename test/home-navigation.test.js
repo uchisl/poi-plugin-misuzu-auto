@@ -187,8 +187,8 @@ test('it refuses to tap when the port is not the screen that is showing', () => 
   // navigation and ended the cycle on 「进出撃后状态没有刷新」 with a 60s cooldown.
   const src = fs.readFileSync(path.join(SRC, 'expedition-flow.js'), 'utf8')
   const at = src.indexOf('async function clearPortOverlays')
-  const body = src.slice(at, at + 2200)
-  assert.match(body, /apiScreen\(\)\.screen !== 'port'/, 'the API announcement separates the two cases')
+  const body = src.slice(at, at + 2600)
+  assert.match(body, /portBlankAllowed\(\)/, 'the shared gate separates the two cases')
   assert.match(body, /skipped: true/, 'and the skip is reported, not silent')
 })
 
@@ -205,12 +205,22 @@ console.log('the blank port spot is never pressed on another screen')
 test('(900,430) is refused on every screen that has a real control there', () => {
   // The player asked repeatedly: do not press that point on the factory screen.  On 工廠 it is the
   // build-dock column (a press there hits 「ドックを追加する」 or a dock), on 編成 the roster list, on
-  // 任務 a quest row.  A template match does not rescue it either — the point is only blank on the port.
+  // 任務 a quest row.  None of them draws the port's 出撃 button, so the template is false there.
   for (const screen of ['factory', 'quest', 'formation', 'remodel', 'dock', 'list', 'sortieMap', 'sortieMenu']) {
-    for (const portShowing of [true, false]) {
-      const decision = flow.blankTapDecision(screen, portShowing)
-      assert.strictEqual(decision.ok, false, `${screen} must refuse (portShowing=${portShowing})`)
-    }
+    const decision = flow.blankTapDecision(screen, false)
+    assert.strictEqual(decision.ok, false, `${screen} must refuse without a visible 出撃`)
+  }
+})
+
+test('a visible 出撃 beats a stale screen announcement', () => {
+  // Measured at 05:08: a sortie came home with an expedition report waiting, the last announcement
+  // was `remodel` (a ship3/unsetslot refresh that arrived on the port), and every blank tap was
+  // refused — the report stayed up and the quest task failed on 「打开任务界面前没能确认在母港」 until
+  // the player clicked it away.  The 出撃 button is drawn only on the port, so its template is proof.
+  for (const screen of ['remodel', 'unknown', 'port']) {
+    const decision = flow.blankTapDecision(screen, true)
+    assert.strictEqual(decision.ok, true, `${screen} with a visible 出撃 must allow the press`)
+    assert.strictEqual(decision.via, screen === 'port' ? 'api' : 'template')
   }
 })
 
