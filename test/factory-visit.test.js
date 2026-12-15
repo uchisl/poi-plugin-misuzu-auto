@@ -27,7 +27,12 @@ const acquired = { ...blank, data: Buffer.from(blank.data) }
 stamp(acquired, 'factory-acquired', 977, 493)
 stamp(hub, 'factory-complete', 621, 196)
 stamp(hub, 'factory-complete', 621, 316)
+// The pickup page when its GET! badge does not match the template (live 2026-12-15: 北上).
+// Every sampled pixel is painted so it still counts as a real picture, not a blank frame.
+const bare = { ...blank, data: Buffer.from(blank.data) }
+for (let i = 0; i < bare.data.length; i += 4 * 379) bare.data[i] = (i / (4 * 379)) % 2 ? 240 : 20
 let reveal = false
+let bareBadge = false
 let swallowed = true
 let delay = 0
 let full = false
@@ -49,7 +54,7 @@ stub('util', { sleep: async () => {} })
 stub('ui-anchors', { grabFrame: async () => {
   if (screen !== 'factory' || covered) return blank
   if (delay > 0) { delay -= 1; return blank }
-  return reveal ? acquired : hub
+  return reveal ? (bareBadge ? bare : acquired) : hub
 } })
 stub('expedition-flow', {
   apiScreen: () => ({ screen, at: Date.now() }),
@@ -155,6 +160,22 @@ async function run() {
   assert.deepStrictEqual(clicks, [[935, 384], [300, 180]])
   assert.strictEqual(factory.progress().step, 'fd4-build2')
   assert.strictEqual(reports, 1)
+
+  // Pickup page whose GET! badge never matches the template (live: 北上): the flow must still
+  // dismiss it and get back to the hub instead of failing after 20 polls.
+  board[0].state = 2
+  screen = 'factory'
+  docks[0].api_state = 0
+  docks[1].api_state = 3
+  factory.reset()
+  reveal = true
+  bareBadge = true
+  clicks.length = 0
+  const bareResult = await factory.runStep()
+  assert.strictEqual(bareResult.ok, true, bareResult.reason)
+  assert.strictEqual(bareResult.step, 'fd4-receive')
+  assert.strictEqual(reveal, false)
+  assert.deepStrictEqual(clicks, [[300, 180], [935, 384], [300, 180]])
   console.log('8 tests passed')
 }
 run().catch(err => { console.error(err); process.exitCode = 1 })

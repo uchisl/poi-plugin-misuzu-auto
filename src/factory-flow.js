@@ -647,13 +647,37 @@ function receiveMarker(frame, name, x, y) {
   return visionMatch.match(region, patch, { threshold: 0.8, maxResults: 1 }).length > 0
 }
 
-// An early click can be swallowed by the animation. Only dismiss a visible
-// GET! page, and require a stable hub before acting on another dock.
+/** A frame with real picture content, so a blank mid-paint frame is never acted on. */
+function readableFrame(frame) {
+  if (!frame || !frame.width || !frame.height) return false
+  let min = 255
+  let max = 0
+  for (let i = 0; i < frame.data.length; i += 4 * 379) {
+    const v = frame.data[i]
+    if (v < min) min = v
+    if (v > max) max = v
+  }
+  return max - min > 40
+}
+
+// An early click can be swallowed by the animation. Dismiss the GET! page and
+// require a stable hub before acting on another dock.
+//
+// Measured live 2026-12-15: the 「新しい艦娘が仲間になりました」 page spends ~6 s on its
+// transition (cyan flash → white card → ship CG) before the GET! badge and the name bar finish
+// fading in, and the badge sits on top of the ship CG.  Matching the badge template alone failed
+// for 北上 — 20 polls went by with the page still up and the step failed with 「收取后未确认回到
+// 工廠主界面」, until the 60 s retry dismissed it.  So once a pickup is in flight, any readable
+// non-hub frame on the factory screen is that page or its transition: press (300,180) (blank
+// artwork on every factory screen, the same press leaveFactory() uses) after letting the
+// transition start, with or without a template hit.  Never while the hub shows: there that
+// corner is the dock column.
 async function waitForReceiveHub(index = null, afterPickup = false) {
   let stable = 0
   let presses = 0
   if (afterPickup) await pacing.pause(1600)
-  for (let poll = 0; poll < 20; poll += 1) {
+  const polls = afterPickup ? 30 : 20
+  for (let poll = 0; poll < polls; poll += 1) {
     bridge.assertNotStopped()
     const frame = await uiAnchors.grabFrame(bridge).catch(() => null)
     const hub = frame && await factoryHubShowing(frame)
@@ -662,7 +686,9 @@ async function waitForReceiveHub(index = null, afterPickup = false) {
       if (stable >= 2) return { ok: true, via: 'factory' }
     } else {
       stable = 0
-      if (frame && !hub && presses < 3 && receiveMarker(frame, 'factory-acquired', 977, 493)) {
+      const shown = frame && readableFrame(frame)
+      const badge = shown && receiveMarker(frame, 'factory-acquired', 977, 493)
+      if (shown && !hub && presses < 5 && (badge || poll >= 3)) {
         const current = require('./expedition-flow').apiScreen(1800000).screen
         if (current !== 'factory') return { ok: false, reason: '已离开工廠，停止收取' }
         await tap(UI.dismissPopup, '清除新舰娘获得弹窗')
