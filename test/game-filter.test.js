@@ -594,6 +594,36 @@ test('remodel selection reads the active 他 tab, drawn instances and actual pow
   assert.deepStrictEqual(Array.from(page.window.__kanauto_filter.remodelSelection().fodder), [0])
 })
 
+test('powerup confirmation reads the same live task behind a modal, never cached ids', () => {
+  const { page } = runRuntime({ version: 'modal', enabled: true, fodderIds: [44] })
+  const read = page.window.__kanauto_filter.remodelSelection
+  const task = { memShipId: 22, targetShips: [33, 44] }
+  const scene = { _onClickKindaika() {}, _selectShipView: { mem_ship_id: 22 }, _taskKindaika: task }
+  const stage = { children: [scene] }
+  page.window.PIXI.WebGLRenderer.prototype.render.call({}, stage)
+  assert(!read('confirm').ok)
+  assert.equal(read('prepare').target, 22)
+  scene.worldVisible = false
+  assert.deepStrictEqual(read('confirm').fodder, [33, 44])
+  stage.children = []
+  task.targetShips[0] = 55
+  assert.deepStrictEqual(read('confirm').fodder, [55, 44])
+  task.memShipId = 66
+  assert.equal(read('confirm').target, 66)
+  task._destroyed = true
+  assert(!read('confirm').ok)
+  task._destroyed = false
+  scene.worldVisible = true
+  stage.children = [scene]
+  read('prepare')
+  scene._taskKindaika = { ...task }
+  assert(!read('confirm').ok)
+  read('prepare')
+  scene.worldVisible = false
+  assert(!read().ok)
+  assert(!read('confirm').ok)
+})
+
 test('a previous modernization drawer cannot supply rows for the next one', () => {
   const { page } = runRuntime({ version: 'new-drawer', enabled: false, ships: [] })
   const drawer = id => ({ _taskKindaika: { taskShipChoice: { targets: [{ memID: id }] } } })

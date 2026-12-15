@@ -299,12 +299,17 @@ async function waitForPowerupResult(targetId, fodderIds, packetWaiter, timeoutMs
   return { ok: false, packet: packetWaiter.packet }
 }
 
-async function waitSelection(gameFilter, matches) {
+async function waitSelection(gameFilter, matches, phase) {
   let view
   for (let n = 0; n < 6; n++) {
     if (n) await pacing.pause(300)
-    view = await gameFilter.remodelSelection().catch(() => null)
+    view = await gameFilter.remodelSelection(phase).catch(() => null)
     if (view?.ok && matches(view)) return view
+    if (phase === 'confirm' && view?.ok && view.target > 0 && Array.isArray(view.fodder)) break
+  }
+  if (!view?.ok) {
+    log.warn(phase === 'confirm' ? '改修确认弹窗已出现，但无法读取本次改修数据' : '未读取到改装选船界面')
+    return null
   }
   log.warn(`改修界面未就绪，其他舰列表=${!!view?.other} 页=${view?.page ?? '?'} 选中=${view?.selected ?? '?'} 目标=${view?.target ?? '?'} 素材=${view?.fodder?.join(',') ?? '?'}`)
   return null
@@ -360,13 +365,24 @@ async function selectOtherShip(target, gameFilter, view) {
 }
 
 // Display order can change, but each click must add exactly the requested instance.
-async function verifyBatch(target, ids, gameFilter) {
+async function verifyBatch(target, ids, gameFilter, phase) {
   const live = modernizePlan.listAllShips().find(s => s.id === target.id)
   if (!live || live.deckId !== target.deckId || live.sailing || live.docked || !live.canModernize) return false
   return Boolean(await waitSelection(gameFilter, view =>
     view.selected === target.id && view.target === target.id &&
     Array.isArray(view.fodder) && view.fodder.length === ids.length &&
-    ids.every(id => view.fodder.includes(id))))
+    ids.every(id => view.fodder.includes(id)), phase))
+}
+
+async function waitPowerupConfirm() {
+  for (let n = 0; n < 8; n++) {
+    if (n) await pacing.pause(300)
+    const button = await uiAnchors.verify(bridge, 'modernize.confirm', {
+      local: true, marginX: 18, marginY: 14, threshold: 0.85,
+    }).catch(() => null)
+    if (button?.ok) return button
+  }
+  return null
 }
 
 /**
@@ -518,7 +534,7 @@ async function runModernize(planInput, options = {}) {
     const preConfirm = assertFodderStillSafe(fodderIds, target.id, maxLv)
     if (!preConfirm.ok) return { ok: false, reason: preConfirm.reason }
 
-    if (!(await verifyBatch(target, fodderIds, gameFilter))) {
+    if (!(await verifyBatch(target, fodderIds, gameFilter, 'prepare'))) {
       return { ok: false, reason: '改修目标或素材实例不符，取消改修' }
     }
 
@@ -531,12 +547,14 @@ async function runModernize(planInput, options = {}) {
     recover = false
     await pressAnchor('modernize.start', '点击「近代化改修開始」')
     await pacing.pause(1000)
-    if (!(await verifyBatch(target, fodderIds, gameFilter))) {
-      return { ok: false, reason: '改修确认时目标或素材已变化，未提交' }
+    const confirm = await waitPowerupConfirm()
+    if (!confirm) return { ok: false, reason: '未识别改修确认弹窗「はい」，未提交' }
+    if (!(await verifyBatch(target, fodderIds, gameFilter, 'confirm'))) {
+      return { ok: false, reason: '改修确认时未能核对本次目标和素材，未提交' }
     }
     const finalCheck = assertFodderStillSafe(fodderIds, target.id, maxLv)
     if (!finalCheck.ok) return { ok: false, reason: finalCheck.reason }
-    await pressAnchor('modernize.confirm', '确认执行近代化改修')
+    await tap(confirm, '确认执行近代化改修')
 
     const settled = await waitForPowerupResult(target.id, fodderIds, waiter, 15000)
     if (!settled.ok) {

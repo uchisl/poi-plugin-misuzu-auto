@@ -386,7 +386,8 @@ async function main() {
   })
 
   for (const mode of ['success', 'stale screen', 'slow ui', 'already other', 'swapped rows', 'swapped picks', 'duplicate pick',
-    'replaced pick', 'wrong row', 'wrong target', 'wrong fodder', 'missing picker', 'unknown rows', 'stuck pager', 'changed at confirm']) {
+    'replaced pick', 'wrong row', 'wrong target', 'wrong fodder', 'missing picker', 'unknown rows', 'stuck pager',
+    'modal', 'missing confirm', 'changed at confirm', 'changed material', 'lost task']) {
     await test('fleetless modernization / ' + mode, async () => {
       setupSampleRoster()
       mockFleets[0].api_ship[0] = -1
@@ -401,6 +402,12 @@ async function main() {
       assert.strictEqual(plan.target.deckId, 0)
       const filter = require('../src/game-filter')
       const saved = { ...filter }
+      const anchors = require('../src/ui-anchors')
+      const originalVerify = anchors.verify
+      anchors.verify = async (bridge, key, options) => {
+        if (key === 'modernize.confirm' && mode === 'missing confirm') return { ok: false }
+        return originalVerify(bridge, key, options)
+      }
       const exp = require('../src/expedition-flow')
       const originalReturn = exp.returnToPort
       let recoveries = 0
@@ -422,7 +429,8 @@ async function main() {
         rows: !layout || mode === 'unknown rows' ? null : mode === 'swapped rows' ? plan.fodderIds.slice().reverse() : plan.fodderIds,
       })
       const seen = new Set()
-      filter.remodelSelection = async () => {
+      let prepared = false
+      filter.remodelSelection = async phase => {
         if (mode === 'stale screen' && !recoveries) return { ok: true, target: 104, fodder: [205] }
         if (mode !== 'already other' && !clicks.some(c => c.gx === 402)) return { ok: true, other: false, target: 0 }
         if (mode === 'slow ui' && !seen.has(clicks.length)) {
@@ -434,7 +442,10 @@ async function main() {
         if (mode === 'wrong row') rows[1] = 104
         const picked = clicks.some(c => c.gx === 315 && c.gy === 265)
         const started = clicks.some(c => c.source === '点击「近代化改修開始」')
+        if (phase === 'prepare' && !started) prepared = true
+        if (started && (mode === 'lost task' || (mode === 'modal' && (!prepared || phase !== 'confirm')))) return null
         const fodder = plan.fodderIds.slice(0, clicks.filter(c => c.source.startsWith('近代化：选素材')).length)
+        if (started && mode === 'changed material') fodder[0] = 207
         if (mode === 'swapped picks' && fodder.length === 1) fodder[0] = plan.fodderIds[1]
         if (mode === 'duplicate pick' && fodder.length === 2) fodder[1] = fodder[0]
         if (mode === 'replaced pick' && fodder.length === 2) fodder[0] = plan.fodderIds[2]
@@ -447,7 +458,7 @@ async function main() {
       onConfirmPowerup = () => { for (const id of plan.fodderIds) delete mockShips[id] }
       try {
         const result = await modernizeFlow.runModernize(plan)
-        const success = ['success', 'slow ui', 'stale screen', 'already other', 'swapped rows'].includes(mode)
+        const success = ['success', 'slow ui', 'stale screen', 'already other', 'swapped rows', 'modal'].includes(mode)
         if (mode === 'swapped rows') {
           assert.deepStrictEqual(updates.map(u => u.remaining), plan.fodderIds.map(id => [id]))
           const taps = clicks.filter(c => c.source.startsWith('近代化：选素材'))
@@ -459,9 +470,11 @@ async function main() {
         assert.strictEqual(clicks.some(c => c.gx === 402), mode !== 'already other')
         if (mode === 'wrong fodder' || mode === 'swapped picks') assert.equal(clicks.filter(c => c.source.startsWith('近代化：选素材')).length, 1)
         if (mode === 'missing picker' || mode === 'unknown rows') assert(!clicks.some(c => c.source.startsWith('近代化：选素材')))
-        if (mode === 'stale screen' || (!success && mode !== 'changed at confirm')) assert.equal(recoveries, 1)
+        if (mode === 'stale screen' || (!success && !clicks.some(c => c.source === '点击「近代化改修開始」'))) assert.equal(recoveries, 1)
+        if (mode === 'missing confirm') assert.match(result.reason, /はい/)
         assert.ok(clicks.length < 30)
       } finally {
+        anchors.verify = originalVerify
         exp.returnToPort = originalReturn
         Object.assign(filter, saved)
         onConfirmPowerup = null

@@ -633,7 +633,27 @@ function gameFilterRuntime(payload) {
     return Number.isSafeInteger(Number(id)) && Number(id) > 0 ? Number(id) : 0
   }
 
-  function remodelSelection() {
+  // The confirmation overlay can detach the selector from the visible stage.
+  // Hold the live task only for this transition, never a copy of the selected ids.
+  var pendingPowerup = null
+  function powerupSelection(task, view) {
+    return {
+      ok: true,
+      selected: Number(view.mem_ship_id) || 0,
+      target: task ? Number(task.memShipId) || 0 : 0,
+      fodder: task && Array.isArray(task.targetShips) ? task.targetShips
+        .filter(function (ship) { return ship != null && ship !== 0 && ship !== -1 })
+        .map(remodelId) : null,
+    }
+  }
+
+  function remodelSelection(phase) {
+    var confirming = phase === 'confirm'
+    if (!confirming) pendingPowerup = null
+    if (confirming && (!pendingPowerup || pendingPowerup.until < Date.now())) {
+      pendingPowerup = null
+      return { ok: false, reason: 'expired-powerup' }
+    }
     var stack = [state.stage]
     for (var i = 0; stack.length && i < 4000; i += 1) {
       var node = stack.pop()
@@ -645,15 +665,14 @@ function gameFilterRuntime(payload) {
         var task = node._taskKindaika
         if (task && task._destroyed) task = null
         var other = view._deck_id == null && list && list.parent === view
-        var snapshot = {
-          ok: true,
-          selected: Number(view.mem_ship_id) || 0,
-          target: task ? Number(task.memShipId) || 0 : 0,
-          fodder: task && Array.isArray(task.targetShips) ? task.targetShips
-            .filter(function (ship) { return ship != null && ship !== 0 && ship !== -1 })
-            .map(remodelId) : null,
-          other: Boolean(other),
+        if (confirming && (pendingPowerup.node !== node || pendingPowerup.task !== task || pendingPowerup.view !== view)) {
+          pendingPowerup = null
+          return { ok: false, reason: 'different-powerup' }
         }
+        if (phase === 'prepare' && task) pendingPowerup = { node: node, task: task, view: view, until: Date.now() + 15000 }
+        var snapshot = powerupSelection(task, view)
+        if (phase) return snapshot
+        snapshot.other = Boolean(other)
         if (other && pager && Array.isArray(view._otherShips) && Array.isArray(list.otherShipListItems)) {
           snapshot.ids = view._otherShips.map(remodelId)
           snapshot.page = view._pageIndex
@@ -670,6 +689,13 @@ function gameFilterRuntime(payload) {
       }
       if (Array.isArray(node.children)) {
         for (var j = 0; j < node.children.length; j += 1) stack.push(node.children[j])
+      }
+    }
+    if (confirming) {
+      var ref = pendingPowerup
+      if (!ref.node._destroyed && !ref.task._destroyed && !ref.view._destroyed &&
+          ref.node._taskKindaika === ref.task && ref.node._selectShipView === ref.view) {
+        return powerupSelection(ref.task, ref.view)
       }
     }
     return { ok: false, reason: 'no-remodel-selector' }
@@ -1039,6 +1065,7 @@ function gameFilterRuntime(payload) {
   // --------------------------------------------------------------- lifecycle
 
   function refilter() {
+    pendingPowerup = null
     restoreFodder()
     // Held off *before* the lists are rebuilt, so the rebuild that follows already sees the other
     // filter switched off and lands on our plan.
@@ -1079,6 +1106,7 @@ function gameFilterRuntime(payload) {
   }
 
   function dispose() {
+    pendingPowerup = null
     restoreFodder()
     state.disposed = true
     restoreForeign()
