@@ -23,7 +23,7 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 ### 依赖
 
 - **远征**：识别、派遣和回收使用 poi 的游戏数据和画面，无需另装插件。推荐在 poi 插件管理器安装 `poi-plugin-ezexped`，用于编队校验和大成功规则。未安装或加载失败时，kan-auto 使用覆盖范围较小的内置规则。
-- **连续出击任务**：需要 [BrainOff（poi-plugin-brainoff）](https://github.com/Sasye/kc-BrainOff) 和它导出的港区快照。安装后回一次母港，确认 BrainOff 已导出快照。kan-auto 优先读取 `plugins-extra` 中的本地版本，其次读取通过 poi 插件管理器安装的版本。
+- **连续出击任务**：通过 npm 安装 kan-auto 时会同时安装 [BrainOff](https://github.com/Sasye/kc-BrainOff)（`poi-plugin-brainoff@^1.0.5`）。手动挂载 kan-auto 时可直接复用 poi 已安装的兼容版本。请在 poi 中启用 BrainOff 并回一次母港，确认已导出港区快照。如果插件列表里没有 BrainOff，请用 poi 插件管理器安装。
 - **任务资料**：推荐在 poi 插件管理器安装 `poi-plugin-quest-planner`，用于读取更多任务名称、条件和代号。缺少时只使用内置任务资料和游戏任务编号。
 
 在「演习」页选择模式并配置阵容后，再打开演习和总开关。任务模式会核对编成和任务栏，自选奖励留给玩家。固定模式保留舰娘当前装备。
@@ -47,7 +47,7 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 ### Dependencies
 
 - **Expeditions**: Recognition, dispatch, and report collection use poi's game data and screen. Install `poi-plugin-ezexped` through poi's plugin manager for fleet checks and great success rules. If ezexped is missing or fails to load, kan-auto uses its built-in rules, which cover fewer cases.
-- **Sortie quest chains**: Require [BrainOff (poi-plugin-brainoff)](https://github.com/Sasye/kc-BrainOff) and a port snapshot exported by it. After installation, return to port and confirm the snapshot was exported. Kan-auto looks for a local copy in `plugins-extra` first, then checks for the copy installed through poi's plugin manager.
+- **Sortie quest chains**: npm installs [BrainOff](https://github.com/Sasye/kc-BrainOff) (`poi-plugin-brainoff@^1.0.5`) with kan-auto. A manually linked checkout can reuse a compatible copy installed in poi. Enable BrainOff in poi and return to port to export a snapshot. If BrainOff is missing from the plugin list, install it through poi's plugin manager.
 - **Quest data**: Install `poi-plugin-quest-planner` through poi's plugin manager for more quest names, requirements, and codes. Without it, kan-auto uses built-in quest data and in-game quest IDs.
 
 Choose a mode and configure the fleet in the Exercises tab, then enable Exercises and the master switch. Quest mode checks fleet requirements and the quest list. Players select choice rewards, and fixed lineups keep their current equipment.
