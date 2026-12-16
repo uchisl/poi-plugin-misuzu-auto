@@ -176,6 +176,7 @@ async function refreshDockState() {
     },
   })
   const after = (poi.getDockStatus() || []).map(dock => `${dock.id}:${dock.shipId}`).join(',')
+  if (result?.reportPending) return { ...result, changed: before !== after }
   if (before !== after) {
     log.info('入渠栏位已刷新（有舰娘出渠）')
     return { ok: true, changed: true }

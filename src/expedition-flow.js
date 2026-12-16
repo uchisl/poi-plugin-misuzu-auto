@@ -40,6 +40,7 @@ const WAIT_MS = 5000
  * Only the most recent event counts, with a generous freshness window.
  */
 const screenState = { at: 0, path: '', screen: 'unknown' }
+let reportReceivedAt = 0
 
 const SCREEN_BY_API = [
   ['api_port/port', 'port'],
@@ -71,8 +72,10 @@ const SCREEN_BY_API = [
 
 poi.onResponse(detail => {
   const path = String((detail && detail.path) || '')
+  if (path.endsWith('api_req_mission/result')) reportReceivedAt = Date.now()
   for (const [suffix, screen] of SCREEN_BY_API) {
     if (path.endsWith(suffix)) {
+      reportReceivedAt = 0
       screenState.at = Date.now()
       screenState.path = path
       screenState.screen = screen
@@ -1208,6 +1211,15 @@ async function returnToPort(maxSteps = 3, options = {}) {
     return { ok: false, via: 'login', reason: '游戏尚未进入' }
   }
 
+  // A reward page can outlive the fleet state and the last API announcement.
+  // Recover it before acting on any stale quest or menu signal.
+  if ((await resultScreenShowing().catch(() => null))?.ok) {
+    const cleared = await dismissResultScreens({ ...options, verifiedOnly: true })
+    if (!cleared.ok) return cleared
+    await finishAtPort()
+    return { ok: true, via: 'report' }
+  }
+
   // The quest screen has its own 母港 button, in its own bottom-left corner.  The port's
   // coordinate does nothing there, so this is handled explicitly rather than falling
   // through to the generic 「母港」 press below.
@@ -1221,13 +1233,6 @@ async function returnToPort(maxSteps = 3, options = {}) {
   }
 
   if (options.verifiedOnly) {
-    if ((await resultScreenShowing().catch(() => ({ ok: false }))).ok) {
-      await tapPortBlank({ source: '清除远征报告' })
-      if (await waitForVisiblePort()) {
-        await finishAtPort()
-        return { ok: true, via: 'report' }
-      }
-    }
     return { ok: false, reason: '未识别到母港或侧栏返回按钮' }
   }
 
@@ -1448,9 +1453,7 @@ async function refreshExpeditionStateInner(options = {}) {
   // Give the report a moment to appear before tapping: it is drawn a beat after the
   // state flips, and tapping an empty screen does nothing.
   await pacing.pause(1500)
-  log.info('刷新后点画面中央清掉报告')
-  await dismissResultScreens()
-  return { ok: true }
+  return dismissResultScreens(options)
 }
 
 /**
@@ -1481,70 +1484,83 @@ async function waitForDeckRefresh(before, timeoutMs = 6000) {
  * tapping past it lands on the bare port and opens whatever is under the cursor, which
  * is how the flow used to wander into other screens after a fleet came home.
  */
-async function dismissResultScreens() {
-  // A tap on the report position is issued unconditionally, and the port is only consulted afterwards.
-  //
-  // Neither of the two things that could gate the first tap is reliable:
-  //
-  //   - `reportOverlayUp()` matches the result page's artwork, which differs from expedition to
-  //     expedition.  A page it did not recognise meant zero taps while the overlay swallowed every press
-  //     aimed behind it: measured, three presses of 任務 went into the result page and the quest screen
-  //     never opened.
-  //   - `portIsShowing()` answers "yes" for the second or two a report page takes to animate in, with the
-  //     出撃 button still visible behind the half-drawn overlay.  Measured: "没有报告需要清除，已在母港"
-  //     one second after the report press, followed by two more taps to clear the page that had appeared
-  //     in the meantime.
-  //
-  // The tap itself costs nothing — the player confirmed it lands on empty artwork when nothing is
-  // covering the screen — so pressing first and asking second is both cheaper and more reliable.
-  const MAX_TAPS = 4
-  for (let tap = 0; tap < MAX_TAPS; tap += 1) {
-    if (tap > 0 && (await portIsShowing())) {
-      log.info(`清除报告 ${tap} 次后回到母港`)
-      return { ok: true, via: 'report taps', taps: tap }
+async function dismissResultScreens(options = {}) {
+  let taps = 0
+  let misses = 0
+  // The receipt and the reward page are separate. Animation can consume early
+  // presses, and several fleets may return together. Never advance a bare 次.
+  for (let poll = 0; poll < 20 && taps < 12; poll++) {
+    const page = await resultScreenShowing().catch(() => null)
+    if (page?.reward) {
+      misses = 0
+      if (!page.next) {
+        await pacing.pause(450)
+        continue
+      }
+      await bridge.clickGameDirect(1145, 665, {
+        source: '远征奖励页「次」', manual: Boolean(options.manual), force: true, jitter: 0,
+      })
+      await bridge.hoverAway().catch(() => {})
+    } else {
+      const home = await portIsShowing().catch(() => false)
+      if (home && (taps || options.verifiedOnly || !(poi.getFleets() || []).some(d => poi.fleetMission(d).state === 2))) {
+        reportReceivedAt = 0
+        return { ok: true, via: 'report taps', taps }
+      }
+      const freshReport = !options.verifiedOnly && taps < 4 && reportReceivedAt > 0 &&
+        Date.now() - reportReceivedAt < 18000 && apiScreen().screen === 'port'
+      if (!page?.ok && !home && !freshReport) {
+        // During a transition wait for the next recognizable screen. A stale
+        // port packet alone must never trigger presses on another menu.
+        if (++misses >= 5) break
+        await pacing.pause(500)
+        continue
+      }
+      misses = 0
+      const cleared = await tapPortBlank({ source: home ? '打开待领远征报告' : '翻过远征结果页', manual: options.manual })
+      if (!cleared.tapped) break
     }
-    // "Press first and ask second" still needs the one question that matters: is the port the
-    // screen we are on?  Otherwise the press lands on whatever else is drawn at (900,430) — on
-    // 工廠 that is a build-dock row, which is a real control.
-    // eslint-disable-next-line no-await-in-loop
-    const cleared = await tapPortBlank({ source: `清除报告 ${tap + 1}/${MAX_TAPS}` })
-    if (!cleared.tapped) break
-    await pacing.pause(1400)
+    taps++
+    await pacing.pause(1600)
   }
-  if (await portIsShowing()) return { ok: true, via: 'report taps' }
-  // the API may know the port even when the template is obscured (a report toast can
-  // be drawn over the bottom bar); accept it only after the taps above failed
-  const home = await waitForPort(4000)
-  if (home.ok && (await portIsShowing())) {
-    log.info('已回到母港')
-    return home
-  }
-  log.warn('仍在远征结果页')
-  return { ok: false }
+  if (await portIsShowing().catch(() => false)) return { ok: true, via: 'report taps', taps }
+  const reason = `远征报告翻页 ${taps} 次后仍未确认母港`
+  log.warn(reason)
+  return { ok: false, taps, reason, reportPending: true }
 }
 
-/**
- * Positive test for the port.
- *
- * Two sources, and the API is asked first because it is the client's own statement about where it
- * is.  A template match answers a narrower question — "is the 出撃 button drawn right now?" — and it
- * can say no on a screen that is unmistakably the port: the button is animated, so a pointer resting
- * near it, or a frame caught mid-transition, breaks the match.  Measured: after composing a fleet and
- * pressing 母港, `api_port/port` had arrived and this still returned false, so `returnToPort` pressed
- * 母港 a second time — which left the port for a sub-screen — and the flow reported it could not get
- * home while sitting on the port.
- *
- * The template is still needed: several screens the flow can stand on fire no response at all (the
- * supply screen, the sortie map), and there `apiScreen()` keeps reporting the last screen that did.
- * So a template hit is accepted on its own, and a template miss is only believed when the API agrees
- * there is somewhere else to be.
- *
- * The threshold stays strict for the same reason as before: on the real port this template scores
- * 1.00 and the expedition-results page ~0.72, so relaxing it would "find" the port on the results
- * page and strand the flow there.
- *
- * @returns {Promise<boolean>}
- */
+// In 1200x720 game coordinates the bonus and item panels have two separate
+// white rules and teal headings. The left profile rule is a third independent
+// landmark. Neither the portrait, rewards nor fleet text are stable.
+function rewardPanel(frame) {
+  if (frame?.width !== 1200 || frame.height !== 720 || !frame.data) return null
+  const data = frame.data
+  function rule(x, top, bottom) {
+    for (let dx = -4; dx <= 4; dx++) {
+      let light = 0
+      for (let y = top; y < bottom; y += 2) {
+        const i = (y * frame.width + x + dx) * 4
+        if (data[i] > 175 && data[i + 1] > 175 && data[i + 2] > 175) light++
+      }
+      if (light > (bottom - top) * 0.4) return true
+    }
+    return false
+  }
+  function teal(x, y, w, h) {
+    let count = 0
+    for (let j = y; j < y + h; j++) {
+      for (let i = (j * frame.width + x) * 4, end = i + w * 4; i < end; i += 4) {
+        if (data[i + 1] > 100 && data[i + 2] > 100 && Math.min(data[i + 1], data[i + 2]) - data[i] > 45) count++
+      }
+    }
+    return count
+  }
+  if (!rule(88, 118, 252) || !rule(592, 120, 445) || !rule(592, 508, 674) ||
+      teal(606, 117, 178, 42) < 180 || teal(606, 506, 168, 42) < 180) return null
+  const next = teal(1100, 620, 90, 90) > 1600 && teal(1120, 642, 50, 46) > 550
+  return { ok: true, reward: true, next, score: 1 }
+}
+
 /**
  * Is the expedition result page on screen?
  *
@@ -1567,6 +1583,8 @@ async function resultScreenShowing() {
   }
   if (!frame) return { ok: false, score: 0 }
 
+  const reward = rewardPanel(frame)
+  if (reward) return reward
   const patch = loadResultPanel()
   if (!patch) return { ok: false, score: 0 }
 
@@ -1745,6 +1763,10 @@ async function clearPortOverlays(options = {}) {
   }
   let taps = 0
   for (let i = 0; i < tries; i += 1) {
+    if ((await resultScreenShowing().catch(() => null))?.ok) {
+      const result = await dismissResultScreens({ ...options, verifiedOnly: true })
+      return { ...result, taps: taps + result.taps }
+    }
     // Tapped without asking a template first, and without waiting for the screen to change.
     //
     // `reportOverlayUp()` matches one expedition's artwork, and the report of a different expedition
@@ -2008,6 +2030,7 @@ module.exports = {
   clearPendingReports,
   portIsShowing,
   resultScreenShowing,
+  rewardPanel,
   returnToPort,
   hasSidebarHome,
   sidebarHomeShowing,
