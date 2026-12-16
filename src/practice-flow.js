@@ -29,14 +29,17 @@ const STORAGE = 'practiceProgress'
 let busy = false
 let atBattle = false
 let pendingStart = false
+let pendingResult = null
 
 poi.onResponse(event => {
   const path = String(event.path || '')
   if (path.endsWith(PATH.battle)) {
+    pendingResult = null
     atBattle = true
     pendingStart = false
   }
   if (path.endsWith(PATH.port) || path.endsWith(PATH.list)) {
+    pendingResult = null
     atBattle = false
     pendingStart = false
   }
@@ -183,16 +186,23 @@ async function syncQuest(quest, config, key, accept) {
   return result.action
 }
 
-async function finishBattle(events, from, config) {
+async function finishBattle(events, from, config, recovery = false) {
   let choseNight = false
   let resultClicks = 0
-  const deadline = Date.now() + 90000
+  let settling = false
+  let deadline = Date.now() + 120000
   while (Date.now() < deadline) {
     const result = eventAfter(events, from, PATH.result)
     if (result && (eventAfter(events, from, PATH.port) || eventAfter(events, from, PATH.list))) return result
+    if (result && !settling) {
+      settling = true
+      deadline = Date.now() + 60000
+      if (!recovery && atBattle) pendingResult = result
+    }
     const frame = await anchors.grabFrame(bridge)
     if (result && ui.locate(frame, 'list') && !ui.locate(frame, 'fleet') && !ui.locate(frame, 'challenge')) {
       atBattle = false
+      pendingResult = null
       return result
     }
     if (!result && !choseNight && (await night.nightShowing(frame)).ok) {
@@ -202,16 +212,17 @@ async function finishBattle(events, from, config) {
       await sleep(1300)
       continue
     }
-    const next = await resultNext.resultNextShowing(frame)
-    if (next.ok && resultClicks < 5) {
+    const next = result && (ui.resultButton(frame) || (await resultNext.resultNextShowing(frame)).at)
+    if (next && resultClicks < 8 && atBattle && settings.get().master && settings.get().practice.enabled) {
       resultClicks++
-      await tap(next.at, '确认演习结算')
+      await tap(next, '确认演习结算')
       await sleep(1500)
     } else {
       await sleep(600)
     }
   }
-  throw new Error('演习结算未能确认退出，已停止')
+  if (!settling) throw new Error('等待演习战果超时，未收到结算数据')
+  throw new Error(`演习已收到战果，点击「次」${resultClicks} 次后未确认退出`)
 }
 
 async function fight(row, events, config, key, expectedFleet) {
@@ -274,15 +285,25 @@ async function fight(row, events, config, key, expectedFleet) {
   log.info(`演习第 ${row.index + 1} 场结算 ${rank}`)
 }
 
-async function run() {
+async function run(recovery = false) {
   if (busy) return { ok: false, reason: '演习流程已在执行' }
   const { master, practice: config } = settings.get()
   const now = Date.now()
   const { key } = plan.windowAt(now)
-  if (!master || !plan.planDue(config, readProgress(), now)) return { ok: true, action: 'skip' }
+  if (!master || (recovery ? !config.enabled || !pendingResult : !plan.planDue(config, readProgress(), now))) {
+    return { ok: true, action: 'skip' }
+  }
   busy = true
   const { events, off } = observe()
   try {
+    if (recovery) {
+      // One retry for our own timed-out result. The next normal run reads
+      // opponent states from the lobby before it can start another battle.
+      events.push(pendingResult)
+      pendingResult = null
+      await finishBattle(events, 0, config, true)
+      return { ok: true, action: 'recovered' }
+    }
     let quest
     if (config.mode === 'quest') {
       try {
@@ -340,4 +361,4 @@ async function run() {
   }
 }
 
-module.exports = { run, readProgress, battleOpen }
+module.exports = { run, readProgress, battleOpen, canRecover: () => !busy && atBattle && !!pendingResult }

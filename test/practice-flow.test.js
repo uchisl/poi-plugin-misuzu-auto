@@ -21,11 +21,23 @@ function emit(path, body, postBody) {
 }
 require('../src/util').sleep = async () => {}
 const flow = require('../src/practice-flow')
+const ui = require('../src/practice-ui')
 const frames = {}
 for (const name of ['menu', 'list', 'challenge', 'fleet']) {
   frames[name] = png.decode(fs.readFileSync(path.join(__dirname, 'fixtures', 'practice-' + name + '.png')))
 }
 let screen
+let resultClicks = 0
+let stall = false
+// Preserve the central glyph but replace the entire outer gear/background.
+const marker = require('../src/result-next').resultNextTemplate()
+frames.result = { width: 1200, height: 720, data: Buffer.alloc(1200 * 720 * 4) }
+for (let y = 36; y < 80; y++) {
+  const offset = (y * marker.width + 39) * 4
+  marker.data.copy(frames.result.data, ((590 + y) * 1200 + 1069 + 39) * 4, offset, offset + 44 * 4)
+}
+assert.deepEqual(ui.resultButton(frames.result), { gx: 1130, gy: 648 })
+assert.equal(ui.resultButton(frames.list), null)
 let roster = [101]
 let starts = 0
 let clicks = 0
@@ -48,7 +60,14 @@ formation.applyDeck = async (deck, ids) => {
 }
 require('../src/resupply-flow').ensureSupplied = async () => ({ ok: true })
 require('../src/expedition-flow').returnToPort = async () => ({ ok: true })
-anchors.grabFrame = async () => frames[screen]
+anchors.grabFrame = async () => {
+  if (stall && screen === 'result') {
+    const now = Date.now()
+    Date.now = () => now + 61000
+    return frames.menu
+  }
+  return frames[screen]
+}
 anchors.click = async () => { clicks++; screen = 'menu' }
 bridge.hoverAway = async () => {}
 bridge.clickGameDirect = async (x, y, { source }) => {
@@ -70,6 +89,11 @@ bridge.clickGameDirect = async (x, y, { source }) => {
     assert(flow.battleOpen())
     emit('/api_req_practice/battle_result', { api_win_rank: 'S' })
     remaining--
+    screen = 'result'
+  } else if (source.includes('确认演习结算')) {
+    assert.equal(screen, 'result')
+    assert.deepEqual([x, y], [1130, 648])
+    if (++resultClicks % 2) return
     screen = 'list'
     if (remaining) emit('/api_port/port', {})
   } else throw new Error(source)
@@ -92,6 +116,7 @@ async function test() {
   remaining = 5
   assert.deepEqual(await flow.run(), { ok: true, action: 'finished' })
   assert.equal(starts, 5)
+  assert.equal(resultClicks, 10)
   assert(!flow.battleOpen())
   assert(flow.readProgress().completed)
   const before = clicks
@@ -120,6 +145,27 @@ async function test() {
   assert.equal(sequence.length, 4)
   assert.equal(starts, 6)
   assert(flow.readProgress().completed)
+  settings.writeData('practiceProgress', null)
+  practice.mode = 'fixed'
+  stall = true
+  remaining = 1
+  const realNow = Date.now
+  try {
+    assert.match((await flow.run()).reason, /点击「次」0 次/)
+  } finally {
+    Date.now = realNow
+    stall = false
+  }
+  assert(flow.canRecover())
+  assert.equal((await flow.run(true)).action, 'recovered')
+  assert.equal(starts, 7)
+  assert(!flow.battleOpen())
+  assert(!flow.canRecover())
+  assert.equal((await flow.run(true)).action, 'skip')
+  emit('/api_req_practice/battle', {})
+  emit('/api_req_practice/battle_result', {})
+  assert(!flow.canRecover(), 'manual practice must not trigger automatic recovery')
+  emit('/api_port/port', {})
   console.log('Practice flow checks passed')
 }
 test().catch(error => { console.error(error); process.exitCode = 1 })

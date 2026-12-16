@@ -71,4 +71,26 @@ function startButton(frame) {
   return enabled ? button : null
 }
 
-module.exports = { locate, opponentPoint, fleetTabs, startButton }
+// The victory banner crosses the spinning gear. Its central 次 stays fixed.
+// Only used after the server has returned a practice result.
+function resultButton(frame) {
+  if (frame?.width !== 1200 || frame.height !== 720) return null
+  const template = require('./result-next').resultNextTemplate()
+  if (!template) return null
+  const glyph = png.crop(template, 39, 36, 44, 44)
+  const region = png.crop(frame, 1060, 580, 140, 140)
+  const hit = vision.match(region, glyph, { threshold: 0.76, coarseStep: 1, maxResults: 1 })[0]
+  if (!hit) return null
+  const gx = 1060 + hit.centerX
+  const gy = 580 + hit.centerY
+  let teal = 0
+  for (let y = gy - 22; y < gy + 22; y++) {
+    for (let x = gx - 22; x < gx + 22; x++) {
+      const i = (y * frame.width + x) * 4
+      if (Math.min(frame.data[i + 1], frame.data[i + 2]) - frame.data[i] > 40) teal++
+    }
+  }
+  return teal > 600 ? { gx, gy } : null
+}
+
+module.exports = { locate, opponentPoint, fleetTabs, startButton, resultButton }

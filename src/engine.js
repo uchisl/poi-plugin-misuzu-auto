@@ -281,7 +281,8 @@ class Engine {
     // master switch off on its own — which is what happened while a sortie was being tested by
     // hand.  The sortie flow itself owns the client until it returns the fleet home, so the
     // engine waits.
-    if (sortieFlow.isBusy() || sortieFlow.currentSortieDeck() || practiceFlow.battleOpen()) {
+    const recoverPractice = cfg.practice?.enabled && practiceFlow.canRecover()
+    if (sortieFlow.isBusy() || sortieFlow.currentSortieDeck() || (practiceFlow.battleOpen() && !recoverPractice)) {
       this.lastProposal = { taskId: 'idle', label: '舰队出击中，等待回港' }
       this.notify()
       return
@@ -318,6 +319,12 @@ class Engine {
     }
 
 
+    if (recoverPractice) {
+      this.lastProposal = { taskId: 'practice', label: '继续确认演习结算', flow: { type: 'practice', recovery: true } }
+      this.notify()
+      await this.runProposal(this.lastProposal)
+      return
+    }
     const { proposals } = await this.collectProposals()
 
     this.lastProposal = proposals[0] || null
@@ -581,7 +588,7 @@ class Engine {
                     : flow.type === 'recall'
                       ? await expeditionFlow.recall(flow.deckId)
                     : flow.type === 'practice'
-                      ? await practiceFlow.run()
+                      ? await practiceFlow.run(flow.recovery === true)
                     : flow.type === 'dispatchAll'
                       // the whole batch in one flow, so nothing else can take the port between two
                       // dispatches and leave a fleet idle
