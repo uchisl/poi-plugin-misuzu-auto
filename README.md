@@ -30,9 +30,13 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 
 ### 安装与使用
 
-1. 将仓库克隆为 `poi-plugin-misuzu-auto`，放入 poi 的插件目录。在 Windows 上可使用 `%APPDATA%\poi\plugins-extra\node_modules`。
-2. 按所需功能安装上面的依赖，重启 poi 并打开「美铃小助手」。
-3. 配置需要的模块。需要标定的功能可从「设置 → 工具入口 → 画面校准」进入。建议先单项试跑、查看日志，再打开其他模块。
+1. 打开 poi 的「设置 → 插件」，找到「直接从 npm 安装」。
+2. 输入完整包名 [`poi-plugin-misuzu-auto`](https://www.npmjs.com/package/poi-plugin-misuzu-auto)，点击「安装」。
+3. 启用「美铃小助手」。若插件未显示，请重启 poi。首次使用建议只开启一个模块，查看日志确认运行正常。
+
+**从本地版切换**时，先退出 poi，将 `plugins-extra/node_modules` 下的 `poi-plugin-kan-auto` 或 `poi-plugin-misuzu-auto` 文件夹或链接移到插件目录外，保留源码，避免重复加载。
+
+**本地开发**可将[源码](https://github.com/uchisl/poi-plugin-misuzu-auto)克隆到 `%APPDATA%\poi\plugins-extra\node_modules\poi-plugin-misuzu-auto`（Windows），并在源码目录运行 `npm install`。
 
 ## English
 
@@ -54,6 +58,10 @@ Choose a mode and configure the fleet in the Exercises tab, then enable Exercise
 
 ### Installation and use
 
-1. Clone the repository as `poi-plugin-misuzu-auto` in poi's plugin directory. On Windows, you can use `%APPDATA%\poi\plugins-extra\node_modules`.
-2. Install the dependencies for the features you want, then restart poi and open **美铃小助手 (Misuzu Assistant)**.
-3. Configure the modules you want to use. For features that require screen calibration, open **Settings → Tools → Screen Calibration**. Run one module first and check its logs before enabling others.
+1. In poi, open **Settings → Plugins** and find **Install directly from npm**.
+2. Enter the full package name [`poi-plugin-misuzu-auto`](https://www.npmjs.com/package/poi-plugin-misuzu-auto) and click **Install**.
+3. Enable **Misuzu Assistant**. Restart poi if the plugin is missing. Start with one module and check its logs.
+
+**Switching from a local copy?** Quit poi and move the `poi-plugin-kan-auto` or `poi-plugin-misuzu-auto` folder or link out of `plugins-extra/node_modules`. Keep the source files and load only one copy.
+
+**Local development** on Windows is also supported. Clone the [repository](https://github.com/uchisl/poi-plugin-misuzu-auto) into `%APPDATA%\poi\plugins-extra\node_modules\poi-plugin-misuzu-auto` and run `npm install` there.
