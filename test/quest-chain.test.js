@@ -89,14 +89,35 @@ async function main() {
   assert.strictEqual(f.events.filter(e => e === '1-5').length, 1)
   f.services.sync = async () => ({ ok: true, action: 'claimed' })
   await f.step()
-  assert.strictEqual(f.chain().index, 1)
+  assert.strictEqual(f.chain().order, 'Bm1')
+  assert.strictEqual(f.chain().index, 0)
   assert.strictEqual(f.chain().attempts, 0)
   await f.step()
   assert(!f.chain().enabled)
+  assert.strictEqual(f.chain().order, '')
+
+  const mixed = fixture('bw10，#249 → Bm2', 70)
+  const visited = []
+  mixed.services.sync = async no => {
+    visited.push(no)
+    return { ok: true, action: no === 261 ? 'absent' : no === 249 ? 'manual' : 'claimed' }
+  }
+  await mixed.step()
+  assert.strictEqual(mixed.chain().order, 'bw10，#249 → Bm2')
+  await mixed.step()
+  assert.strictEqual(mixed.chain().order, 'bw10, Bm2')
+  assert.strictEqual(mixed.chain().index, 1)
+  assert.match(mixed.chain().notices[1], /手动领取/)
+  await mixed.step()
+  assert.deepStrictEqual(visited, [261, 249, 256])
+  assert.strictEqual(mixed.chain().order, 'bw10')
+  assert.strictEqual(mixed.chain().index, 0)
+  assert(!mixed.chain().enabled)
 
   const mismatch = fixture('Bm2', 70)
   mismatch.services.matches = () => false
   assert(!(await mismatch.step()).ok)
+  assert.strictEqual(mismatch.chain().order, 'Bm2')
   assert(!mismatch.events.includes('sortie'))
   const stop = fixture('Bm1', 100)
   stop.services.optimize = async () => {

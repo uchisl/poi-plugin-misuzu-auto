@@ -81,24 +81,29 @@ function createRunner(store, services) {
       let label = task.code + ' ' + task.title
       const limit = Math.max(1, Math.min(99, Number(chain.limit) || 12))
       const skip = questData.parseQuestNumbers(cfg.quest.skipQuests).includes(task.no)
-      const advance = (reason, warning = true) => {
+      const advance = (reason, action = 'skipped') => {
         cached = null
+        const warning = action !== 'claimed'
+        const completed = action === 'claimed' || action === 'manual'
         const next = chain.index + 1
         const done = next === order.length
         const message = label + ' · ' + reason
         if (warning) log.warn('[连续任务] ' + message)
+        // A completed row disappears, so its successor takes the same index.
+        // Skipped rows stay in the saved list for the next run.
         save(message + (done ? '，队列结束' : '，下一项 ' + order[next].code), {
-          enabled: !done, index: done ? 0 : next, attempts: 0, progress: {},
+          order: completed ? catalog.orderTokens(chain.order).filter((_, i) => i !== chain.index).join(', ') : chain.order,
+          enabled: !done, index: done ? 0 : completed ? chain.index : next, attempts: 0, progress: {},
           notices: warning ? [...chain.notices, message] : chain.notices,
         })
-        return { ok: true, action: warning ? 'skipped' : 'claimed' }
+        return { ok: true, action }
       }
       const sync = accept => services.sync(task.no, { accept, skip, choice: task.choice, current })
       const handle = state => {
         if (!state.ok) throw new Error(state.reason)
-        if (state.action === 'claimed') return advance('已领奖', false)
+        if (state.action === 'claimed') return advance('已领奖', 'claimed')
         if (state.action === 'absent') return advance('任务栏未列出，跳过')
-        if (state.action === 'manual') return advance('已达成，请手动领取自选或未确认奖励')
+        if (state.action === 'manual') return advance('已达成，请手动领取自选或未确认奖励', 'manual')
         if (state.action === 'excluded') return advance('已设为跳过')
         if (!['active', 'available'].includes(state.action)) throw new Error('未确认任务状态')
         return null

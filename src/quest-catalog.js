@@ -36,8 +36,12 @@ function lookup(no) {
     { no, code: String(no), title: '#' + no, choice: true }
 }
 
+function orderTokens(value) {
+  return String(value || '').trim().split(/[\s,，、→]+/).filter(Boolean)
+}
+
 function parseOrder(value) {
-  const tokens = String(value || '').trim().split(/[\s,，、→]+/).filter(Boolean)
+  const tokens = orderTokens(value)
   if (!tokens.length) throw new Error('请添加任务')
   const items = tokens.map(token => {
     if (/^#?[1-9]\d{0,6}$/.test(token)) return lookup(Number(token.replace('#', '')))
@@ -292,6 +296,6 @@ function practiceQuest(no) {
 }
 
 module.exports = {
-  load, lookup, parseOrder, stages, validFleet, formation, practiceQuests, practiceQuest, testSelector,
+  load, lookup, orderTokens, parseOrder, stages, validFleet, formation, practiceQuests, practiceQuest, testSelector,
   familyOf: ship => load().indexes?.ships.get(Number(ship.api_ship_id))?.familyId,
 }
