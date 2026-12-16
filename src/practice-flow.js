@@ -120,6 +120,8 @@ async function waitControl(name) {
 async function openLobby(events) {
   const home = await expedition.returnToPort(3, { verifiedOnly: true })
   if (!home.ok) throw new Error('演习开始前未能确认返回母港')
+  const supplied = await require('./resupply-flow').ensureSupplied(1)
+  if (!supplied.ok) throw new Error(supplied.reason || '演习前补给失败')
   await anchors.click(bridge, 'port.sortie', { local: true, guardMs: 0 })
   const entry = await waitControl('entry')
   const from = events.length
@@ -164,8 +166,6 @@ async function prepareFleet(config, quest, key) {
       throw new Error(result.reason || '演习编队后未能核对第一舰队')
     }
   }
-  const supplied = await require('./resupply-flow').ensureSupplied(1)
-  if (!supplied.ok) throw new Error(supplied.reason || '演习前补给失败')
   return ids.join(',')
 }
 
@@ -341,8 +341,6 @@ async function run(recovery = false) {
         if (action !== 'active' && !done) throw new Error('演习任务已不在进行中，停止后续演习')
       }
       if (done || !current(config, key)) return { ok: true, action: 'finished' }
-      const supplied = await require('./resupply-flow').ensureSupplied(1)
-      if (!supplied.ok) throw new Error(supplied.reason || '演习前补给失败')
       rows = await openLobby(events)
     }
     if (plan.windowAt().key === key && !remaining().length) {

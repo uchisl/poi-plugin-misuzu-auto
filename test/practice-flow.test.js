@@ -58,8 +58,21 @@ formation.applyDeck = async (deck, ids) => {
   roster = ids
   return { ok: true }
 }
-require('../src/resupply-flow').ensureSupplied = async () => ({ ok: true })
-require('../src/expedition-flow').returnToPort = async () => ({ ok: true })
+let supplyFails = false
+let suppliedFleet = null
+require('../src/resupply-flow').ensureSupplied = async id => {
+  assert.equal(id, 1)
+  assert.equal(screen, 'port')
+  assert.equal(suppliedFleet, null)
+  if (supplyFails) return { ok: false, reason: '演习前补给失败' }
+  suppliedFleet = roster.join(',')
+  return { ok: true }
+}
+require('../src/expedition-flow').returnToPort = async () => {
+  screen = 'port'
+  suppliedFleet = null
+  return { ok: true }
+}
 anchors.grabFrame = async () => {
   if (stall && screen === 'result') {
     const now = Date.now()
@@ -68,7 +81,13 @@ anchors.grabFrame = async () => {
   }
   return frames[screen]
 }
-anchors.click = async () => { clicks++; screen = 'menu' }
+anchors.click = async (_, name) => {
+  assert.equal(name, 'port.sortie')
+  assert.equal(suppliedFleet, roster.join(','))
+  suppliedFleet = null
+  clicks++
+  screen = 'menu'
+}
 bridge.hoverAway = async () => {}
 bridge.clickGameDirect = async (x, y, { source }) => {
   clicks++
@@ -103,6 +122,10 @@ async function test() {
   assert.equal((await flow.run()).action, 'skip')
   assert.equal(clicks, 0)
   master = true
+  supplyFails = true
+  assert.equal((await flow.run()).reason, '演习前补给失败')
+  assert.equal(clicks, 0)
+  supplyFails = false
   mismatch = true
   assert.match((await flow.run()).reason, /不一致/)
   assert.equal(flow.readProgress().opponents.length, 4)
