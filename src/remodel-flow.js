@@ -637,25 +637,8 @@ function uniqueDockedItems(inventory, ships) {
     !item.onFleetShip && !ships.includes(item.holder))
 }
 
-/**
- * Single attempt of applying desired equipment to `deckId`.
- * Separated from `applyDeckEquipment` so failed passes can retry from the live post-failure
- * slot state without double-applying slots that already succeeded.
- */
-async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
-  if (isBusy()) return { ok: false, nonRetryable: true, reason: '改装换装流程已在执行' }
-  const id = Number(deckId)
-  if (!id || id < 1 || id > 4) return { ok: false, nonRetryable: true, reason: `无效舰队 ${deckId}` }
-  if (!equipPlan.hasManagedEquips(desiredEquips)) {
-    return { ok: true, changed: 0, skipped: true, home: { ok: true, via: 'no-equips' } }
-  }
-
-  const live = require('./settings').settings.get()
-  if (!live.master && !options.manual) return { ok: false, nonRetryable: true, reason: '总开关已关闭，未执行' }
-
-  const deck = domain.getDeck(id)
-  if (!deck) return { ok: false, nonRetryable: true, reason: `找不到第 ${id} 舰队` }
-  const ships = (deck.api_ship || []).map(n => Math.max(0, Number(n) || 0)).slice(0, 6)
+// Read-only preflight shared by cached quest plans and the actual picker.
+function previewLoadout(id, ships, desiredEquips, options = {}) {
   const equipsMap = poi.getStore('info.equips') || {}
   const inv = equipment.inventory({ forDeck: id })
 
@@ -675,6 +658,38 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
     },
   })
 
+  const changedSteps = plan.steps.filter(s => s.changed)
+  const donors = new Map()
+  for (const step of changedSteps) {
+    for (const slot of step.slots) {
+      if (slot.action !== 'equip' || !unlock.has(slot.instanceId)) continue
+      if (!donors.has(slot.fromShip)) donors.set(slot.fromShip, [])
+      donors.get(slot.fromShip).push(slot)
+    }
+  }
+  return { plan, changedSteps, donors }
+}
+
+/**
+ * Single attempt of applying desired equipment to `deckId`.
+ * Separated from `applyDeckEquipment` so failed passes can retry from the live post-failure
+ * slot state without double-applying slots that already succeeded.
+ */
+async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
+  if (isBusy()) return { ok: false, nonRetryable: true, reason: '改装换装流程已在执行' }
+  const id = Number(deckId)
+  if (!id || id < 1 || id > 4) return { ok: false, nonRetryable: true, reason: `无效舰队 ${deckId}` }
+  if (!equipPlan.hasManagedEquips(desiredEquips)) {
+    return { ok: true, changed: 0, skipped: true, home: { ok: true, via: 'no-equips' } }
+  }
+
+  const live = require('./settings').settings.get()
+  if (!live.master && !options.manual) return { ok: false, nonRetryable: true, reason: '总开关已关闭，未执行' }
+
+  const deck = domain.getDeck(id)
+  if (!deck) return { ok: false, nonRetryable: true, reason: `找不到第 ${id} 舰队` }
+  const ships = (deck.api_ship || []).map(n => Math.max(0, Number(n) || 0)).slice(0, 6)
+  const { plan, changedSteps, donors } = previewLoadout(id, ships, desiredEquips, options)
   for (const warn of plan.warnings) log.warn(`[自动换装] ${warn}`)
   if (plan.missingCount) {
     return { ok: false, nonRetryable: true, changed: 0, warnings: plan.warnings, reason: plan.warnings.join('；') }
@@ -689,15 +704,6 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
     }
   }
 
-  const changedSteps = plan.steps.filter(s => s.changed)
-  const donors = new Map()
-  for (const step of changedSteps) {
-    for (const slot of step.slots) {
-      if (slot.action !== 'equip' || !unlock.has(slot.instanceId)) continue
-      if (!donors.has(slot.fromShip)) donors.set(slot.fromShip, [])
-      donors.get(slot.fromShip).push(slot)
-    }
-  }
   const neededShips = changedSteps.map(s => s.slotIndex)
   const neededSlots = []
   for (const s of changedSteps) {
@@ -895,5 +901,6 @@ module.exports = {
   pagerLayout,
   detectRemodelScreen,
   goToRemodel,
+  previewLoadout,
   applyDeckEquipment,
 }

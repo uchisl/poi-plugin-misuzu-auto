@@ -5,6 +5,7 @@ const brainoff = require('./quest-brainoff')
 const { settings } = require('./settings')
 const { log } = require('./log')
 const questData = require('./quest-data')
+const { accountCache, planKey } = require('./quest-plan-cache')
 
 function sortieOptions(q, plan = {}) {
   const [world, map] = q.map.split('-').map(Number)
@@ -30,6 +31,7 @@ function liveServices() {
     },
     records: no => (poi.getQuests().records || {})[no] || {},
     sync: require('./quest-flow').syncTarget,
+    planCache: accountCache,
     optimize: brainoff.optimize,
     matches: plan => brainoff.matches(plan, domain.getDeckShips(1), poi.getStore('info.equips') || {}),
     apply: plan => require('./apply-fleet').applyComposition(1, plan, { clearFirst: true, repairUniqueHolders: true }),
@@ -41,7 +43,7 @@ function liveServices() {
       return require('./remodel-flow').applyDeckEquipment(1, plan.equips, { repairUniqueHolders: true })
     },
     sortie: options => require('./sortie-flow').runSortie(options),
-    validate(q, plan) {
+    validate(q, plan, reused = false) {
       const ships = poi.getShips()
       if (plan.ships.some(id => !ships[id])) throw new Error('港区快照与当前舰娘列表不符')
       if (plan.ships.some((id, i) => plan.equips[i][6] && !require('./equipment').expansionOpen(ships[id])))
@@ -53,13 +55,28 @@ function liveServices() {
         const master = domain.shipMaster(ships[id].api_ship_id)
         return master && [13, 14].includes(Number(master.api_stype))
       }).length < 3) throw new Error('6-1 方案缺少潜水舰')
+      if (reused) {
+        if (plan.tactics?.map !== q.map) throw new Error('海域与缓存战术不符')
+        const sailing = require('./formation-flow').sailingShipIds()
+        const docked = domain.dockedShipIds()
+        for (const id of plan.ships) {
+          if (sailing.has(id)) throw new Error('舰娘正在远征')
+          if (docked.has(id)) throw new Error('舰娘正在入渠')
+          if (!(ships[id].api_nowhp > 0)) throw new Error('舰娘耐久异常')
+        }
+        const preview = require('./remodel-flow').previewLoadout(1, plan.ships, plan.equips, { repairUniqueHolders: true })
+        if (preview.plan.missingCount) throw new Error(preview.plan.warnings.join('；'))
+        if (preview.donors.size && preview.donors.size > (Number(poi.getResourceMap()['桶']) || 0)) {
+          throw new Error('取用唯一装备所需的高速修复桶不足')
+        }
+      }
     },
   }
 }
 
 // One scheduler turn handles at most one sortie. Only the quest board advances the cursor.
 function createRunner(store, services) {
-  let cached
+  const memory = new Map()
   return async function runStep() {
     const cfg = store.get()
     const chain = cfg.questChain
@@ -82,7 +99,6 @@ function createRunner(store, services) {
       const limit = Math.max(1, Math.min(99, Number(chain.limit) || 12))
       const skip = questData.parseQuestNumbers(cfg.quest.skipQuests).includes(task.no)
       const advance = (reason, action = 'skipped') => {
-        cached = null
         const warning = action !== 'claimed'
         const completed = action === 'claimed' || action === 'manual'
         const next = chain.index + 1
@@ -149,11 +165,23 @@ function createRunner(store, services) {
       if (!q) return advance('本地计数已满，任务栏未确认达成，请核对')
       label += ' ' + q.map
       if (chain.attempts >= limit) return advance('达到出击上限，任务仍未完成')
-      const key = [task.no, q.key, q.map, chain.session].join('/')
-      if (cached?.key !== key) {
+      const cache = services.planCache ? services.planCache() : memory
+      const key = planKey(q)
+      let plan
+      try {
+        const saved = cache?.get(key)
+        if (saved) {
+          services.validate(q, saved, true)
+          plan = saved
+          label += ' · 复用缓存（上次模拟）'
+        }
+      } catch (err) {
+        log.info('[连续任务] ' + label + ' · 缓存未通过复核，重新计算：' + err.message)
+      }
+      if (!plan) {
         save(label + ' · brainoff 配队配装中')
         try {
-          const plan = await services.optimize(q)
+          plan = await services.optimize(q)
           if (!current()) return stopped
           if (!Number.isFinite(plan.rate) || plan.rate < 0 || plan.rate > 100) return advance('胜率未知，跳过')
           if (plan.rate < 30) {
@@ -161,13 +189,13 @@ function createRunner(store, services) {
             return advance('Boss ' + q.rank + ' 胜率 ' + plan.rate + '% 低于 30%，跳过')
           }
           services.validate(q, plan)
-          cached = { key, plan }
         } catch (err) {
           if (!current()) return stopped
           return advance('无法生成可用方案，跳过 · ' + err.message.slice(0, 240))
         }
+        try { cache?.set(key, plan) }
+        catch (err) { log.warn('[连续任务] 缓存写入失败：' + err.message) }
       }
-      const plan = cached.plan
       label += ' · Boss ' + q.rank + ' ' + plan.rate + '%'
       if (state.action === 'available') {
         const accepted = await sync(true)
@@ -210,7 +238,6 @@ function createRunner(store, services) {
       save(label + ' · 等待核对任务进度', { attempts: chain.attempts + 1, progress })
       return result
     } catch (err) {
-      cached = null
       if (current()) save('已停止 · ' + err.message, { enabled: false })
       return { ok: false, reason: err.message }
     }

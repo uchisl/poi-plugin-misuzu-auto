@@ -2045,6 +2045,7 @@ function SortieTab({ status }) {
 function QuestChain() {
   const { cfg, patch } = useSettings()
   const chain = cfg.questChain
+  const plans = require('../quest-plan-cache').accountCache()
   const catalog = require('../quest-catalog')
   const [query, setQuery] = React.useState('')
   const board = questData.known()
@@ -2111,6 +2112,15 @@ function QuestChain() {
     h(Row, { label: '每项出击上限' }, chain.enabled ? String(chain.limit) :
       h(NumberField, { value: chain.limit, min: 1, max: 99, onChange: value => patch('questChain.limit', value) }),
       h(Hint, null, 'Boss 目标胜率低于 30% 或无法确认时跳过')),
+    h(Row, { label: '本地方案缓存' },
+      h(Hint, null, plans ? `已存 ${plans.count()} 份，复核通过后沿用上次模拟结果` : '等待港区数据'),
+      h(Button, {
+        small: true, disabled: chain.enabled || !plans?.count(),
+        onClick: () => {
+          plans.clear()
+          patch('questChain.status', '本账号的方案缓存已清空，下次执行时重新模拟')
+        },
+      }, '清空缓存')),
     h(Hint, null, '阵型和夜战按 brainoff 的实际地图节点执行，能动分歧沿用出击页设置。'),
     h(Hint, null, '更换第一舰队装备，补强增设只换已开孔的槽位。运行时暂停普通周回、刷闪、特殊出击、开发建造日常和通用接领。'),
     chain.status && h('div', { style: { marginTop: 6 } }, chain.status),
