@@ -32,13 +32,13 @@ function liveServices() {
     sync: require('./quest-flow').syncTarget,
     optimize: brainoff.optimize,
     matches: plan => brainoff.matches(plan, domain.getDeckShips(1), poi.getStore('info.equips') || {}),
-    apply: plan => require('./apply-fleet').applyComposition(1, plan, { clearFirst: true }),
+    apply: plan => require('./apply-fleet').applyComposition(1, plan, { clearFirst: true, repairUniqueHolders: true }),
     equip(plan) {
       const ships = domain.getDeckShips(1)
       if (ships.length !== plan.ships.length || ships.some((s, i) => Number(s.api_id) !== plan.ships[i])) {
         return { ok: false, reason: '修理后舰队已变化，已阻止出击' }
       }
-      return require('./remodel-flow').applyDeckEquipment(1, plan.equips)
+      return require('./remodel-flow').applyDeckEquipment(1, plan.equips, { repairUniqueHolders: true })
     },
     sortie: options => require('./sortie-flow').runSortie(options),
     validate(q, plan) {

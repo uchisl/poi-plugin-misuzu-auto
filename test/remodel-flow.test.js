@@ -479,6 +479,67 @@ async function main() {
     assert.match(res.reason, /换装失败/)
   })
 
+  const chainEquip = (slots = [68, 75, 2]) => remodelFlow.applyDeckEquipment(2, [slots],
+    { repairUniqueHolders: true, retries: 0, slotWaitMs: 50 })
+  function setupDonor() {
+    settings.update(s => ({ ...s, master: true, questChain: { ...s.questChain, enabled: true } }))
+    mockAnchors = { ...fullAnchors(), 'remodel.showEquipped': { gx: 700, gy: 163 },
+      'remodel.depriveConfirm': { gx: 735, gy: 620 } }
+    mockShips = {
+      10: { api_id: 10, api_ship_id: 100, api_slotnum: 3, api_slot: [-1, -1, -1] },
+      88: { api_id: 88, api_ship_id: 100, api_slotnum: 3, api_slot: [902, 903, 904] },
+    }
+    mockEquips = {}
+    for (const [i, master] of [68, 75, 2].entries()) mockEquips[902 + i] = { api_id: 902 + i, api_slotitem_id: master }
+    mockDocks = [{ id: 1, shipId: 88, state: 1 }]
+    clicks.length = responses.length = 0
+    buckets = 1
+    screen = 'dock'
+    onDockClick = x => { if (x === 760) mockDocks[0].shipId = 0 }
+    const filter = require('../src/game-filter')
+    let slots
+    filter.beginForApply = async (_, __, allocated) => { slots = allocated[0]; return true }
+    filter.endApply = async () => {}
+    filter.status = async () => {
+      const slotIndex = mockShips[10].api_slot.indexOf(-1)
+      return { ok: true, equipMeta: { memShipId: 10, slotIndex, shown: 1, instanceId: slots[slotIndex].instanceId } }
+    }
+  }
+  await test('one bucket unlocks three unique items on the same idle donor', async () => {
+    setupDonor()
+    for (const i of [0, 1, 2]) responses.push(() => {
+      mockShips[10].api_slot[i] = mockShips[88].api_slot[i]
+      mockShips[88].api_slot[i] = -1
+    })
+    const result = await chainEquip()
+    assert(result.ok, result.reason)
+    assert.deepStrictEqual(mockShips[10].api_slot, [902, 903, 904])
+    assert.strictEqual(clicks.filter(c => c.gx === 1130).length, 1)
+    assert.strictEqual(clicks.filter(c => c.source === '确认跨船拆装').length, 3)
+  })
+  await test('free copy wins without repairing the donor', async () => {
+    setupDonor()
+    screen = 'remodel'
+    mockEquips[905] = { api_id: 905, api_slotitem_id: 68 }
+    responses.push(() => { mockShips[10].api_slot[0] = 905 })
+    const result = await chainEquip([68])
+    assert(result.ok, result.reason)
+    assert(!clicks.some(c => c.gx === 1130 || c.source === '确认跨船拆装'))
+  })
+  await test('no bucket if copies are unavailable or the full plan is infeasible', async () => {
+    setupDonor()
+    mockEquips[905] = { api_id: 905, api_slotitem_id: 68 }
+    mockShips[88].api_slot_ex = 905
+    assert(!(await chainEquip()).ok)
+    assert.deepStrictEqual(clicks, [])
+  })
+  await test('a new copy before bucket confirmation cancels the repair', async () => {
+    setupDonor()
+    onDockClick = () => { mockEquips[905] = { api_id: 905, api_slotitem_id: 68 } }
+    assert((await chainEquip([68])).repairBlocked)
+    assert.deepStrictEqual(clicks.map(c => c.gx), [1130])
+  })
+
   console.log(`\n${passed} tests passed`)
 }
 

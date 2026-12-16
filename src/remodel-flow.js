@@ -627,6 +627,16 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
  */
 const DEFAULT_EQUIP_RETRIES = 3
 
+// Count physical copies across the entire port, including unavailable ones.
+// Only simulate release of a unique item on a docked, unassigned ship.
+function uniqueDockedItems(inventory, ships) {
+  const counts = new Map()
+  const docked = domain.dockedShipIds()
+  for (const item of inventory) counts.set(item.masterId, (counts.get(item.masterId) || 0) + 1)
+  return inventory.filter(item => counts.get(item.masterId) === 1 && docked.has(item.holder) &&
+    !item.onFleetShip && !ships.includes(item.holder))
+}
+
 /**
  * Single attempt of applying desired equipment to `deckId`.
  * Separated from `applyDeckEquipment` so failed passes can retry from the live post-failure
@@ -649,12 +659,15 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
   const equipsMap = poi.getStore('info.equips') || {}
   const inv = equipment.inventory({ forDeck: id })
 
+  const possible = options.repairUniqueHolders && options.allowStripIdle !== false
+    ? uniqueDockedItems(inv, ships) : []
+  const unlock = new Set(possible.map(item => item.instanceId))
   const plan = equipPlan.planDeckLoadout({
     deckId: id,
     ships,
     desiredEquips,
     shipLookup: liveShipObject,
-    inventory: inv,
+    inventory: unlock.size ? inv.map(item => unlock.has(item.instanceId) ? { ...item, available: true } : item) : inv,
     equipsMap,
     options: {
       byInstance: Boolean(options.byInstance),
@@ -677,6 +690,14 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
   }
 
   const changedSteps = plan.steps.filter(s => s.changed)
+  const donors = new Map()
+  for (const step of changedSteps) {
+    for (const slot of step.slots) {
+      if (slot.action !== 'equip' || !unlock.has(slot.instanceId)) continue
+      if (!donors.has(slot.fromShip)) donors.set(slot.fromShip, [])
+      donors.get(slot.fromShip).push(slot)
+    }
+  }
   const neededShips = changedSteps.map(s => s.slotIndex)
   const neededSlots = []
   for (const s of changedSteps) {
@@ -685,6 +706,9 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
     }
   }
   const caps = readiness({ deckId: id, shipIndices: neededShips, slotIndices: neededSlots })
+  if (donors.size && (!caps.canDeprive || options.useFilter === false)) {
+    return { ok: false, nonRetryable: true, reason: '跨舰换装需要实例筛选和拆装确认锚点，未使用高速修复桶' }
+  }
   if (!caps.ok) {
     return {
       ok: false,
@@ -711,15 +735,34 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
   try {
     const docked = domain.dockedShipIds()
     const repairing = changedSteps.filter(step => docked.has(step.shipId))
+    for (const [shipId, slots] of donors) {
+      const shipName = liveShipObject(shipId)?.name || '#' + shipId
+      log.info(`[自动换装] 唯一装备 ${slots.map(s => s.name).join('、')} 在入渠中的 ${shipName}，准备高速修复`)
+      repairing.push({
+        shipId, shipName,
+        checkDonor() {
+          const cfg = require('./settings').settings.get()
+          if (!cfg.master || !cfg.questChain.enabled || cfg.questChain.session !== live.questChain.session) return false
+          const fresh = domain.getDeck(id)?.api_ship
+          if (!fresh || ships.some((n, i) => n && Number(fresh[i]) !== n)) return false
+          const unique = uniqueDockedItems(equipment.inventory({ forDeck: id }), ships)
+          return slots.every(s => unique.some(item => item.holder === shipId &&
+            item.masterId === s.masterId && item.instanceId === s.instanceId))
+        },
+      })
+    }
     if (repairing.length) {
       const repair = await require('./dock-flow').finishForEquipment(id, repairing, { manual: manualRun })
       if (!repair.ok) return { ...repair, changed, repairBlocked: true }
       const freshDeck = domain.getDeck(id)
       const remaining = domain.dockedShipIds()
-      if (!poi.getDockStatus().length || changedSteps.some(step =>
+      if (!poi.getDockStatus().length || [...donors.keys()].some(shipId => remaining.has(shipId)) || changedSteps.some(step =>
         remaining.has(step.shipId) || Number(freshDeck?.api_ship?.[step.slotIndex]) !== step.shipId)) {
         return { ok: false, changed, repairBlocked: true, reason: '修复后舰队位置或出渠状态未确认，暂停换装' }
       }
+      // Never send a speculative allocation to the picker. Rebuild it after
+      // returning to port, without allowing a second donor repair pass.
+      if (donors.size) return { replanAfterRepair: true }
     }
     if (options.useFilter !== false) useFilter = await gameFilter.beginForApply(id, ships, allocated)
     if (!useFilter && changedSteps.some(step => step.slots.some(p => p.action === 'equip' && (p.slot === 6 || p.fromShip)))) {
@@ -814,6 +857,10 @@ async function applyDeckEquipment(deckId, desiredEquips, options = {}) {
     try {
       // eslint-disable-next-line no-await-in-loop
       res = await applyDeckEquipmentOnce(deckId, desiredEquips, options)
+      if (res.replanAfterRepair) {
+        options = { ...options, repairUniqueHolders: false }
+        res = await applyDeckEquipmentOnce(deckId, desiredEquips, options)
+      }
     } catch (err) {
       const message = err && err.message ? err.message : String(err)
       if (/紧急停止|总开关/.test(message)) throw err

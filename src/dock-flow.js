@@ -575,6 +575,7 @@ async function speedUpDock(slot, label, options = {}) {
   const row = Number(slot)
   if (!Number.isInteger(row) || row < 1 || row > 4) return { ok: false, reason: '入渠栏位数据异常' }
   const stillTarget = () => !options.shipId || (expeditionFlow.apiScreen().screen === 'dock' &&
+    (!options.checkDonor || options.checkDonor()) &&
     poi.getDockStatus().some(d => Number(d.id) === row && Number(d.shipId) === options.shipId && d.state === 1 &&
       !d.due && (!d.completeAt || d.completeAt > Date.now())))
   if (!stillTarget()) return { ok: false, reason: '入渠栏位已变化，取消高速修复' }
@@ -588,7 +589,7 @@ async function speedUpDock(slot, label, options = {}) {
   return { ok: true }
 }
 
-// Limit instant repairs to changed slots in the actual deck. Entering 入渠
+// Accept changed fleet members or explicitly verified unique equipment donors. Entering 入渠
 // refreshes the dock list, so a timer that finished in transit costs no bucket.
 async function finishForEquipment(deckId, steps, options = {}) {
   if (dockRunning) return { ok: false, reason: '入渠流程已在执行' }
@@ -609,12 +610,12 @@ async function finishForEquipment(deckId, steps, options = {}) {
     for (const step of targets) {
       const dock = poi.getDockStatus().find(d => d.shipId === step.shipId)
       if (!dock || dock.due) continue
-      if (Number(domain.getDeck(deckId)?.api_ship?.[step.slotIndex]) !== step.shipId) {
+      if (step.checkDonor ? !step.checkDonor() : Number(domain.getDeck(deckId)?.api_ship?.[step.slotIndex]) !== step.shipId) {
         return { ok: false, reason: '编队已变化，取消高速修复' }
       }
       if (!buckets()) return { ok: false, reason: '高速修复桶不足，暂停换装' }
       const result = await speedUpDock(dock.id, '换装前高速修復 ' + step.shipName,
-        { shipId: step.shipId, manual: options.manual })
+        { shipId: step.shipId, manual: options.manual, checkDonor: step.checkDonor })
       if (!result.ok) return result
       const updated = poi.getDockStatus().find(d => Number(d.id) === Number(dock.id))
       if (!updated || updated.shipId !== 0 || domain.dockedShipIds().has(step.shipId)) {
