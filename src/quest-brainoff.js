@@ -52,9 +52,13 @@ async function optimize(q) {
     const { stdout } = await promisify(execFile)(process.execPath, args, {
       // The child has to outlive its own wall cap: 5 min of search plus start-up and the plan push.
       windowsHide: true, timeout: 420000, maxBuffer: 4 * 1024 * 1024,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KC_PLAN_PATH: file },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KC_PLAN_PATH: file,
+        MISUZU_BOSS_RANK: q.args.includes('kills') ? '' : q.rank },
     })
-    for (const line of stdout.split(/\r?\n/)) if (line.includes('⚠')) log.warn(line)
+    for (const line of stdout.split(/\r?\n/)) {
+      if (line.includes('⚠')) log.warn(line)
+      else if (line.startsWith('[空母复验]')) log.info(line)
+    }
     const result = JSON.parse(await fs.readFile(file + '.result', 'utf8'))
     const rate = result.rates['boss' + q.rank]
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new Error('无法确认 Boss ' + q.rank + ' 胜率')

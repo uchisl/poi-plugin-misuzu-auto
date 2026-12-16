@@ -56,6 +56,10 @@ function liveServices() {
         return master && [13, 14].includes(Number(master.api_stype))
       }).length < 3) throw new Error('6-1 方案缺少潜水舰')
       if (reused) {
+        if (!plan.carrierVersion && plan.ships.some(id =>
+          [7, 11, 18].includes(Number(domain.shipMaster(ships[id].api_ship_id)?.api_stype)))) {
+          throw new Error('旧版空母配装需重新复验')
+        }
         if (plan.tactics?.map !== q.map) throw new Error('海域与缓存战术不符')
         const sailing = require('./formation-flow').sailingShipIds()
         const docked = domain.dockedShipIds()

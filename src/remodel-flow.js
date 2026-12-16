@@ -560,8 +560,24 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     }
 
     const holder = equipment.equippedMap().get(slotPlan.instanceId) || 0
-    if (holder !== selected.holder || (holder && options.deckMembers.includes(holder))) {
-      return { ok: false, reason: '装备持有者已变化或属于同队，停止换装' }
+    if (holder !== selected.holder || (holder && domain.dockedShipIds().has(holder))) {
+      return { ok: false, reason: '装备持有者已变化或入渠，停止换装' }
+    }
+    if (fromTeammate) {
+      // Re-allocate after opening the picker. Never take a copy now needed by its donor.
+      const live = domain.getDeck(options.deckId)?.api_ship || []
+      if (!filtered || holder === ship.id || options.deckMembers.some((id, i) => id !== Math.max(0, Number(live[i]) || 0))) {
+        return { ok: false, reason: '无法确认同队装备来源，停止换装' }
+      }
+      const fresh = previewLoadout(options.deckId, options.deckMembers, options.desiredEquips, options)
+      const donor = fresh.plan.steps.find(step => step.shipId === holder)
+      const recipient = fresh.plan.steps.find(step => step.shipId === ship.id)
+      if (!donor?.changed || !recipient?.slots.some(p => p.action === 'equip' && p.slot === slotPlan.slot &&
+        p.instanceId === slotPlan.instanceId && p.fromShip === holder)) {
+        return { ok: false, reason: '同队装备分配已变化，停止换装' }
+      }
+    } else if (holder && !equipment.available().some(e => e.instanceId === slotPlan.instanceId)) {
+      return { ok: false, reason: '装备持有者已编入舰队，停止换装' }
     }
     const rowPt = equipRowPoint(rowInPage)
     await tap(rowPt, `选装备第 ${rowInPage + 1} 行（第 ${page} 页）${filtered ? '·筛选' : ''}`)
@@ -821,7 +837,7 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
         // picker's answer is what decides the row.  Forgetting to pass it made every slot fall
         // through to the paging path with the filter plainly on — measured, 40 presses of the
         // pager looking for page 39 of a list that had one item on page 1.
-        const res = await equipOneSlot(ship, slotPlan, caps, { ...options, useFilter, deckMembers: ships, deckId: id, shipIndex: step.slotIndex })
+        const res = await equipOneSlot(ship, slotPlan, caps, { ...options, desiredEquips, useFilter, deckMembers: ships, deckId: id, shipIndex: step.slotIndex })
         if (!res.ok) {
           return { ok: false, changed, repairBlocked: res.repairBlocked, reason: `${step.shipName} ${res.reason}`, warnings: plan.warnings }
         }
@@ -835,6 +851,11 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
       .catch(err => ({ ok: false, reason: err && err.message }))
     if (!home.ok) {
       log.warn(`换装完成，但没能回到母港：${home.reason || home.via || '未知原因'}`)
+    }
+    // Removing a teammate's item can shift later slots that were originally marked keep.
+    if (changedSteps.some(step => step.slots.some(p => p.fromShip && ships.includes(p.fromShip))) &&
+        previewLoadout(id, ships, desiredEquips, options).plan.needsChange) {
+      return { ok: false, changed, reason: '同队调拨后装备格有变化，重新规划换装' }
     }
     return { ok: true, changed, warnings: plan.warnings, home }
   } finally {

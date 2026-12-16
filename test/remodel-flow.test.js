@@ -540,6 +540,39 @@ async function main() {
     assert.deepStrictEqual(clicks.map(c => c.gx), [1130])
   })
 
+  function setupTeammate() {
+    setupDonor()
+    screen = 'remodel'
+    mockDocks = []
+    mockFleets = [{ api_id: 2, api_ship: [10, 88] }]
+    mockAnchors['remodel.ship2'] = { gx: 160, gy: 270 }
+    mockEquips[905] = { api_id: 905, api_slotitem_id: 68 }
+    mockShips[88].api_slot = [905, 904, 902]
+  }
+  const transfer = () => remodelFlow.applyDeckEquipment(2, [[68], [68, 2, 0]], { retries: 0, slotWaitMs: 50 })
+  await test('transfer only the surplus copy from a teammate', async () => {
+    setupTeammate()
+    responses.push(() => {
+      mockShips[10].api_slot[0] = 902
+      mockShips[88].api_slot[2] = -1
+    })
+    const result = await transfer()
+    assert(result.ok, result.reason)
+    assert.deepStrictEqual(mockShips[88].api_slot, [905, 904, -1])
+    assert.strictEqual(clicks.filter(c => c.source === '确认跨船拆装').length, 1)
+  })
+  await test('stop if the filtered copy becomes the one the teammate needs', async () => {
+    setupTeammate()
+    const filter = require('../src/game-filter')
+    const status = filter.status
+    filter.status = async () => {
+      mockShips[88].api_slot = [902, 904, 905]
+      return status()
+    }
+    const result = await transfer()
+    assert(!result.ok && result.reason.includes('分配已变化'), result.reason)
+    assert(!clicks.some(c => c.source === '确认跨船拆装'))
+  })
   console.log(`\n${passed} tests passed`)
 }
 
