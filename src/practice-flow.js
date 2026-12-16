@@ -22,6 +22,7 @@ const PATH = {
   list: '/api_get_member/practice',
   detail: '/api_req_member/get_practice_enemyinfo',
   battle: '/api_req_practice/battle',
+  midnight: '/api_req_practice/midnight_battle',
   result: '/api_req_practice/battle_result',
   port: '/api_port/port',
 }
@@ -29,16 +30,26 @@ const STORAGE = 'practiceProgress'
 let busy = false
 let atBattle = false
 let pendingStart = false
+let awaitingAutoResult = false
 let pendingResult = null
 
 poi.onResponse(event => {
   const path = String(event.path || '')
   if (path.endsWith(PATH.battle)) {
+    awaitingAutoResult = pendingStart
     pendingResult = null
     atBattle = true
     pendingStart = false
   }
+  // The per-run observer is removed on timeout. Keep the receipt for this
+  // automated battle until the lobby/port, even if it arrives after that.
+  if (path.endsWith(PATH.result) && awaitingAutoResult && atBattle) {
+    awaitingAutoResult = false
+    pendingResult = event
+    if (!busy) log.info('已收到迟到的演习战果，等待继续结算')
+  }
   if (path.endsWith(PATH.port) || path.endsWith(PATH.list)) {
+    awaitingAutoResult = false
     pendingResult = null
     atBattle = false
     pendingStart = false
@@ -195,29 +206,38 @@ async function syncQuest(quest, config, key, accept) {
   return result.action
 }
 
-async function finishBattle(events, from, config, recovery = false) {
+async function finishBattle(events, from, config) {
   let choseNight = false
+  let nightStarted = false
   let resultClicks = 0
   let settling = false
-  let deadline = Date.now() + 120000
-  while (Date.now() < deadline) {
+  let deadline = Date.now() + 180000
+  // Read receipts before checking the deadline: a slow capture or a suspended
+  // renderer can otherwise hide a result already in the event queue.
+  while (true) {
     const result = eventAfter(events, from, PATH.result)
     if (result && (eventAfter(events, from, PATH.port) || eventAfter(events, from, PATH.list))) return result
+    if (!result && !nightStarted && eventAfter(events, from, PATH.midnight)) {
+      nightStarted = true
+      deadline = Date.now() + 120000
+    }
     if (result && !settling) {
       settling = true
       deadline = Date.now() + 60000
-      if (!recovery && atBattle) pendingResult = result
     }
+    if (Date.now() >= deadline) break
     const frame = await anchors.grabFrame(bridge)
     if (result && ui.locate(frame, 'list') && !ui.locate(frame, 'fleet') && !ui.locate(frame, 'challenge')) {
       atBattle = false
+      awaitingAutoResult = false
       pendingResult = null
       return result
     }
-    if (!result && !choseNight && (await night.nightShowing(frame)).ok) {
+    if (!result && !choseNight && !nightStarted && (await night.nightShowing(frame)).ok) {
       choseNight = true
       const enter = settings.get().practice.nightBattle === true && config.nightBattle === true
       await tap(enter ? night.NIGHT_AT.enter : night.NIGHT_AT.decline, enter ? '夜战突入' : '不追击')
+      deadline = Date.now() + 120000
       await sleep(1300)
       continue
     }
@@ -230,7 +250,7 @@ async function finishBattle(events, from, config, recovery = false) {
       await sleep(600)
     }
   }
-  if (!settling) throw new Error('等待演习战果超时，未收到结算数据')
+  if (!settling) throw new Error(`演习${nightStarted ? '夜战' : choseNight ? '追击选择后' : '昼战'}等待战果超时，收到战果后将继续结算`)
   throw new Error(`演习已收到战果，点击「次」${resultClicks} 次后未确认退出`)
 }
 
@@ -310,7 +330,7 @@ async function run(recovery = false) {
       // opponent states from the lobby before it can start another battle.
       events.push(pendingResult)
       pendingResult = null
-      await finishBattle(events, 0, config, true)
+      await finishBattle(events, 0, config)
       return { ok: true, action: 'recovered' }
     }
     let quest

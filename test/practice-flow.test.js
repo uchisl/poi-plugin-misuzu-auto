@@ -29,6 +29,8 @@ for (const name of ['menu', 'list', 'challenge', 'fleet']) {
 let screen
 let resultClicks = 0
 let stall = false
+let battleScenario = ''
+let clock = 0
 // Preserve the central glyph but replace the entire outer gear/background.
 const marker = require('../src/result-next').resultNextTemplate()
 frames.result = { width: 1200, height: 720, data: Buffer.alloc(1200 * 720 * 4) }
@@ -77,6 +79,20 @@ require('../src/expedition-flow').returnToPort = async () => {
   return { ok: true }
 }
 anchors.grabFrame = async () => {
+  if (screen === 'day') {
+    clock += battleScenario === 'late' ? 181000 : 109000
+    return frames.menu
+  }
+  if (screen === 'night') {
+    clock += 80000
+    screen = 'nightEnding'
+    return frames.menu
+  }
+  if (screen === 'nightEnding') {
+    emit('/api_req_practice/battle_result', { api_win_rank: 'S' })
+    remaining--
+    screen = 'result'
+  }
   if (stall && screen === 'result') {
     const now = Date.now()
     Date.now = () => now + 61000
@@ -110,9 +126,17 @@ bridge.clickGameDirect = async (x, y, { source }) => {
     starts++
     emit('/api_req_practice/battle', {}, { api_deck_id: 1, api_enemy_id: 205 - remaining })
     assert(flow.battleOpen())
+    if (battleScenario) {
+      screen = 'day'
+      return
+    }
     emit('/api_req_practice/battle_result', { api_win_rank: 'S' })
     remaining--
     screen = 'result'
+  } else if (source.includes('夜战突入')) {
+    assert.equal(screen, 'day')
+    screen = 'night'
+    if (battleScenario === 'night') emit('/kcsapi/api_req_practice/midnight_battle', {})
   } else if (source.includes('确认演习结算')) {
     assert.equal(screen, 'result')
     assert.deepEqual([x, y], [1130, 648])
@@ -209,6 +233,38 @@ async function test() {
   assert.equal(lobbyVisits, 1, 'reuse first list for an active quest with the planned fleet')
   assert.deepEqual(sequence, [false], 'only check the quest board after battle')
   assert.equal(starts, 8)
+  practice.mode = 'fixed'
+  practice.nightBattle = true
+  const night = require('../src/night-screen')
+  const detect = night.nightShowing
+  try {
+    night.nightShowing = async () => ({ ok: screen === 'day' && battleScenario !== 'late' })
+    Date.now = () => clock
+    for (battleScenario of ['night', 'nightWithoutPacket', 'late']) {
+      clock = 12 * 3600000
+      settings.writeData('practiceProgress', null)
+      remaining = 1
+      const beforeStarts = starts
+      const result = await flow.run()
+      if (battleScenario === 'late') {
+        assert.match(result.reason, /昼战等待战果超时/)
+        assert(!flow.canRecover())
+        screen = 'result'
+        remaining--
+        emit('/kcsapi/api_req_practice/battle_result', { api_win_rank: 'A' })
+        assert(flow.canRecover(), 'late receipt belongs to the timed-out automatic battle')
+        assert.equal((await flow.run(true)).action, 'recovered')
+      } else {
+        assert.equal(result.action, 'finished', result.reason)
+      }
+      assert.equal(starts, beforeStarts + 1)
+      assert(!flow.battleOpen())
+      assert(!flow.canRecover())
+    }
+  } finally {
+    Date.now = realNow
+    night.nightShowing = detect
+  }
   console.log('Practice flow checks passed')
 }
 test().catch(error => { console.error(error); process.exitCode = 1 })
