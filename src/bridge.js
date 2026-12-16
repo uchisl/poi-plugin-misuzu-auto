@@ -429,7 +429,7 @@ function callerChain(depth = 4) {
       return hit ? hit[1] : line.trim()
     })
     .filter(line => line && !/bridge\.js|node:internal/.test(line))
-    .map(line => line.replace(/^.*poi-plugin-kan-auto[\\/]/, ''))
+    .map(line => line.replace(/^.*poi-plugin-(?:misuzu-auto|kan-auto)[\\/]/, ''))
   return stack.slice(0, depth)
 }
 

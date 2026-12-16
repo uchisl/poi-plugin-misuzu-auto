@@ -136,7 +136,7 @@ function gameFilterRuntime(payload) {
     if (logged[message]) return
     logged[message] = 1
     try {
-      console.info('[kan-auto] ' + message)
+      console.info('[misuzu-auto] ' + message)
     } catch (_e) {}
   }
 

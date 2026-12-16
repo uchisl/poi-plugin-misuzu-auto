@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * poi-plugin-kan-auto
+ * poi-plugin-misuzu-auto
  *
  * Entry point for poi v11/v12.  poi spreads the module exports onto the plugin
  * descriptor, so `reactClass`, `pluginDidLoad` and `pluginWillUnload` are the
@@ -15,7 +15,7 @@ const { log } = require('./src/log')
 const poi = require('./src/poi')
 const learn = require('./src/learn')
 
-const NAME = 'poi-plugin-kan-auto'
+const NAME = require('./package.json').name
 
 let offResponse = null
 
@@ -42,7 +42,7 @@ function pluginDidLoad() {
         }
       }
     })
-    log.info('自动提督已加载：远征 / 修理 / 周回 / 任务')
+    log.info('美铃小助手已加载：远征 / 修理 / 周回 / 任务')
   } catch (err) {
     log.error(`初始化失败：${err && err.stack ? err.stack : err}`)
   }
@@ -57,7 +57,7 @@ function pluginWillUnload() {
     // listeners this copy put there outlive it.  Take them off, or every reload leaves another handler
     // behind feeding responses into a module nobody can reach.
     poi.uninstallBus()
-    log.info('自动提督已卸载')
+    log.info('美铃小助手已卸载')
   } catch (err) {
     log.error(`卸载失败：${err && err.message}`)
   }

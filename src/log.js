@@ -32,7 +32,7 @@ class Log {
     this.buffer.push(entry)
     try {
       const consoleFn = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log
-      consoleFn(`[kan-auto] ${entry.clock} ${message}`, extra === undefined ? '' : extra)
+      consoleFn(`[misuzu-auto] ${entry.clock} ${message}`, extra === undefined ? '' : extra)
     } catch (_) {
       /* console is always there in practice */
     }

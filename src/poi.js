@@ -75,7 +75,7 @@ function installBus() {
       try {
         listener(detail)
       } catch (err) {
-        console.error('[kan-auto] response listener failed', err)
+        console.error('[misuzu-auto] response listener failed', err)
       }
     }
   }
@@ -89,7 +89,7 @@ function installBus() {
     try {
       require('./quest-data').resetCache()
     } catch (err) {
-      console.error('[kan-auto] quest cache reset failed', err)
+      console.error('[misuzu-auto] quest cache reset failed', err)
     }
   }
   busHandlers = { response: onResponseEvent, start: onGameStart }

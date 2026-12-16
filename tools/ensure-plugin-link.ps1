@@ -8,9 +8,9 @@
 
 $ErrorActionPreference = 'Stop'
 
-$pluginsRoot = Join-Path $env:APPDATA 'poi\plugins\node_modules'
-$source = 'D:\dsh-work\poi-plugin-kan-auto'
-$link = Join-Path $pluginsRoot 'poi-plugin-kan-auto'
+$pluginsRoot = Join-Path $env:APPDATA 'poi\plugins-extra\node_modules'
+$source = Split-Path -Parent $PSScriptRoot
+$link = Join-Path $pluginsRoot 'poi-plugin-misuzu-auto'
 
 if (-not (Test-Path $pluginsRoot)) {
   throw "poi plugin directory not found: $pluginsRoot"
@@ -26,9 +26,7 @@ if ($existing) {
     Write-Output "ok   junction already correct -> $source"
     exit 0
   }
-  Write-Output "fix  replacing stale entry ($($existing.LinkType) -> $target)"
-  # Remove-Item on a junction removes the link, not the target, but be explicit about it.
-  [System.IO.Directory]::Delete($link, $false)
+  throw "Unexpected existing entry at $link"
 }
 
 New-Item -ItemType Junction -Path $link -Target $source | Out-Null

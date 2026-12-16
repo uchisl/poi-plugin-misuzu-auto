@@ -64,7 +64,6 @@ const MAX_PRESSES = Object.keys(SORT_TEMPLATES).length + 1
 
 const TEMPLATE_DIR_CANDIDATES = [
   path.join(__dirname, '..', 'assets', 'sort'),
-  path.join('D:', 'dsh-work', '编队'),
 ]
 
 let cache = null

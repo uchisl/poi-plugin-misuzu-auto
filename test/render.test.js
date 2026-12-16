@@ -46,7 +46,7 @@ async function main() {
 
   const html = renderToString(React.createElement(Panel))
   assert.ok(html.length > 100, 'panel should render content')
-  assert.ok(html.includes('自动提督'), 'panel header should render')
+  assert.ok(html.includes('美铃小助手'), 'panel header should render')
   console.log('rendered length:', html.length)
 
   // switch through every tab by rendering each one directly
@@ -54,7 +54,7 @@ async function main() {
   for (const tab of ['overview', 'expedition', 'fleet', 'modernize', 'repair', 'sortie', 'practice', 'special', 'quest', 'record', 'vision', 'log', 'settings']) {
     const html2 = renderToString(React.createElement(panelModule.Panel, { initialTab: tab }))
     if (tab === 'practice') assert(html2.includes('固定阵容练级') && html2.includes('下一次刷新'))
-    assert.ok(html2.includes('自动提督'))
+    assert.ok(html2.includes('美铃小助手'))
     console.log(`tab ${tab}: ok (${html2.length} bytes)`)
   }
 

@@ -4306,7 +4306,7 @@ function Panel(props) {
     h(
       'div',
       { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-      h('span', { style: { fontWeight: 600, fontSize: 13 } }, '自动提督'),
+      h('span', { style: { fontWeight: 600, fontSize: 13 } }, '美铃小助手'),
       stateBadge,
       h(
         'span',

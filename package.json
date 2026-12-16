@@ -1,5 +1,5 @@
 {
-  "name": "poi-plugin-kan-auto",
+  "name": "poi-plugin-misuzu-auto",
   "version": "0.1.0",
   "description": "KanColle automation for poi: expeditions, resupply/repair, sortie loops, quests, with image recognition and resource-aware recommendations",
   "main": "index.js",
@@ -18,14 +18,10 @@
     "kancolle",
     "automation"
   ],
-  "author": {
-    "name": "dsh-work",
-    "url": "https://github.com/poooi"
-  },
   "license": "MIT",
   "poiPlugin": {
-    "title": "自动提督",
-    "name": "自动提督",
+    "title": "美铃小助手",
+    "name": "美铃小助手",
     "description": "舰队 Collection 自动化：远征 / 补给修理 / 周回出击 / 任务，带图像识别与资源感知推荐",
     "icon": "fa/robot",
     "priority": 20,
