@@ -986,6 +986,35 @@ async function dispatchAll(batch) {
   return { ok: sent.length > 0, sent, failed, reason: reason || undefined }
 }
 
+// 決定 slides the mission title left. A single capture can still show the
+// detail panel or a moving title. Only observe while waiting, never re-click.
+async function waitForFleetScreen(detail, deckId, stage, timeoutMs = WAIT_MS) {
+  const deadline = Date.now() + timeoutMs
+  let issue
+  do {
+    const frame = await expeditionFrame()
+    if (!frame || !expeditionVision.controlVisible(frame, 'expedition.fleet-heading')) {
+      issue = '未识别到舰队选择栏'
+    } else if (!expeditionVision.confirmsFleetScreen(frame, detail)) {
+      issue = '远征标题未匹配'
+    } else {
+      const selected = expeditionVision.selectedFleet(frame)
+      if (!selected) issue = '无法识别当前舰队'
+      else if (selected !== Number(deckId)) {
+        if (stage === 'decide') return { ok: true, selected }
+        issue = `当前为第 ${selected} 舰队，等待第 ${deckId} 舰队`
+      } else if (stage !== 'resupply' && expeditionVision.controlVisible(frame, REQUIRED.resupply)) {
+        return { ok: true, selected, resupply: true }
+      } else if (expeditionVision.canStart(frame)) {
+        return { ok: true, selected }
+      } else issue = `第 ${deckId} 舰队的「遠征開始」按钮未启用`
+    }
+    if (Date.now() >= deadline) break
+    await pacing.pause(350)
+  } while (Date.now() < deadline)
+  return { ok: false, reason: issue }
+}
+
 async function dispatchInner(deckId, missionId, spec, options) {
   // No server-call listener here: this client does not deliver a usable
   // `api_req_mission/start` to the plugin, so success is read from poi's fleet state
@@ -1023,26 +1052,18 @@ async function dispatchInner(deckId, missionId, spec, options) {
 
   const controls = expeditionVision.controls
   await clickExpeditionPoint(controls[REQUIRED.decide], '远征「決定」')
-  let frame = await expeditionFrame()
-  if (!expeditionVision.confirmsFleetScreen(frame, detail)) {
-    return { ok: false, reason: `无法确认远征 ${spec.number} 的舰队选择页` }
-  }
-  if (expeditionVision.selectedFleet(frame) !== Number(deckId)) {
+  let fleet = await waitForFleetScreen(detail, deckId, 'decide')
+  if (fleet.ok && fleet.selected !== Number(deckId)) {
     await clickExpeditionPoint(controls[fleetAnchor(deckId)], `选择第 ${deckId} 舰队`)
-    frame = await expeditionFrame()
+    fleet = await waitForFleetScreen(detail, deckId, 'switch')
   }
-  if (expeditionVision.controlVisible(frame, REQUIRED.resupply) &&
-      expeditionVision.confirmsFleetScreen(frame, detail) && expeditionVision.selectedFleet(frame) === Number(deckId)) {
+  if (fleet.ok && fleet.resupply) {
     await clickExpeditionPoint(controls[REQUIRED.resupply], '远征前补给')
     await pacing.pause(3500)
-    frame = await expeditionFrame()
+    fleet = await waitForFleetScreen(detail, deckId, 'resupply')
   }
-
-  if (!expeditionVision.confirmsFleetScreen(frame, detail) || expeditionVision.selectedFleet(frame) !== Number(deckId)) {
-    return { ok: false, reason: `远征 ${spec.number} 或第 ${deckId} 舰队无法确认，已停止` }
-  }
-  if (!expeditionVision.canStart(frame)) {
-    return { ok: false, reason: `第 ${deckId} 舰队的「遠征開始」按钮未启用，已停止` }
+  if (!fleet.ok) {
+    return { ok: false, reason: `无法确认远征 ${spec.number} 的舰队选择页（${fleet.reason}），已停止` }
   }
   await clickExpeditionPoint(controls[REQUIRED.start], '遠征開始')
 
@@ -2015,6 +2036,7 @@ async function resupplyInner(deckId) {
 }
 
 module.exports = {
+  waitForFleetScreen,
   dispatch,
   dispatchAll,
   resupply,
