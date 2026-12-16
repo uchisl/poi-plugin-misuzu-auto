@@ -40,14 +40,21 @@ function orderTokens(value) {
   return String(value || '').trim().split(/[\s,，、→]+/).filter(Boolean)
 }
 
+function questNumber(token) {
+  if (/^#?[1-9]\d{0,6}$/.test(token)) return Number(token.replace('#', ''))
+  const code = token.toLowerCase()
+  if (code === 'bd7') return 226 // Also available without quest-planner.
+  const matches = item => item.code.toLowerCase() === code
+  return (defaults.find(matches) || load().quests.find(matches))?.no
+}
+
 function parseOrder(value) {
   const tokens = orderTokens(value)
   if (!tokens.length) throw new Error('请添加任务')
   const items = tokens.map(token => {
-    if (/^#?[1-9]\d{0,6}$/.test(token)) return lookup(Number(token.replace('#', '')))
-    const q = [...defaults, ...load().quests].find(item => item.code.toLowerCase() === token.toLowerCase())
-    if (!q) throw new Error('未知任务代号：' + token + '，也可输入游戏任务号')
-    return lookup(q.no)
+    const no = questNumber(token)
+    if (!no) throw new Error('未知任务代号：' + token + '，也可输入游戏任务号')
+    return lookup(no)
   })
   if (new Set(items.map(q => q.no)).size !== items.length) throw new Error('任务编号重复')
   return items
@@ -296,6 +303,6 @@ function practiceQuest(no) {
 }
 
 module.exports = {
-  load, lookup, orderTokens, parseOrder, stages, validFleet, formation, practiceQuests, practiceQuest, testSelector,
+  load, lookup, questNumber, orderTokens, parseOrder, stages, validFleet, formation, practiceQuests, practiceQuest, testSelector,
   familyOf: ship => load().indexes?.ships.get(Number(ship.api_ship_id))?.familyId,
 }

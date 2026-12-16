@@ -180,8 +180,7 @@ const DEFAULTS = {
      *
      * The requirement is not machine-readable: the client only sends counters, and the shipped quest
      * tables carry the condition as prose in `desc`/`memo`.  Rather than parse that text, the player
-     * names the quests to skip.  Quest numbers are what the client uses everywhere else, so they are
-     * the format: `410` or `410, 411, 433`.
+     * names the quests to skip by code or number, e.g. `Bd7, 410, 411`.
      */
     skipQuests: '',
     /**

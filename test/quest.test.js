@@ -37,6 +37,17 @@ function q(no, options = {}) {
 
 console.log('normalising')
 
+test('skip list resolves complete quest codes and ignores unknown suffixes', () => {
+  const data = require('../src/quest-data')
+  const unknown = []
+  assert.deepStrictEqual(data.parseQuestNumbers('Bd7，bd7 #226、410; Bw10/Bad411', unknown), [226, 410, 261])
+  assert.deepStrictEqual(unknown, ['Bad411'])
+  const options = { freeSlots: 1, skip: data.acceptanceSkips('Bd7') }
+  assert.strictEqual(nextAction([q(226)], options), null)
+  assert.strictEqual(nextAction([q(226), q(410)], options).quest.no, 410)
+  assert.strictEqual(nextAction([q(226, { state: STATE.COMPLETED })], options).action, 'claim')
+})
+
 test('the store shape and the API shape give the same quest', () => {
   const fromApi = normalise({ api_no: 404, api_title: 'A', api_category: 4, api_type: 2, api_state: 2, api_progress_flag: 1 })
   const fromStore = normalise({ no: 404, title: 'A', category: 4, type: 2, state: 2, progress: 1 })

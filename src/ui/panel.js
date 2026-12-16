@@ -2128,7 +2128,10 @@ function QuestTab() {
   // enough data is known to plan without touching the game, so the panel can show exactly
   // what the engine would do next
   const quests = questData.known()
+  const unknownSkips = []
+  const skipNumbers = questData.parseQuestNumbers(quest.skipQuests, unknownSkips)
   const decision = questPlan.nextAction(quests, {
+    skip: questData.acceptanceSkips(quest.skipQuests),
     freeSlots: questData.freeSlots(),
     maxAccept: Number(quest.maxAccept) || 1,
   })
@@ -2186,11 +2189,12 @@ function QuestTab() {
         { label: '跳过任务' },
         h(TextField, {
           value: quest.skipQuests || '',
-          placeholder: '任务号，逗号分隔，如：410, 411',
+          placeholder: '代号或任务号，如 Bd7, 410',
           width: 220,
           onChange: value => patch('quest.skipQuests', value),
         }),
-        h(Hint, null, '这些任务永远不会被接取'),
+        h(Hint, null, skipNumbers.length ? '不自动接取：' + skipNumbers.join('、') : '不自动接取指定任务'),
+        unknownSkips.length > 0 && h(Hint, null, '未识别，请核对代号或改用任务号：' + unknownSkips.join('、')),
       ),
       h(
         Row,
