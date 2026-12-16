@@ -151,11 +151,20 @@ function roster(config) {
   })
 }
 
-async function prepareFleet(config, quest, key) {
+function plannedFleet(config, quest) {
   const available = roster(config)
   const ships = quest ? plan.trainingFleet(available, config.traineeIds || [], quest.rules, catalog)
     : plan.fixedFleet(config.fixedShips, available)
-  const ids = ships.map(ship => ship.api_id)
+  return ships.map(ship => ship.api_id)
+}
+
+function questActive(no) {
+  const live = questData.normalise(poi.getQuests()?.activeQuests?.[no])
+  return live.no === no && live.state === questData.STATE.IN_PROGRESS && !questData.readyToCollect(no)
+}
+
+async function prepareFleet(config, quest, key) {
+  const ids = plannedFleet(config, quest)
   if (!current(config, key)) throw new Error('演习设置或时段已变更')
   if (ids.join(',') !== domain.deckShipIds(1).join(',')) {
     const previous = domain.deckShipIds(1)
@@ -323,13 +332,18 @@ async function run(recovery = false) {
       if (quest) await syncQuest(quest, config, key, false)
       return { ok: true, action: 'finished' }
     }
-    const home = await expedition.returnToPort(3, { verifiedOnly: true })
-    if (!home.ok) throw new Error('检查演习列表后未确认返回母港')
-    if (quest && !(await syncQuest(quest, config, key, false))) return { ok: true, action: 'settled' }
-    const expectedFleet = await prepareFleet(config, quest, key)
-    if (quest && !(await syncQuest(quest, config, key, true))) return { ok: true, action: 'settled' }
-    if (!current(config, key)) return { ok: true, action: 'skip' }
-    rows = await openLobby(events)
+    // openLobby already supplied deck 1. Keep the verified list unless we
+    // actually have to visit the quest board or change the fleet.
+    let expectedFleet = domain.deckShipIds(1).join(',')
+    if ((quest && !questActive(quest.no)) || plannedFleet(config, quest).join(',') !== expectedFleet) {
+      const home = await expedition.returnToPort(3, { verifiedOnly: true })
+      if (!home.ok) throw new Error('检查演习列表后未确认返回母港')
+      if (quest && !(await syncQuest(quest, config, key, false))) return { ok: true, action: 'settled' }
+      expectedFleet = await prepareFleet(config, quest, key)
+      if (quest && !(await syncQuest(quest, config, key, true))) return { ok: true, action: 'settled' }
+      if (!current(config, key)) return { ok: true, action: 'skip' }
+      rows = await openLobby(events)
+    }
     while (remaining().length && current(config, key)) {
       await fight(remaining()[0], events, config, key, expectedFleet)
       const done = !remaining().length

@@ -40,6 +40,9 @@ assert.deepEqual(ui.resultButton(frames.result), { gx: 1130, gy: 648 })
 assert.equal(ui.resultButton(frames.list), null)
 let roster = [101]
 let starts = 0
+let lobbyVisits = 0
+let activeQuests = {}
+poi.getQuests = () => ({ activeQuests })
 let clicks = 0
 let mismatch = false
 let rejected = false
@@ -92,6 +95,7 @@ bridge.hoverAway = async () => {}
 bridge.clickGameDirect = async (x, y, { source }) => {
   clicks++
   if (source.includes('打开演习列表')) {
+    lobbyVisits++
     screen = 'list'
     emit('/api_get_member/practice', { api_list: Array.from({ length: 5 }, (_, i) => ({
       api_enemy_id: 200 + i, api_state: i < 5 - remaining ? 1 : 0,
@@ -137,7 +141,9 @@ async function test() {
   rejected = false
   settings.writeData('practiceProgress', null)
   remaining = 5
+  lobbyVisits = 0
   assert.deepEqual(await flow.run(), { ok: true, action: 'finished' })
+  assert.equal(lobbyVisits, 5, 'reuse first list when the fixed fleet is ready')
   assert.equal(starts, 5)
   assert.equal(resultClicks, 10)
   assert(!flow.battleOpen())
@@ -150,6 +156,7 @@ async function test() {
 
   settings.writeData('practiceProgress', null)
   remaining = 3
+  lobbyVisits = 0
   const sequence = []
   quests.syncTarget = async (no, { accept }) => {
     assert.equal(no, practice.questNo)
@@ -158,7 +165,9 @@ async function test() {
   }
   assert.deepEqual(await flow.run(), { ok: true, action: 'settled' })
   assert.deepEqual(sequence, [false, true, false])
+  assert.equal(lobbyVisits, 2, 'reopen after changing fleet and accepting quest')
   assert.equal(roster[0], 102)
+  const trainingRoster = roster.slice()
   assert.equal(starts, 6)
   assert.equal((await flow.run()).action, 'skip')
   assert(!flow.readProgress().completed)
@@ -189,6 +198,17 @@ async function test() {
   emit('/api_req_practice/battle_result', {})
   assert(!flow.canRecover(), 'manual practice must not trigger automatic recovery')
   emit('/api_port/port', {})
+  settings.writeData('practiceProgress', null)
+  practice.mode = 'quest'
+  roster = trainingRoster
+  remaining = 1
+  lobbyVisits = 0
+  sequence.length = 0
+  activeQuests = { [practice.questNo]: { detail: { api_no: practice.questNo, api_state: 2 } } }
+  assert.equal((await flow.run()).action, 'settled')
+  assert.equal(lobbyVisits, 1, 'reuse first list for an active quest with the planned fleet')
+  assert.deepEqual(sequence, [false], 'only check the quest board after battle')
+  assert.equal(starts, 8)
   console.log('Practice flow checks passed')
 }
 test().catch(error => { console.error(error); process.exitCode = 1 })
