@@ -531,16 +531,10 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // separate kind of visit.
       const freeSlots = questData.freeSlots()
       const firstLook = !Number.isFinite(questData.ageMs())
-      const conditions = require('./quest-conditions')
-      const conditionTable = require('./quest-requirements').merge(conditions.parse(cfg.conditions))
       const decision = questPlan.nextAction(quests, {
         freeSlots,
         maxAccept: Number(cfg.maxAccept) || 1,
-        types: questData.ACCEPT_TYPES,
-        categories: questData.USABLE_CATEGORIES,
-        preferCategories: questData.preferredCategories(ctx.settings),
-        skip: questData.acceptanceSkips(cfg.skipQuests),
-        meets: no => conditions.allowQuest(no, conditionTable, ctx.settings),
+        ...questData.acceptanceOptions(ctx.settings),
         // A quest is ready to collect when its counters are full *and* the player actually holds it.
         // The counters alone are not enough: poi keeps goal records for quests that were never
         // accepted, and one of them sat at 3/3 while `state` was 1 — measured, `#218`, which made this

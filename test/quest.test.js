@@ -221,6 +221,25 @@ test('the resupply category leads, because it is finished before a sortie', () =
   assert.ok(!prefs.includes(3), '演習 is never preferred — the plugin does not do exercises')
 })
 
+test('automatic acceptance covers only recurring modernization goals and respects skips', () => {
+  const { acceptanceOptions } = require('../src/quest-data')
+  const board = [[701, 4], [702, 1], [703, 2], [704, 1], [705, 2]].map(([no, type]) =>
+    ({ no, type, category: 7, state: STATE.UNSELECTED }))
+  const choices = (skipQuests, freeSlots = 6) => plan(board, {
+    ...acceptanceOptions({ quest: { skipQuests } }), freeSlots,
+  }).accept.map(q => q.no)
+  assert.deepStrictEqual(choices(''), [702, 703])
+  assert.deepStrictEqual(choices('Gd1'), [703])
+  assert.deepStrictEqual(choices('gw1 702'), [])
+  assert.deepStrictEqual(choices('', 0), [])
+  assert.deepStrictEqual(choices('', 1), [702])
+  board.push({ no: 201, type: 1, category: 2, state: STATE.UNSELECTED })
+  const options = acceptanceOptions({ modernize: { enabled: true }, sortie: { enabled: true } })
+  assert.strictEqual(nextAction(board, { ...options, freeSlots: 1 }).quest.no, 702)
+  board[1].state = STATE.IN_PROGRESS
+  assert.strictEqual(nextAction(board, { ...options, freeSlots: 1 }).quest.no, 703)
+})
+
 test('nothing is preferred when nothing is switched on', () => {
   // and an empty preference list must not filter anything out — it only reorders
   assert.deepStrictEqual(preferredCategories({}), [])

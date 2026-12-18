@@ -840,18 +840,10 @@ async function runOne(options = {}) {
     // accepted; the two reading different lists is how a manual run could take a one-shot quest.  The
     // player-stated conditions are included for the same reason — manual and automatic must not
     // disagree about whether a quest is finishable.
-    const conditions = require('./quest-conditions')
-    const conditionTable = require('./quest-requirements').merge(
-      conditions.parse(live.quest && live.quest.conditions),
-    )
     const planOptions = {
       freeSlots: questData.freeSlots(),
       maxAccept: options.maxAccept || 1,
-      types: questData.ACCEPT_TYPES,
-      categories: questData.USABLE_CATEGORIES,
-      preferCategories: questData.preferredCategories(live),
-      skip: questData.acceptanceSkips(live.quest && live.quest.skipQuests),
-      meets: no => conditions.allowQuest(no, conditionTable, live),
+      ...questData.acceptanceOptions(live),
       // the same judgement the task makes, so a manual run and an automatic one pick the same quest
       meetsCollect: quest => questData.readyToCollect(quest.no),
     }

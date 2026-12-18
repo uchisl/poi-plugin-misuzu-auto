@@ -79,6 +79,8 @@ const CATEGORY = {
  * @returns {boolean}
  */
 const USABLE_CATEGORIES = [2, 4, 5, 8, 9, 10]
+// Only these recurring modernization quests, not the entire remodel tab.
+const MODERNIZATION_QUESTS = [702, 703]
 
 /**
  * The quest categories worth accepting, given what the plugin has switched on.
@@ -98,6 +100,7 @@ const USABLE_CATEGORIES = [2, 4, 5, 8, 9, 10]
 function preferredCategories(settings) {
   const out = []
   const on = name => Boolean(settings && settings[name] && settings[name].enabled)
+  if (on('modernize')) out.push(7)
   // 補給 (5) first: the pre-sortie resupply and the dock work both happen before a sortie, so a quest
   // they complete is the cheapest one to carry
   if (on('sortie') || on('repair')) out.push(5)
@@ -127,6 +130,20 @@ function parseQuestNumbers(text, unknown = []) {
 }
 
 const ACCEPT_TYPES = [1, 2]
+
+function acceptanceOptions(settings) {
+  const cfg = settings.quest || {}
+  const conditions = require('./quest-conditions')
+  const table = require('./quest-requirements').merge(conditions.parse(cfg.conditions))
+  return {
+    types: ACCEPT_TYPES,
+    categories: USABLE_CATEGORIES,
+    extraQuestNos: MODERNIZATION_QUESTS,
+    preferCategories: preferredCategories(settings),
+    skip: acceptanceSkips(cfg.skipQuests),
+    meets: no => conditions.allowQuest(no, table, settings),
+  }
+}
 
 /** How a quest is named in logs and the panel. */
 function label(quest) {
@@ -337,6 +354,7 @@ module.exports = {
   TYPE,
   CATEGORY,
   ACCEPT_TYPES,
+  acceptanceOptions,
   USABLE_CATEGORIES,
   preferredCategories,
   parseQuestNumbers,

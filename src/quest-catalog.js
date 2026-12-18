@@ -44,6 +44,8 @@ function questNumber(token) {
   if (/^#?[1-9]\d{0,6}$/.test(token)) return Number(token.replace('#', ''))
   const code = token.toLowerCase()
   if (code === 'bd7') return 226 // Also available without quest-planner.
+  if (code === 'gd1') return 702
+  if (code === 'gw1') return 703
   const matches = item => item.code.toLowerCase() === code
   return (defaults.find(matches) || load().quests.find(matches))?.no
 }

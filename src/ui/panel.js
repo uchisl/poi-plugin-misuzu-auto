@@ -2141,7 +2141,8 @@ function QuestTab() {
   const unknownSkips = []
   const skipNumbers = questData.parseQuestNumbers(quest.skipQuests, unknownSkips)
   const decision = questPlan.nextAction(quests, {
-    skip: questData.acceptanceSkips(quest.skipQuests),
+    ...questData.acceptanceOptions(cfg),
+    meetsCollect: item => questData.readyToCollect(item.no),
     freeSlots: questData.freeSlots(),
     maxAccept: Number(quest.maxAccept) || 1,
   })
@@ -2249,7 +2250,7 @@ function QuestTab() {
         Hint,
         null,
         '任务内容与状态直接读取游戏数据，不靠截图识别；只有翻页和点击行用到固定坐标。' +
-          '优先级：先领取已完成任务的奖励，再按 日常 → 周常 → 月常 → 单次 的顺序接取。',
+          '先领取奖励，再接日常和周常。启用近代化改修时优先接取 Gd1（702）和 Gw1（703）。',
       ),
     ),
     h(

@@ -133,7 +133,8 @@ function plan(quests, options = {}) {
     // Categories the plugin can actually finish.  演習 quests are excluded here rather than in the
     // caller so a manual run and an automatic one cannot disagree: the exercise screen is never opened,
     // so accepting one only parks it in a slot until it expires.
-    .filter(quest => !categories || categories.includes(Number(quest.category)))
+    .filter(quest => !categories || categories.includes(Number(quest.category)) ||
+      options.extraQuestNos?.includes(Number(quest.no)))
     // `preferCategories` moves the categories a switched-on feature will actually be working on to
     // the front.  An expedition quest is worth a slot while expeditions run, because that is what
     // completes it; the same quest with only 出击 on would just occupy a slot.
