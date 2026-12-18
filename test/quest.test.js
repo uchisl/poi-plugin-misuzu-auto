@@ -218,7 +218,39 @@ test('the resupply category leads, because it is finished before a sortie', () =
   assert.strictEqual(prefs[0], 5, '補給 comes first')
   assert.ok(prefs.includes(4), '遠征 is there while expeditions run')
   assert.ok(prefs.includes(2), 'and 出撃 while sorties run')
-  assert.ok(!prefs.includes(3), '演習 is never preferred — the plugin does not do exercises')
+  assert.ok(!prefs.includes(3), '演習 is not preferred when practice is off')
+})
+
+test('automatic practice accepts recurring quests and prefers them when enabled', () => {
+  const { acceptanceOptions } = require('../src/quest-data')
+  const board = [[303, 1], [304, 1], [302, 2], [318, 3], [333, 4], [334, 5]]
+    .map(([no, type]) => q(no, { type, category: 3 }))
+  const choices = (skipQuests, freeSlots = 6) => plan(board, {
+    ...acceptanceOptions({ quest: { skipQuests } }), freeSlots,
+  }).accept.map(item => item.no)
+  assert.deepStrictEqual(choices(''), [303, 304, 302])
+  assert.deepStrictEqual(choices('Cd1 cw1'), [304])
+  assert.deepStrictEqual(choices('Cd2', 0), [])
+  board.push(q(201))
+  const options = acceptanceOptions({ practice: { enabled: true } })
+  assert.strictEqual(nextAction(board, { ...options, freeSlots: 1 }).quest.no, 303)
+})
+
+test('date-limited dailies keep the full board row and do not enable unrelated type 5 quests', () => {
+  const { acceptanceOptions, typeName } = require('../src/quest-data')
+  const { locate } = require('../src/quest-flow')
+  const board = [q(318, { type: 3 }), q(211, { type: 5 }), q(999, { type: 5 }),
+    q(302, { type: 2, category: 3 }), q(212, { type: 5 })]
+  const choices = skipQuests => plan(board, {
+    ...acceptanceOptions({ quest: { skipQuests } }), freeSlots: 6,
+  }).accept.map(item => item.no)
+  assert.deepStrictEqual(choices(''), [211, 212, 302])
+  assert.deepStrictEqual(choices('Bd4 bd6'), [302])
+  assert.strictEqual(typeName(board[4]), 'daily')
+  assert.deepStrictEqual(locate(board, board[4]), { tab: 'all', index: 4 })
+  board[4].type = 1
+  assert.deepStrictEqual(locate(board, board[4]), { tab: 'daily', index: 0 })
+  assert.deepStrictEqual(choices('Bd4'), [212, 302])
 })
 
 test('automatic acceptance covers only recurring modernization goals and respects skips', () => {

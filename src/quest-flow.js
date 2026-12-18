@@ -655,10 +655,9 @@ async function undoAndRelocate(wanted, pressedIndex, acceptedNo) {
   }
 
   // Where did that quest sit in the tab that was being read?  That is the row the press landed on.
-  const tab = questUi.tabForType(accepted.type)
-  const inTab = questData
-    .known()
-    .filter(item => Number(item.type) === Number(accepted.type))
+  const tab = questUi.tabForType(wanted.type)
+  const inTab = (lastList?.quests || questData.known())
+    .filter(item => tab.type == null || Number(item.type) === tab.type)
     .findIndex(item => Number(item.no) === Number(acceptedNo))
   if (inTab < 0) {
     return { ok: false, reason: `接取了 #${acceptedNo}，但在「${tab ? tab.label : accepted.type}」里算不出它的行号` }
@@ -807,11 +806,11 @@ function locate(quests, target) {
   const found = quests.find(item => Number(item.no) === Number(target.no))
   if (!found) return null
   // The tab is chosen by type; 単発 covers the one-off quests.
-  const entry = questUi.tabForType(target.type)
+  const entry = questUi.tabForType(found.type)
   const tab = entry ? entry.key : 'all'
   // The index must be the position *within that tab*: the stored list holds the whole board, so a
   // position taken from it would be pressed against a tab showing a fraction of those rows.
-  const sameTab = quests.filter(item => Number(item.type) === Number(found.type))
+  const sameTab = quests.filter(item => entry.type == null || Number(item.type) === entry.type)
   const index = sameTab.findIndex(item => Number(item.no) === Number(target.no))
   return { tab, index: index < 0 ? 0 : index }
 }
@@ -882,11 +881,11 @@ async function runOne(options = {}) {
           break
         }
         currentTab = spot.tab
-        const others = board.filter(item => Number(item.type) !== Number(decision.quest.type))
+        const others = spot.tab === 'all' ? [] : board.filter(item => Number(item.type) !== Number(decision.quest.type))
         board = others.concat(tabRead.quests)
       }
       const local = board
-        .filter(item => Number(item.type) === Number(decision.quest.type))
+        .filter(item => spot.tab === 'all' || Number(item.type) === Number(decision.quest.type))
         .findIndex(item => Number(item.no) === Number(decision.quest.no))
       if (local < 0) {
         log.warn(`重新定位后找不到 ${questData.label(decision.quest)}`)

@@ -43,6 +43,11 @@ function orderTokens(value) {
 function questNumber(token) {
   if (/^#?[1-9]\d{0,6}$/.test(token)) return Number(token.replace('#', ''))
   const code = token.toLowerCase()
+  if (code === 'bd4') return 211
+  if (code === 'bd6') return 212
+  if (code === 'cd1') return 303
+  if (code === 'cd2') return 304
+  if (code === 'cw1') return 302
   if (code === 'bd7') return 226 // Also available without quest-planner.
   if (code === 'gd1') return 702
   if (code === 'gw1') return 703

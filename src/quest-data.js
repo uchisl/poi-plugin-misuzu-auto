@@ -13,8 +13,8 @@
  *
  *   api_state          1 = not accepted, 2 = in progress, 3 = completed
  *   api_progress_flag  0 = under 50%, 1 = 50%+, 2 = 80%+
- *   api_category       1 編成, 2 出撃, 3 遠征, 4 補給, 5 工廠, 6 改修, 7 改装, 8–10 出撃系, 11 改修系
- *   api_type           1 daily, 2 weekly, 3 monthly, 4 quarterly?, 5 yearly, 6 other
+ *   api_category       1 編成, 2 出撃, 3 演習, 4 遠征, 5 補給, 6 工廠, 7 改装, 8–10 出撃系, 11 改修系
+ *   api_type           1 daily, 2 weekly, 3 monthly, 4 once, 5 includes Bd4/Bd6, 6 other
  *
  * `api_state` 4 ("completed and rewarded") does not exist as a distinct value in this
  * client's model: a quest that has been collected is simply no longer in the list.  So a
@@ -69,8 +69,7 @@ const CATEGORY = {
 /**
  * Categories this plugin can actually finish.
  *
- * 演習 (3) is reserved for the exercise module. The general quest queue does
- * not accept exercise quests on its own.
+ * The general queue may accept recurring exercise quests in either practice mode.
  *
  * 編成 (1) is excluded for the same reason: the composition flow serves expedition requirements, not
  * the composition quests.
@@ -78,7 +77,7 @@ const CATEGORY = {
  * @param {number} category
  * @returns {boolean}
  */
-const USABLE_CATEGORIES = [2, 4, 5, 8, 9, 10]
+const USABLE_CATEGORIES = [2, 3, 4, 5, 8, 9, 10]
 // Only these recurring modernization quests, not the entire remodel tab.
 const MODERNIZATION_QUESTS = [702, 703]
 
@@ -101,6 +100,7 @@ function preferredCategories(settings) {
   const out = []
   const on = name => Boolean(settings && settings[name] && settings[name].enabled)
   if (on('modernize')) out.push(7)
+  if (on('practice')) out.push(3)
   // 補給 (5) first: the pre-sortie resupply and the dock work both happen before a sortie, so a quest
   // they complete is the cheapest one to carry
   if (on('sortie') || on('repair')) out.push(5)
@@ -145,6 +145,14 @@ function acceptanceOptions(settings) {
   }
 }
 
+// Date-limited dailies share type 5 with unrelated quests. The server decides
+// when they appear. Preserve the raw type for tab navigation.
+function periodType(quest) {
+  const type = Number(quest?.type ?? quest?.api_type)
+  const no = Number(quest?.no ?? quest?.api_no)
+  return type === 5 && (no === 211 || no === 212) ? 1 : type
+}
+
 /** How a quest is named in logs and the panel. */
 function label(quest) {
   if (!quest) return '(未知任务)'
@@ -154,7 +162,7 @@ function label(quest) {
 }
 
 function typeName(quest) {
-  const raw = Number(quest && (quest.type != null ? quest.type : quest.api_type))
+  const raw = periodType(quest)
   return TYPE[raw] || `type${raw || 0}`
 }
 
@@ -362,6 +370,7 @@ module.exports = {
   deferAcceptance: no => deferred.add(Number(no)),
   label,
   typeName,
+  periodType,
   categoryName,
   normalise,
   remember,

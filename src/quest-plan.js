@@ -22,7 +22,7 @@
  * until it can, which is what a player does too.
  */
 
-const { STATE } = require('./quest-data')
+const { STATE, periodType } = require('./quest-data')
 
 /** Sort weight for `api_type`: smaller runs first. */
 const TYPE_ORDER = {
@@ -43,7 +43,7 @@ const CATEGORY_ORDER = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
  * @returns {number} negative when `a` should be handled before `b`
  */
 function compare(a, b) {
-  const byType = (TYPE_ORDER[a.type] ?? 9) - (TYPE_ORDER[b.type] ?? 9)
+  const byType = (TYPE_ORDER[periodType(a)] ?? 9) - (TYPE_ORDER[periodType(b)] ?? 9)
   if (byType !== 0) return byType
   const ai = CATEGORY_ORDER.indexOf(a.category)
   const bi = CATEGORY_ORDER.indexOf(b.category)
@@ -129,10 +129,7 @@ function plan(quests, options = {}) {
     // `types` restricts acceptance by api_type.  The player's rule: accept the daily and weekly
     // quests, never the one-shot ones.  One-shot quests are a fixed list the player works through by
     // hand; accepting them automatically just fills the six slots with quests nothing here finishes.
-    .filter(quest => !types || types.includes(Number(quest.type)))
-    // Categories the plugin can actually finish.  演習 quests are excluded here rather than in the
-    // caller so a manual run and an automatic one cannot disagree: the exercise screen is never opened,
-    // so accepting one only parks it in a slot until it expires.
+    .filter(quest => !types || types.includes(periodType(quest)))
     .filter(quest => !categories || categories.includes(Number(quest.category)) ||
       options.extraQuestNos?.includes(Number(quest.no)))
     // `preferCategories` moves the categories a switched-on feature will actually be working on to
