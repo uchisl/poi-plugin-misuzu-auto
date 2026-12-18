@@ -573,6 +573,47 @@ async function main() {
     assert(!result.ok && result.reason.includes('分配已变化'), result.reason)
     assert(!clicks.some(c => c.source === '确认跨船拆装'))
   })
+  function setupSwap() {
+    setupDonor()
+    mockFleets = [{ api_id: 2, api_ship: [10] }]
+    screen = 'remodel'
+    mockDocks = []
+    delete mockShips[88]
+    mockShips[10].api_slot = [902, 903, 904]
+    mockShips[10].api_slot_ex = 906
+    mockEquips[905] = { api_id: 905, api_slotitem_id: 2 }
+    mockEquips[906] = { api_id: 906, api_slotitem_id: 2 }
+    mockAnchors['remodel.equipRemove'] = { gx: 600, gy: 220 }
+    const filter = require('../src/game-filter')
+    let slots
+    filter.beginForApply = async (_, __, allocated) => { slots = allocated[0]; return true }
+    filter.status = async () => {
+      const slotIndex = Number(clicks.at(-1).source.match(/第 (\d+) 装备槽/)[1]) - 1
+      return { ok: true, equipMeta: { memShipId: 10, slotIndex, shown: 1, instanceId: slots[slotIndex].instanceId } }
+    }
+  }
+  await test('replace the source first for a same-ship dependency chain', async () => {
+    setupSwap()
+    for (const [k, id] of [[1, 905], [0, 903], [2, 902]]) {
+      responses.push(() => { mockShips[10].api_slot[k] = id })
+    }
+    const result = await chainEquip([75, 2, 68])
+    assert(result.ok, result.reason)
+    assert.deepStrictEqual(mockShips[10].api_slot, [903, 905, 902])
+    assert.strictEqual(mockShips[10].api_slot_ex, 906)
+    assert(!clicks.some(c => /卸下|跨船拆装/.test(c.source)))
+  })
+  await test('break a two-slot cycle and restore the compacted third slot', async () => {
+    setupSwap()
+    delete mockEquips[905]
+    for (const row of [[902, 904, -1], [903, 904, -1], [903, 902, -1], [903, 902, 904]]) {
+      responses.push(() => { mockShips[10].api_slot = row })
+    }
+    const result = await chainEquip([75, 68, 2])
+    assert(result.ok, result.reason)
+    assert.strictEqual(clicks.filter(c => /卸下/.test(c.source)).length, 1)
+    assert.deepStrictEqual(mockShips[10].api_slot, [903, 902, 904])
+  })
   console.log(`\n${passed} tests passed`)
 }
 

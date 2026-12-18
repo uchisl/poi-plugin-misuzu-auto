@@ -377,7 +377,7 @@ function normalSlotContains(shipId, instanceId) {
  * Removing an earlier slot in KanColle compacts later slots upward; removing bottom-to-top
  * avoids shifting subsequent targets, and keeps slot indices aligned.
  */
-function orderedStepSlots(slots) {
+function orderedStepSlots(slots, shipId) {
   const removes = []
   const equips = []
   const expansion = []
@@ -389,7 +389,34 @@ function orderedStepSlots(slots) {
   }
   removes.sort((a, b) => b.slot - a.slot)
   equips.sort((a, b) => a.slot - b.slot)
-  return [...removes, ...equips, ...expansion]
+  const ordinary = slots.filter(p => p && p.slot !== 6)
+  const current = ordinary.map(p => readShipSlot(shipId, p.slot)?.instanceId || 0)
+  if (!equips.some(p => current.includes(p.instanceId))) return [...removes, ...equips, ...expansion]
+
+  // Release equipment by replacing its source first. A direct swap has no free
+  // source, so remove one item and account for the game's left compaction.
+  const actions = []
+  const release = slot => {
+    actions.push({ slot, action: 'remove', expected: current[slot] })
+    current.splice(slot, 1)
+    current.push(0)
+  }
+  for (const p of removes) if (current[p.slot]) release(p.slot)
+  for (let i = 0; i < ordinary.length * 3; i++) {
+    const pending = ordinary.filter(p => p.instanceId && p.instanceId !== current[p.slot])
+    if (!pending.length) return [...actions, ...expansion]
+    const empty = current.indexOf(0)
+    const next = pending.find(p => !current.includes(p.instanceId) && (empty < 0 || p.slot <= empty))
+    if (next) {
+      actions.push({ ...next, action: 'equip' })
+      current[next.slot] = next.instanceId
+    } else {
+      const source = Math.max(...pending.map(p => current.indexOf(p.instanceId)))
+      if (source < 0) break
+      release(source)
+    }
+  }
+  throw new Error('无法安全安排同舰装备换位')
 }
 
 async function waitForSlotChange(shipId, slotIndex, previousInstanceId, timeoutMs = 8000) {
@@ -456,6 +483,8 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
   const previousInstanceId = current ? current.instanceId : 0
 
   if (slotPlan.action === 'remove') {
+    if (slotPlan.expected && previousInstanceId !== slotPlan.expected)
+      return { ok: false, reason: '同舰换位前装备已变化，停止卸下' }
     if (!previousInstanceId) return { ok: true, skipped: true }
     if (!caps.canRemove) {
       if (options.ignoreEmptyWithoutRemove) {
@@ -483,7 +512,8 @@ async function equipOneSlot(ship, slotPlan, caps, options = {}) {
     return { ok: true }
   }
 
-  if (current && current.masterId === slotPlan.masterId) {
+  if (current && current.masterId === slotPlan.masterId &&
+      (!options.useFilter || current.instanceId === slotPlan.instanceId)) {
     return { ok: true, already: true }
   }
 
@@ -830,7 +860,7 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
         }
       }
 
-      for (const slotPlan of orderedStepSlots(step.slots)) {
+      for (const slotPlan of orderedStepSlots(step.slots, ship.id)) {
         if (slotPlan.action === 'keep' || slotPlan.action === 'missing') continue
         // eslint-disable-next-line no-await-in-loop
         // `useFilter` is decided here, not by the caller: the plan was pushed above and the slot
