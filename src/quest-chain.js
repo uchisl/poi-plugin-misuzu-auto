@@ -61,18 +61,19 @@ function liveServices() {
           throw new Error('旧版空母配装需重新复验')
         }
         if (plan.tactics?.map !== q.map) throw new Error('海域与缓存战术不符')
-        const sailing = require('./formation-flow').sailingShipIds()
-        const docked = domain.dockedShipIds()
-        for (const id of plan.ships) {
-          if (sailing.has(id)) throw new Error('舰娘正在远征')
-          if (docked.has(id)) throw new Error('舰娘正在入渠')
-          if (!(ships[id].api_nowhp > 0)) throw new Error('舰娘耐久异常')
-        }
-        const preview = require('./remodel-flow').previewLoadout(1, plan.ships, plan.equips, { repairUniqueHolders: true })
-        if (preview.plan.missingCount) throw new Error(preview.plan.warnings.join('；'))
-        if (preview.donors.size && preview.donors.size > (Number(poi.getResourceMap()['桶']) || 0)) {
-          throw new Error('取用唯一装备所需的高速修复桶不足')
-        }
+      }
+      // The port may have changed during optimization. Check before caching or rebuilding the fleet.
+      const sailing = require('./formation-flow').sailingShipIds()
+      const docked = domain.dockedShipIds()
+      for (const id of plan.ships) {
+        if (sailing.has(id)) throw new Error('舰娘正在远征')
+        if (docked.has(id)) throw new Error('舰娘正在入渠')
+        if (!(ships[id].api_nowhp > 0)) throw new Error('舰娘耐久异常')
+      }
+      const preview = require('./remodel-flow').previewLoadout(1, plan.ships, plan.equips, { repairUniqueHolders: true })
+      if (preview.plan.missingCount) throw new Error(preview.plan.warnings.join('；'))
+      if (preview.donors.size && preview.donors.size > (Number(poi.getResourceMap()['桶']) || 0)) {
+        throw new Error('取用唯一装备所需的高速修复桶不足')
       }
     },
   }

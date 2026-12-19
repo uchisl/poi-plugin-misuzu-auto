@@ -6,6 +6,10 @@ const path = require('path')
 const fs = require('fs')
 const cli = process.argv[2]
 process.argv.splice(1, 1)
+// Scope the equipment policy to this quest CLI child, including carrier refinement.
+const loader = require(path.join(path.dirname(cli), 'data', 'portLoader'))
+const loadPort = loader.loadPort
+loader.loadPort = (...args) => require('./quest-inventory').forQuest(loadPort(...args))
 const bridge = require(path.join(path.dirname(cli), 'planBridge'))
 const build = bridge.buildPlanFromOptItem
 bridge.buildPlanFromOptItem = function (map, item, options) {
