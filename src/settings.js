@@ -14,6 +14,8 @@ const { log } = require('./log')
  * behaviour on every start.
  */
 const OBSOLETE_KEYS = [
+  'safety.minDelay', 'safety.maxDelay', 'expedition.autoResupply',
+  'coords.testX', 'coords.testY',
   'dryRun',
   'safety.clickJitter',
   'safety.jitter',
@@ -85,8 +87,6 @@ const DEFAULTS = {
     days: [0, 1, 2, 3, 4, 5, 6],
   },
   safety: {
-    minDelay: 900,
-    maxDelay: 2200,
     /**
      * Half-width, in game pixels, of the square a click is aimed inside.  The offset is
      * centre-biased, so most clicks land near the middle of the control and a few stray
@@ -112,7 +112,6 @@ const DEFAULTS = {
     /** deck ids (2..4) that the plugin may use */
     fleets: [2, 3, 4],
     autoRecall: true,
-    autoResupply: true,
     autoRedispatch: true,
     /** comma separated expedition ids the player has unlocked; empty = all */
     allowed: '',

@@ -372,7 +372,7 @@ function SparkleStatus({ expedition }) {
     h(
       Hint,
       null,
-      '刷闪需要改编成，而游戏没有编队接口：请用一次「1-1 刷闪宏」并让它包含换船，或手动换好后让插件重复执行。每打一次都会重读士气，闪了就自动换下一位。',
+      '刷闪时会自动调整编队，将目标放在旗舰位。每次返回母港后重新检查士气。',
     ),
   )
 }
@@ -511,13 +511,7 @@ function ExpeditionTab() {
             Row,
             { label: '自动回收' },
             h(Switch, { checked: expedition.autoRecall, onChange: value => patch('expedition.autoRecall', value) }),
-            h('span', { style: { color: C.dim, fontSize: 11 } }, '舰队归港后自动回收'),
-          ),
-          h(
-            Row,
-            { label: '自动补给' },
-            h(Switch, { checked: expedition.autoResupply, onChange: value => patch('expedition.autoResupply', value) }),
-            h('span', { style: { color: C.dim, fontSize: 11 } }, '派遣前补给不足的舰队'),
+            h('span', { style: { color: C.dim, fontSize: 11 } }, '归港后收取报告'),
           ),
           h(
             Row,
@@ -534,13 +528,13 @@ function ExpeditionTab() {
             h(
               'span',
               { style: { color: C.dim, fontSize: 11 } },
-              '编成不满足远征要求时自动生成编队方案',
+              '按远征条件选船和配装',
             ),
           ),
           h(
             Hint,
             null,
-            '编队时自动装大发动艇/特大発動艇（撑到 20% 上限），其余槽位一律用低级船补位。',
+            '派遣时若游戏提示补给，插件会先补给再出发。',
           ),
           h(ExpeditionReadiness, { expedition }),
           h(
@@ -575,7 +569,7 @@ function ExpeditionTab() {
             ? h(
                 Hint,
                 null,
-                '自动编队会按远征要求挑船、配桶/大发并写进舰队；若已校准「改装」锚点（remodel.*），也会自动在改装界面装上对应装备。',
+                '自动换装需要改装锚点。若提示缺失，请到「设置 → 打开画面校准」补齐。',
               )
             : null,
         ),
@@ -636,7 +630,7 @@ function ExpeditionTab() {
                   h('input', {
                     type: 'checkbox',
                     checked: row.greatSuccess,
-                    title: '按大成功率要求配桶与校验',
+                    title: '按大成功条件配备并检查运输桶',
                     onChange: event => setGreatSuccess(row.deckId, event.target.checked),
                   }),
               },
@@ -648,7 +642,7 @@ function ExpeditionTab() {
           h(
             Hint,
             null,
-            '勾选「参与」才会自动派遣；「大成功」勾选后按大成功条件（桶数量/带桶舰数）校验并配桶。',
+            '只有勾选「参与」的舰队才会自动派遣。「大成功」会额外检查运输桶数量和携带舰数。',
           ),
         ),
       ),
@@ -961,14 +955,14 @@ function SparkleTab({ status }) {
       ),
       h(
         Row,
-        { label: '目标士气' },
+        { label: '手动目标士气' },
         h(NumberField, { value: Number(spark.moraleTarget) || 50, min: 50, max: 100, onChange: value => patch('sparkle.moraleTarget', value) }),
-        h('span', { style: { color: C.dim, fontSize: 11 } }, '50 = 闪；刷到 85 更耐久'),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, '自动刷闪按士气 50 判断是否有闪'),
       ),
       h(
         Hint,
         null,
-        '刷闪固定打 1-1，两个点全打完。只有旗舰能涨士气（每轮约 +13），僚舰会掉士气，所以一艘一艘刷：目标放旗舰位，后面编入低等级驱逐舰吸收伤害。士气 40 以下不能刷（出击只会更疲劳，自然回复每 3 分钟 +3，上限 49）。',
+        '自动调整编队，将目标放在旗舰位出击 1-1。士气低于 40 的舰娘先等待恢复。',
       ),
     ),
     h(
@@ -1021,7 +1015,7 @@ function SparkleTab({ status }) {
             h(
               'div',
               { style: { fontSize: 11, color: C.dim, marginTop: 6 } },
-              '★ = 旗舰（每轮 +13 士气）· 士气 40 以上才能刷 · 低于 40 出击只会更疲劳，自然回复每 3 分钟 +3（上限 49）',
+              '★ 表示旗舰。预计次数按士气 50 计算，实际次数取决于每场战果。',
             ),
           )
         : h(Hint, null, `读不到第 ${deckId} 舰队的舰娘`),
@@ -1038,10 +1032,10 @@ function SparkleTab({ status }) {
             intent: 'primary',
             small: true,
             disabled: busy || taiha.length > 0,
-            title: taiha.length > 0 ? '舰队有大破，不能刷闪' : '实际出去刷一轮',
+            title: taiha.length > 0 ? '舰队有大破，不能刷闪' : '按手动目标士气和次数上限出击',
             onClick: runOnce,
           },
-          busy ? '刷闪中…' : '刷到目标为止',
+          busy ? '刷闪中…' : '开始手动刷闪',
         ),
         h('span', { style: { fontSize: 11, color: C.dim } }, '会真的出击 1-1，请确认舰队状态'),
       ),
@@ -1059,8 +1053,7 @@ function SparkleTab({ status }) {
       h(
         Hint,
         null,
-        '刷闪独立运行，也可以被远征流程调用：开启「远征 → 刷闪」后，远征前会自动把需要的舰娘刷到有闪。' +
-          '两者共用同一套 1-1 流程，所以大破保护完全一致。',
+        '远征前刷闪请在「远征」页开启「自动刷闪」，无需同时启用本页。',
       ),
     ),
   )
@@ -1202,7 +1195,6 @@ function SortieTab({ status }) {
   const hpFromBattle = ships.some(ship => ship.fromBattle)
   const minCond = ships.length ? Math.min(...ships.map(ship => ship.cond)) : 0
 
-  const mapNames = ['1-1', '1-2', '1-3', '1-4', '1-5', '1-6', '2-1', '2-2', '2-3']
   const formationNames = ['単縦陣', '複縦陣', '輪形陣', '梯形陣', '単横陣']
 
   /**
@@ -1328,7 +1320,7 @@ function SortieTab({ status }) {
   }
 
   // Live fuel/ammo for the deck that would sortie, so the toggle can say whether it will act.
-  const supplyState = require('../resupply-flow').needsSupply(Number(sortie.fleet) || 1)
+  const supplyState = require('../resupply-flow').needsSupply(shownDeck)
 
   const layoutReady = sortieLayout.ready()
   const missing = sortieLayout.missing()
@@ -1574,16 +1566,7 @@ function SortieTab({ status }) {
       h(
         Hint,
         null,
-        '按列表顺序尝试，第一条能出击的就出发（先补桶修好，再看士气）。同一支舰队可以加多条不同方案。',
-      ),
-      h(
-        Row,
-        { label: '阵型' },
-        h(Select, {
-          value: String(Number(sortie.formation) || 1),
-          options: formationNames.map((name, index) => ({ value: String(index + 1), label: `${index + 1}. ${name}` })),
-          onChange: value => patch('sortie.formation', Number(value)),
-        }),
+        '按列表顺序尝试，第一条能出击的就出发（先按修理设置处理，再检查士气）。同一支舰队可以加多条不同方案。',
       ),
       h(
         Row,
@@ -1706,7 +1689,7 @@ function SortieTab({ status }) {
           { style: { color: C.dim, fontSize: 11 } },
           (Number(sortie.retreatAfterNode) || 0) > 0
             ? `打完第 ${Number(sortie.retreatAfterNode)} 场就撤退回港（0 = 不撤退）`
-            : '0 = 一直打到该图的结局',
+            : '0 = 不按战斗场次提前撤退',
         ),
       ),
       h(
@@ -1751,7 +1734,7 @@ function SortieTab({ status }) {
           checked: (cfg.safety || {}).guardTaiha !== false,
           onChange: value => patch('safety.guardTaiha', value),
         }),
-        h('span', { style: { color: C.dim, fontSize: 11 } }, '关闭后大破也会继续进击——这是唯一会沉船的开关'),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, '关闭后普通周回可能在大破时继续进击，有沉船风险。'),
       ),
       h(
         Row,
@@ -1763,9 +1746,9 @@ function SortieTab({ status }) {
         h(
           'span',
           { style: { color: C.dim, fontSize: 11 } },
-          '油 ' + Math.round(Number(supplyState.fuelRatio) * 100) + '% · 弹 ' +
+          '第 ' + shownDeck + ' 舰队 · 油 ' + Math.round(Number(supplyState.fuelRatio) * 100) + '% · 弹 ' +
             Math.round(Number(supplyState.ammoRatio) * 100) + '%' +
-            (supplyState.needs ? ' · 出击前会补给' : ' · 已满'),
+            (!supplyState.needs ? ' · 已满' : sortie.autoResupply === false ? ' · 自动补给已关闭' : ' · 出击前补给'),
         ),
       ),
     ),
@@ -1775,7 +1758,7 @@ function SortieTab({ status }) {
       h(
         Hint,
         null,
-        '保存当前出击页的全部参数（海域、地图、舰队、轮换、阵型、逐点设置、分歧、捞船目标等）为一个方案，' +
+        '保存当前出击页的全部参数（海域、地图、舰队、轮换、逐点设置、分歧、捞船目标等）为一个方案，' +
           '一键载入即可切换配置。导出为 .json 文件可备份或分享，导入时同名方案自动加 (2) 后缀。',
       ),
       h(
@@ -1883,8 +1866,7 @@ function SortieTab({ status }) {
       h(
         Hint,
         null,
-        '每个战斗节点单独选择阵型、是否进夜战和是否拉烟。勾选拉烟时，插件会先点阵型界面上的' +
-          '拉烟按钮（645,520）再点阵型；夜战和拉烟默认都不勾选，要不要用由地图决定。',
+        '按本次出击的战斗顺序设置阵型、夜战和拉烟。勾选拉烟后，插件会在选择阵型前尝试使用烟幕。',
       ),
       h('table', { style: { width: '100%', fontSize: 12, borderCollapse: 'collapse', marginTop: 6 } },
         h(
@@ -2001,14 +1983,14 @@ function SortieTab({ status }) {
             h(
               'div',
               { style: { color: taiha.length ? C.red : C.green, marginTop: 4 } },
-              taiha.length ? `⚠ 大破：${taiha.map(ship => ship.name).join('、')} —— 不会出击` : '✓ 没有大破舰，可以出击',
+              taiha.length ? `⚠ 大破：${taiha.map(ship => ship.name).join('、')} —— 不会出击` : '当前舰队无大破舰',
             ),
           )
         : h(Hint, null, `读不到第 ${shownDeck} 舰队的舰娘`),
     ),
     h(
       Section,
-      { title: '坐标状态' },
+      { title: '手动出击' },
       layoutReady
         ? h(Badge, { color: C.green }, '出击坐标已就绪')
         : h(Badge, { color: C.red }, `缺少坐标：${missing.join('、')}`),
@@ -2021,7 +2003,7 @@ function SortieTab({ status }) {
             intent: 'primary',
             small: true,
             disabled: busy || !layoutReady || taiha.length > 0,
-            title: taiha.length > 0 ? '舰队有大破，不能出击' : !layoutReady ? '坐标未测量完' : '实际出击一次，用于验证坐标',
+            title: taiha.length > 0 ? '舰队有大破，不能出击' : !layoutReady ? '坐标未测量完' : '按当前设置出击一次',
             onClick: runOnce,
           },
           busy ? '出击中…' : '出击一次',
@@ -2035,8 +2017,7 @@ function SortieTab({ status }) {
       h(
         Hint,
         null,
-        '大破（耐久 ≤ 25%）时引擎拒绝出击；战斗后检测到大破会立刻点「撤退」回港，绝不会点「進撃」。' +
-          '士气不足时也不出击。出击过程中如果游戏没有按预期响应，流程会中止而不是继续乱点。',
+        '大破线为耐久 25% 及以下。普通周回按「大破立即撤退」设置决定是否撤退，连续任务和空闲任务始终开启大破保护。',
       ),
     ),
   )
@@ -2103,7 +2084,13 @@ function QuestChain() {
         let text
         try {
           const steps = catalog.stages(q)
-          text = steps.map(t => t.map + ' ' + t.rank + '×' + (t.count || (t.no === 249 ? 1 : 3))).join(' → ') || (q.raw?.category === 'composition' ? '自动编成' : '仅接取和检查领奖')
+          text = steps.map(t => {
+            if (t.code === 'Bw1') return t.map + ' · 以任务栏进度为准'
+            const index = t.args?.indexOf('--target-stype') ?? -1
+            const target = index < 0 ? null : { AP: '补给舰', SS: '潜水艇', CV: '空母' }[t.args[index + 1]]
+            const goal = target ? '击沉' + target : t.rank
+            return t.map + ' ' + goal + '×' + (t.count || (t.no === 249 ? 1 : 3))
+          }).join(' → ') || (q.raw?.category === 'composition' ? '自动编成' : '仅接取和检查领奖')
         } catch (err) { text = '跳过 · ' + err.message }
         return h('div', { key: q.no, style: { padding: '3px 0', color: i === chain.index ? C.text : C.muted } },
           (i === chain.index ? '▶ ' : '') + (i + 1) + '. ' + q.code + ' ' + q.title + ' · ' + text +
@@ -2122,7 +2109,7 @@ function QuestChain() {
         },
       }, '清空缓存')),
     h(Hint, null, '阵型和夜战按 brainoff 的实际地图节点执行，能动分歧沿用出击页设置。'),
-    h(Hint, null, '更换第一舰队装备，补强增设只换已开孔的槽位。运行时暂停普通周回、刷闪、特殊出击、开发建造日常和通用接领。'),
+    h(Hint, null, '更换第一舰队装备，补强增设只换已开孔的槽位。运行时暂停普通周回、刷闪、特殊出击、演习、近代化改修、开发建造日常和通用接领。'),
     chain.status && h('div', { style: { marginTop: 6 } }, chain.status),
     h('div', { style: { maxHeight: 110, overflowY: 'auto', color: '#e4a34b' } },
       chain.notices.map((text, i) => h('div', { key: i }, '⚠ ' + text))),
@@ -2140,7 +2127,7 @@ function IdleQuestSettings({ quest, patch, skipNumbers }) {
   return h('div', null,
     h(Row, { label: '空闲出击' },
       h(Switch, { checked: Boolean(quest.idleSortie), onChange: value => patch('quest.idleSortie', value) }),
-      h(Hint, null, '普通出击停止后才执行，沿用下方跳过名单。')),
+      h(Hint, null, '需开启总开关和自动任务。普通出击、连续任务、开发建造日常、特殊出击和刷闪都关闭后才执行。')),
     h(Row, { label: '作战地图' },
       h(Select, { value: row.code, width: 230, onChange: choose,
         options: routes.map(r => ({ value: r.code, label: r.code + ' ' + r.title + ' · ' + display(mapOf(r)) +
@@ -2190,8 +2177,17 @@ function QuestTab() {
     try {
       const questFlow = require('../quest-flow')
       const result = await questFlow.runOne({ maxAccept: Number(quest.maxAccept) || 1, manual: true })
-      if (result.ok) log.info(`[手动任务] ${result.action === 'none' ? '没有可处理的任务' : `已${result.action === 'claim' ? '领取' : '接取'} ${questData.label(result.quest)}`}`)
-      else log.warn(`[手动任务] 失败：${result.reason}`)
+      if (!result.ok) log.warn(`[手动任务] 失败：${result.reason}`)
+      else if (result.action === 'none') log.info('[手动任务] 没有可处理的任务')
+      else {
+        const rows = result.results || []
+        const claims = rows.filter(row => row.ok && row.action === 'claim').length
+        const accepts = rows.filter(row => row.ok && row.action === 'accept').length
+        log.info(`[手动任务] 领奖 ${claims} 项，接取 ${accepts} 项`)
+        for (const row of rows) {
+          if (!row.ok) log.warn(`[手动任务] ${questData.label(row.quest)}：${row.reason}`)
+        }
+      }
     } catch (err) {
       log.error(`[手动任务] 出错：${err && err.message}`)
     } finally {
@@ -2236,7 +2232,7 @@ function QuestTab() {
           width: 220,
           onChange: value => patch('quest.skipQuests', value),
         }),
-        h(Hint, null, skipNumbers.length ? '不自动接取：' + skipNumbers.join('、') : '不自动接取指定任务'),
+        h(Hint, null, skipNumbers.length ? '跳过接取和空闲出击：' + skipNumbers.join('、') : '指定任务会跳过自动接取和空闲出击'),
         unknownSkips.length > 0 && h(Hint, null, '未识别，请核对代号或改用任务号：' + unknownSkips.join('、')),
       ),
       h(
@@ -2259,7 +2255,7 @@ function QuestTab() {
             intent: 'primary',
             small: true,
             disabled: busy || !decision,
-            title: decision ? '立刻处理一个任务（领奖优先）' : '当前没有可处理的任务',
+            title: decision ? '按当前设置批量处理任务，优先领奖' : '当前没有可处理的任务',
             onClick: runOnce,
           },
           busy ? '执行中…' : '立即处理一次',
@@ -2281,7 +2277,7 @@ function QuestTab() {
       h(
         Hint,
         null,
-        '任务内容与状态直接读取游戏数据，不靠截图识别；只有翻页和点击行用到固定坐标。' +
+        '北京时间每天 04:00 后首次空闲时重新读取任务列表。' +
           '先领奖，再接日常和周常，包括演习任务及当天出现的 Bd4、Bd6。启用演习或近代化改修时优先接取对应任务。',
       ),
     ),
@@ -2770,7 +2766,7 @@ function FleetTab() {
                 disabled: !draft.some(n => Number(n) > 0) || applying,
                 title: !draft.some(n => Number(n) > 0)
                   ? '配队是空的'
-                  : '把左侧舰娘与装备应用到游戏内的这支舰队（装备需先在设置里校准改装锚点）',
+                  : '将左侧编队和装备应用到游戏',
                 onClick: applyToGame,
               },
               applying ? '应用中…' : '一键应用配队',
@@ -2780,7 +2776,7 @@ function FleetTab() {
               {
                 small: true,
                 disabled: !draft.some(n => Number(n) > 0) || applying,
-                title: '只按左侧装备格自动去「改装」界面换装（需先校准 remodel.* 锚点）',
+                title: '只更换装备，保留当前编队',
                 onClick: applyEquipsOnly,
               },
               '只换装备',
@@ -2926,7 +2922,7 @@ function FleetTab() {
           h(
             Hint,
             null,
-            '点击「一键应用配队」会自动编入舰娘；若在「设置 → 打开画面校准」校准了改装（remodel.*）锚点，也会自动完成换装。点「只换装备」可单独同步装备。两种操作都会对需要换装的入渠舰娘使用高速修复桶，确认出渠后再换装。',
+            '「一键应用配队」同步舰娘和装备。「只换装备」保留当前编队。两种操作都会对需要换装的入渠舰娘使用高速修复桶。若提示缺少锚点，请到「设置 → 打开画面校准」补齐。',
           ),
         ),
       ),
@@ -3196,11 +3192,11 @@ function ExpeditionReadiness() {
             { style: { display: 'flex', gap: 10, alignItems: 'stretch', flexWrap: 'wrap' } },
             plans.map(item => h(PlanCard, { key: item.deckId, item })),
           )
-        : h(Hint, null, '先在「舰队 → 远征分配」里给舰队指定远征'),
+        : h(Hint, null, '请在「远征」页勾选参与舰队并指定远征'),
       h(
         Hint,
         null,
-        '开启「自动编队」后插件会自动在「編成」挑船；校准改装（remodel.*）锚点后也会自动在「改装」装上桶与大发。大发按 kcwiki 公式：基础补正上限 20%、特大发特效最高 6%、改修最高 2%。',
+        '开启「自动编队」后按远征条件选船，并根据配装方案更换运输桶和大发。',
       ),
     ),
   )
@@ -3611,24 +3607,24 @@ function LogTab() {
 function SettingsTab({ status, onOpenTab = () => {} }) {
   const { cfg, patch } = useSettings()
   const [measure, setMeasure] = React.useState(null)
-  const [exported, setExported] = React.useState('')
+  const [showExport, setShowExport] = React.useState(false)
+
+  const copySettings = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(cfg, null, 2))
+      log.info('配置已复制')
+    } catch {
+      log.warn('复制失败，请展开 JSON 预览手动复制')
+    }
+  }
 
   const doMeasure = async () => {
     try {
       const result = await bridge.status()
       setMeasure(result)
-      log.info(`游戏区域：${JSON.stringify(result.rect || null)}`)
+      if (result.ok && result.rect) log.info(`游戏区域：${result.rect.width} × ${result.rect.height}`)
     } catch (err) {
       setMeasure({ ok: false, reason: err.message })
-    }
-  }
-
-  const testClick = async () => {
-    try {
-      const point = await bridge.clickGame(Number(cfg.coords.testX || 600), Number(cfg.coords.testY || 360))
-      log.info(`测试点击已发送 → 视口 (${point.x}, ${point.y})`)
-    } catch (err) {
-      log.error(`测试点击失败：${err && err.message}`)
     }
   }
 
@@ -3637,20 +3633,12 @@ function SettingsTab({ status, onOpenTab = () => {} }) {
     null,
     h(
       Section,
-      { title: '安全' },
-      h(
-        Row,
-        { label: '操作间隔' },
-        h(NumberField, { value: cfg.safety.minDelay, min: 200, max: 10000, step: 100, onChange: value => patch('safety.minDelay', value) }),
-        '~',
-        h(NumberField, { value: cfg.safety.maxDelay, min: 200, max: 20000, step: 100, onChange: value => patch('safety.maxDelay', value) }),
-        h('span', { style: { color: C.dim, fontSize: 11 } }, '毫秒，随机延迟'),
-      ),
+      { title: '失败处理' },
       h(
         Row,
         { label: '错误冷却' },
-        h(NumberField, { value: cfg.safety.errorBackoff, min: 5000, max: 600000, step: 5000, onChange: value => patch('safety.errorBackoff', value) }),
-        h('span', { style: { color: C.dim, fontSize: 11 } }, '毫秒'),
+        h(NumberField, { value: cfg.safety.errorBackoff / 1000, min: 5, max: 600, step: 5, onChange: value => patch('safety.errorBackoff', value * 1000) }),
+        h(Hint, null, '秒'),
       ),
       h(
         Row,
@@ -3667,17 +3655,17 @@ function SettingsTab({ status, onOpenTab = () => {} }) {
         Row,
         { label: '启用' },
         h(Switch, { checked: cfg.schedule.enabled, onChange: value => patch('schedule.enabled', value) }),
-        h('span', { style: { color: C.dim, fontSize: 11 } }, '只在指定时段自动操作'),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, '按本机时间限制自动任务的启动时段'),
       ),
-      h(
+      cfg.schedule.enabled && h(
         Row,
         { label: '时段' },
         h(TextField, { value: cfg.schedule.from, width: 70, onChange: value => patch('schedule.from', value) }),
         '→',
         h(TextField, { value: cfg.schedule.to, width: 70, onChange: value => patch('schedule.to', value) }),
-        h('span', { style: { color: C.dim, fontSize: 11 } }, 'HH:mm，支持跨天（如 22:00 → 06:00）'),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, '可跨午夜，起止时间相同表示全天'),
       ),
-      h(
+      cfg.schedule.enabled && h(
         Row,
         { label: '星期' },
         ['日', '一', '二', '三', '四', '五', '六'].map(day =>
@@ -3703,38 +3691,6 @@ function SettingsTab({ status, onOpenTab = () => {} }) {
 
     h(
       Section,
-      { title: '坐标校准' },
-      h(
-        Row,
-        { label: '偏移' },
-        h(NumberField, { value: cfg.coords.offsetX, min: -200, max: 200, width: 64, suffix: 'x', onChange: value => patch('coords.offsetX', value) }),
-        h(NumberField, { value: cfg.coords.offsetY, min: -200, max: 200, width: 64, suffix: 'y', onChange: value => patch('coords.offsetY', value) }),
-        h(NumberField, { value: cfg.coords.scale, min: 0.5, max: 2, step: 0.01, width: 64, suffix: '×', onChange: value => patch('coords.scale', value) }),
-      ),
-      h(
-        Row,
-        { label: '测试点击' },
-        h(NumberField, { value: cfg.coords.testX || 600, min: 0, max: 1200, width: 64, onChange: value => patch('coords.testX', value) }),
-        h(NumberField, { value: cfg.coords.testY || 360, min: 0, max: 720, width: 64, onChange: value => patch('coords.testY', value) }),
-        h(Button, { small: true, onClick: testClick }, '发送'),
-        h(Button, { small: true, onClick: doMeasure }, '测量游戏区域'),
-      ),
-      measure
-        ? h(
-            'div',
-            { style: { fontSize: 11, color: C.dim, marginTop: 6, fontFamily: 'monospace' } },
-            JSON.stringify({ ok: measure.ok, rect: measure.rect, url: measure.url, reason: measure.reason }, null, 1),
-          )
-        : null,
-      h(
-        Hint,
-        null,
-        '如果点击总是偏一点，用偏移修正；如果整体缩放不对，调比例。',
-      ),
-    ),
-
-    h(
-      Section,
       { title: '工具入口' },
       h(
         Row,
@@ -3742,21 +3698,26 @@ function SettingsTab({ status, onOpenTab = () => {} }) {
         h(Button, { small: true, onClick: () => onOpenTab('calibrate') }, '打开画面校准'),
         h(Button, { small: true, onClick: () => onOpenTab('vision') }, '打开模板识别'),
       ),
-      h(Hint, null, '这两个工具已从页签中收起，需要标锚点或框选模板时从这里进入。'),
+      h(Hint, null, '改装或近代化提示缺少锚点时，打开画面校准。远征列表由插件自动识别。'),
+      h(Row, { label: '游戏画面' },
+        h(Button, { small: true, onClick: doMeasure }, '测量游戏区域'),
+        measure && h(Hint, null, measure.ok && measure.rect
+          ? Math.round(measure.rect.width) + ' × ' + Math.round(measure.rect.height)
+          : measure.reason || '未找到游戏画面')),
     ),
 
     h(
       Section,
-      { title: '配置' },
+      { title: '导出设置' },
       h(
         Row,
-        { label: '导出' },
-        h(Button, { small: true, onClick: () => setExported(JSON.stringify(cfg, null, 2)) }, '生成 JSON'),
-        h(Button, { small: true, onClick: () => { navigator.clipboard.writeText(JSON.stringify(cfg, null, 2)); log.info('配置已复制') } }, '复制'),
+        { label: '当前设置' },
+        h(Button, { small: true, onClick: () => setShowExport(!showExport) }, showExport ? '收起预览' : '预览 JSON'),
+        h(Button, { small: true, onClick: copySettings }, '复制'),
       ),
-      exported
+      showExport
         ? h('textarea', {
-            value: exported,
+            value: JSON.stringify(cfg, null, 2),
             readOnly: true,
             rows: 6,
             style: {
@@ -3787,7 +3748,7 @@ function SettingsTab({ status, onOpenTab = () => {} }) {
               log.info('计数已重置')
             },
           },
-          '重置计数',
+          '重置计数与冷却',
         ),
         h(
           Button,
@@ -3799,7 +3760,7 @@ function SettingsTab({ status, onOpenTab = () => {} }) {
               log.warn('已清空远征学习数据')
             },
           },
-          '清空学习数据',
+          '清空远征学习数据',
         ),
         h(Button, { small: true, onClick: () => log.clear() }, '清空日志'),
       ),
@@ -3838,7 +3799,7 @@ function SpecialSortieTab() {
         Row,
         { label: '地图' },
         h('span', { style: { color: C.dim, fontSize: 12 } }, `${mapId}（固定）`),
-        h(Hint, null, '重载与重新登录各需要约 10 秒，一轮下来 40 秒左右；仍受总开关控制'),
+        h(Hint, null, '受总开关控制。首战大破也会进击取资源，随后重载游戏。若重载失败，请勿继续进击。'),
       ),
     )
 
@@ -3847,18 +3808,14 @@ function SpecialSortieTab() {
     null,
     section(
       '偷资源（刷喷火）',
-      '2-1 打完第一场后点「进击」：第一个罗盘照常点掉，通往资源点；过资源点后第二个罗盘出现时' +
-        '不点它，直接「重新载入游戏」——此时资源已经结算，重载可以跳过下一场战斗。' +
-        '代价是每次都要重新登录，插件会自己点「開始」。',
+      '2-1 首战不拉烟，经过资源点后在第二个罗盘处重载并重新登录。',
       '2-1',
       spray,
       'farm',
     ),
     section(
       '刷资材',
-      '2-4 打完第一场后点「进击」：第一、第二个罗盘都照常点掉；过资源点后第三个罗盘出现时' +
-        '不点它，直接「重新载入游戏」——此时资材已经结算，重载可以跳过下一场战斗。' +
-        '地图固定 2-4；与刷喷火相比要多点一个罗盘，其余完全相同；代价是每次都要重新登录，插件会自己点「開始」。',
+      '2-4 首战尝试拉烟，经过资源点后在第三个罗盘处重载并重新登录。',
       '2-4',
       material,
       'farmMaterials',

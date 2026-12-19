@@ -30,8 +30,10 @@ function describe(sortie) {
   const fleet = Number(sortie.fleet) || 1
   const runs = Number(sortie.runs) || 0
   const moraleMin = Number(sortie.moraleMin) || 0
-  const formation = Number(sortie.formation) || 1
   const formationNames = ['', '単縦', '複縦', '輪形', '梯形', '単横']
+  const nodes = Array.isArray(sortie.nodes) ? sortie.nodes : []
+  const formations = nodes.map(node => formationNames[node?.formation] || formationNames[1])
+  const formation = new Set(formations).size > 1 ? '逐点阵型' : formations[0] || formationNames[1]
   const dropTargets = sortie.dropTargets ? ` · 捞:${sortie.dropTargets}` : ''
   const retreat = Number(sortie.retreatAfterNode) > 0 ? ` · ${sortie.retreatAfterNode}场撤退` : ''
   const boss = sortie.bossStop || {}
@@ -48,7 +50,7 @@ function describe(sortie) {
     .map((entry, index) => (entry && entry.smoke === true ? index + 1 : 0))
     .filter(Boolean)
   const smoke = smokeNodes.length ? ` · 拉烟${smokeNodes.join('/')}` : ''
-  return `${mapId} · 第${fleet}队 · ${formationNames[formation] || formation}` +
+  return `${mapId} · 第${fleet}队 · ${formation}` +
     ` · ${runs || '∞'}次 · 士气≥${moraleMin}${dropTargets}${retreat}${bossStop}${rotation}${branch}${farm}${smoke}`
 }
 

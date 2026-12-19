@@ -27,9 +27,13 @@ test('a removed nested field is not resurrected by save()', () => {
     // an old panel screen hands back the object it was opened with
     const legacy = {
       ...saved,
-      safety: { ...saved.safety, clickJitter: 2, intervalSpread: 0.35 },
+      safety: { ...saved.safety, clickJitter: 2, intervalSpread: 0.35, minDelay: 900, maxDelay: 1000 },
+      expedition: { ...saved.expedition, autoResupply: false },
     }
     const result = settings.save(legacy)
+    assert.ok(!('minDelay' in result.safety) && !('maxDelay' in result.safety))
+    assert.ok(!('autoResupply' in result.expedition))
+    assert.strictEqual(result.sortie.autoResupply, saved.sortie.autoResupply)
     assert.ok(!('clickJitter' in result.safety), 'clickJitter came back from an old save')
   } finally {
     settings.save(saved)

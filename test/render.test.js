@@ -79,6 +79,12 @@ async function main() {
   assert.ok(settingsHtml.includes('工具入口'), 'settings exposes the hidden tools')
   assert.ok(settingsHtml.includes('打开画面校准'))
   assert.ok(settingsHtml.includes('打开模板识别'))
+  assert.match(settingsHtml, /错误冷却/)
+  assert.match(settingsHtml, /时间窗口/)
+  assert.doesNotMatch(settingsHtml, /操作间隔|坐标校准|测试点击|坐标偏移/)
+  const { describe } = require('../src/sortie-presets')
+  assert.match(describe({ formation: 1, nodes: [{ formation: 5 }] }), /単横/)
+  assert.match(describe({ nodes: [{ formation: 2 }, { formation: 1 }] }), /逐点阵型/)
 
   // 总览 carries the module switches, but the expedition recommendation lives at the bottom of the
   // 远征 page only — the overview copy used a different ranking and confused the two.
@@ -102,6 +108,8 @@ async function main() {
   assert.ok(sortieHtml.includes('次达成后停止'), 'sortie page shows the count')
   assert.ok(!sortieHtml.includes('偷资源（刷喷火）'), 'the sortie page no longer carries the reload flows')
 
+  assert.match(sortieHtml, /逐点设置/)
+  assert.match(sortieHtml, /出击前补给/)
   const specialHtml = renderToString(React.createElement(panelModule.Panel, { initialTab: 'special' }))
   assert.match(tabsBlock[1], /id: 'special'/, 'the special sorties have their own tab')
   assert.ok(specialHtml.includes('偷资源（刷喷火）'), 'spray farming moved to the special page')
