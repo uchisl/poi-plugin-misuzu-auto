@@ -91,6 +91,7 @@ function resetVisit() {
  */
 async function screenOpen() {
   if (!lastList || !lastList.quests.length || lastList.at <= leftAt) return false
+  if (questData.questDay(lastList.at) !== questData.questDay()) return false
   const flow = require('./expedition-flow')
   if (flow.apiScreen().screen !== 'quest') return false
   if (await flow.sidebarHomeShowing().catch(() => true)) return false
@@ -125,7 +126,8 @@ function installQuestWatcher() {
     }
     if (!detail.path.endsWith('api_get_member/questlist')) return
     const body = detail.body || {}
-    const list = Array.isArray(body.api_list) ? body.api_list : []
+    if (!Array.isArray(body.api_list)) return
+    const list = body.api_list
     lastList = {
       at: Date.now(),
       tabId: Number(body.api_tab_id) || 0,

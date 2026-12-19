@@ -210,9 +210,21 @@ const seen = new Map()
  */
 let fetchedAt = 0
 
+// 04:00 UTC+8 is 20:00 UTC. Shift that boundary to UTC midnight, independently
+// of the desktop's timezone and of the practice opponent refresh schedule.
+function questDay(at = Date.now()) {
+  return Math.floor((at + 4 * 3600000) / 86400000)
+}
+
+let cacheDay = questDay()
+function ensureCurrentDay() {
+  if (cacheDay !== questDay()) resetCache()
+}
+
 /** Record a batch of quests, newest state winning per quest number. */
 function remember(list) {
   if (!Array.isArray(list)) return
+  ensureCurrentDay()
   fetchedAt = Date.now()
   let added = 0
   for (const raw of list) {
@@ -226,6 +238,7 @@ function remember(list) {
 
 /** Milliseconds since the client last sent a quest list; `Infinity` if it never has. */
 function ageMs() {
+  ensureCurrentDay()
   return fetchedAt ? Date.now() - fetchedAt : Infinity
 }
 
@@ -236,7 +249,12 @@ function forget() {
 
 // A generic quest tick must not immediately undo the chain's low-rate decision.
 const deferred = new Set()
+function deferAcceptance(no) {
+  ensureCurrentDay()
+  deferred.add(Number(no))
+}
 function acceptanceSkips(text) {
+  ensureCurrentDay()
   return [...parseQuestNumbers(text), ...deferred]
 }
 
@@ -250,6 +268,7 @@ function acceptanceSkips(text) {
  * and their age looked fresh.
  */
 function resetCache() {
+  cacheDay = questDay()
   deferred.clear()
   seen.clear()
   fetchedAt = 0
@@ -265,6 +284,7 @@ function resetCache() {
  * @returns {Array<object>} normalised quests, sorted by number
  */
 function known() {
+  ensureCurrentDay()
   const merged = new Map(seen)
   const store = poi.getQuests() || {}
   const active = store.activeQuests || {}
@@ -367,7 +387,8 @@ module.exports = {
   preferredCategories,
   parseQuestNumbers,
   acceptanceSkips,
-  deferAcceptance: no => deferred.add(Number(no)),
+  deferAcceptance,
+  questDay,
   label,
   typeName,
   periodType,

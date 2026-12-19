@@ -496,6 +496,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       if (craft && craft.enabled) return null
       if (!ctx.questReady) return null
 
+      const firstLook = !Number.isFinite(questData.ageMs())
       const quests = questData.known()
 
       // A finished quest is visible from poi's store without opening anything: the client keeps
@@ -511,7 +512,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // alone is not enough: poi keeps goal records for quests that were never accepted, and one of them
       // sat at 30/30 — measured, `#404` has `state: undefined` but `mission_success: 30/30`, so the
       // counters said "claim me" and the flow opened the screen every ten seconds to find nothing.
-      const claimable = questData.completed()
+      const claimable = firstLook ? [] : questData.completed()
       if (claimable.length) {
         const quest = claimable[0]
         return {
@@ -530,8 +531,7 @@ const TASKS = [  /* ---------------------------- repair ------------------------
       // quests, not the full daily and weekly list — so the first look is part of accepting rather than a
       // separate kind of visit.
       const freeSlots = questData.freeSlots()
-      const firstLook = !Number.isFinite(questData.ageMs())
-      const decision = questPlan.nextAction(quests, {
+      const decision = firstLook ? null : questPlan.nextAction(quests, {
         freeSlots,
         maxAccept: Number(cfg.maxAccept) || 1,
         ...questData.acceptanceOptions(ctx.settings),

@@ -31,7 +31,7 @@ stub('poi', {
   onceResponse: async () => ({ body: { api_quest_name: 'test' } }),
 })
 stub('settings', { settings: { get: () => ({ master: true }) } })
-stub('quest-data', { normalise: x => x, remember() {} })
+stub('quest-data', { questDay: require('../src/quest-data').questDay, normalise: x => x, remember() {} })
 stub('log', { log: { info() {}, warn() {}, debug() {} } })
 stub('bridge', {
   hoverAway: async () => {},
@@ -62,6 +62,15 @@ async function run() {
   quests.installQuestWatcher()
   emit('api_get_member/questlist', { api_list: [{ no: 605 }] })
   assert.strictEqual(await quests.screenOpen(), true)
+  const now = Date.now
+  try {
+    Date.now = () => now() + 86400000
+    assert.strictEqual(await quests.currentBoard(), null)
+    assert.strictEqual((await quests.readTab('daily')).ok, false)
+    assert.deepStrictEqual(clicks, [])
+  } finally {
+    Date.now = now
+  }
   emit('api_port/port')
   atPort = true
   assert.strictEqual((await quests.readTab('daily')).ok, false)

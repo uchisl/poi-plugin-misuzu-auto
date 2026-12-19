@@ -26,6 +26,7 @@ stub('poi', {
   onceResponse: async () => ({}),
 })
 stub('quest-data', {
+  questDay: require('../src/quest-data').questDay,
   normalise: q => q, known: () => history, label: q => String(q.no),
   STATE: { UNSELECTED: 1, IN_PROGRESS: 2, COMPLETED: 3 },
   remember: rows => {
