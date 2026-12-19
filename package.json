@@ -1,6 +1,6 @@
 {
   "name": "poi-plugin-misuzu-auto",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "KanColle automation for poi: expeditions, resupply/repair, sortie loops, quests, with image recognition and resource-aware recommendations",
   "main": "index.js",
   "dependencies": {
