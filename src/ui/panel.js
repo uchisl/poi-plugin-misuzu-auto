@@ -2129,6 +2129,37 @@ function QuestChain() {
   )
 }
 
+function IdleQuestSettings({ quest, patch, skipNumbers }) {
+  const { routes } = require('../quest-routes')
+  const [code, choose] = React.useState('Bw1')
+  const row = routes.find(r => r.code === code) || routes[0]
+  const mapOf = r => quest.idleMaps?.[r.code] ?? r.map
+  const fleet = quest.idleFleets?.[row.code] || ''
+  const preset = row.hunt === 'AP' && mapOf(row) === '2-2'
+  const display = map => map.replace(/^(\d-\d)-(\d)$/, '$1 P$2')
+  return h('div', null,
+    h(Row, { label: '空闲出击' },
+      h(Switch, { checked: Boolean(quest.idleSortie), onChange: value => patch('quest.idleSortie', value) }),
+      h(Hint, null, '普通出击停止后才执行，沿用下方跳过名单。')),
+    h(Row, { label: '作战地图' },
+      h(Select, { value: row.code, width: 230, onChange: choose,
+        options: routes.map(r => ({ value: r.code, label: r.code + ' ' + r.title + ' · ' + display(mapOf(r)) +
+          (skipNumbers.includes(r.no) ? '（跳过）' : '') })) }),
+      h(Select, { value: mapOf(row), width: 100,
+        options: row.maps.map(map => ({ value: map, label: display(map) })),
+        onChange: value => patch('quest.idleMaps.' + row.code, value) })),
+    h(Row, { label: '任务编队' }, preset ? h(Hint, null, '使用「2-2补给」的第一舰队及装备')
+      : h(TextField, { value: fleet, width: 170, placeholder: '留空由 BrainOff 决定',
+        onChange: v => patch('quest.idleFleets.' + row.code, v) }),
+      !preset && h(Button, { small: true, onClick: () => patch('quest.idleFleets.' + row.code, 'SS/SSV=6') }, '六潜艇'),
+      !preset && h(Button, { small: true, onClick: () => patch('quest.idleFleets.' + row.code, '') }, '自动')),
+    !preset && h(Hint, null, '可自定义舰种数量，例如 CL=1,DD>=3。地图和编队按任务分别保存。'),
+    h(Row, { label: '每项每日上限' },
+      h(NumberField, { value: quest.idleLimit, min: 1, max: 200, onChange: v => patch('quest.idleLimit', v) }),
+      h(Hint, null, '次。每轮出击一次，重新核对任务后再继续。')),
+    h(Hint, null, '补给舰任务选 2-2 时，使用同名出击和编成预设「2-2补给」。缺少预设时跳过。'))
+}
+
 function QuestTab() {
   const { cfg, patch } = useSettings()
   const quest = cfg.quest
@@ -2176,6 +2207,7 @@ function QuestTab() {
       Section,
       { title: '自动任务' },
       h(Row, { label: '启用' }, h(Switch, { checked: quest.enabled, onChange: value => patch('quest.enabled', value) })),
+      h(IdleQuestSettings, { quest, patch, skipNumbers }),
       h(
         Row,
         { label: '开发建造日常' },

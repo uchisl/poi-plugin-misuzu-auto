@@ -910,7 +910,7 @@ async function waitForFormationOrBattle(options = {}) {
   // has already been said.  Both live here because a wait is one screen's worth of life.
   const branchHandled = []
   let branchSaidOnce = false
-  const branchCfg = (((require('./settings').settings.get() || {}).sortie || {}).branch) || {}
+  const branchCfg = options.branch || (((require('./settings').settings.get() || {}).sortie || {}).branch) || {}
 
   let compassTaps = 0
   try {
@@ -1233,7 +1233,8 @@ async function playNode(deckId, options = {}) {
  */
 async function runSortie(options = {}) {
   if (busy) return { ok: false, reason: '出击流程已在执行' }
-  const live = require('./settings').settings.get()
+  const cfg = require('./settings').settings.get()
+  const live = options.sortiePreset ? { ...cfg, sortie: options.sortiePreset } : cfg
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
   if (!sortieUi.ready()) {
     return { ok: false, reason: `出击坐标未测量完：缺少 ${sortieUi.missing().join('、')}` }
@@ -1427,6 +1428,7 @@ async function runSortie(options = {}) {
     branchPoint.subscribe()
     branchPoint.reset()
 
+    if (options.current && !options.current()) return { ok: true, action: 'stopped', nodes: 0 }
     const begun = await beginSortie({
       mapIndex: options.mapIndex === undefined ? Number((live.sortie || {}).mapIndex) || 0 : Number(options.mapIndex) || 0,
       world: Number(options.world) || Number((live.sortie || {}).world) || 1,
@@ -1450,6 +1452,7 @@ async function runSortie(options = {}) {
         nodes: runNodes,
         policy: runPolicy,
         tactics: options.tactics,
+        branch: options.branch,
         // 2-4 forces smoke and both resource maps force 単縦陣 from their own settings; without
         // forwarding these overrides the ordinary per-node plan would quietly win again.
         smoke: options.smoke,
@@ -1550,7 +1553,7 @@ async function runSortie(options = {}) {
       // 打完指定场次就撤退.  Checked after the drop (a wanted ship is the better reason to stop)
       // and before the ordinary decision, because this is the player asking for exactly N fights:
       // pressing 進撃 here would spend one more node than they allowed.
-      const retreatAfter = options.questChain ? 0 : Number(sortieCfg.retreatAfterNode) || 0
+      const retreatAfter = options.questChain && !options.sortiePreset ? 0 : Number(sortieCfg.retreatAfterNode) || 0
       if (retreatAfter > 0 && node >= retreatAfter) {
         log.info(`第 ${node} 点后撤退：已打完设定的 ${retreatAfter} 场`)
         await tap(sortieUi.SORTIE_UI.retreat, '「撤退」')

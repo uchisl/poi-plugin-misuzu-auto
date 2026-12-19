@@ -794,7 +794,8 @@ async function applyDeckEquipmentOnce(deckId, desiredEquips, options = {}) {
         shipId, shipName,
         checkDonor() {
           const cfg = require('./settings').settings.get()
-          if (!cfg.master || !cfg.questChain.enabled || cfg.questChain.session !== live.questChain.session) return false
+          if (!cfg.master || (options.current ? !options.current() :
+            !cfg.questChain.enabled || cfg.questChain.session !== live.questChain.session)) return false
           const fresh = domain.getDeck(id)?.api_ship
           if (!fresh || ships.some((n, i) => n && Number(fresh[i]) !== n)) return false
           const unique = uniqueDockedItems(equipment.inventory({ forDeck: id }), ships)

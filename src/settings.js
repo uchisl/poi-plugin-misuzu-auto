@@ -163,6 +163,10 @@ const DEFAULTS = {
   },
   quest: {
     enabled: false,
+    idleSortie: false,
+    idleMaps: require('./quest-routes').defaults,
+    idleFleets: { Bw2: 'SS/SSV=6' },
+    idleLimit: 60,
     /**
      * How many quests one tick may accept.
      *
@@ -490,6 +494,14 @@ class Settings {
     // copy.  Obsolete keys are dropped rather than merged back, otherwise a field that
     // was removed lives on in the saved config and keeps shadowing its replacement.
     const storedCopy = dropObsolete(clone(stored && typeof stored === 'object' ? stored : {}))
+    if (cfg && storedCopy.quest && storedCopy.quest.idleSortie === undefined) {
+      try {
+        const root = window.APPDATA_PATH || (process.env.APPDATA && require('path').join(process.env.APPDATA, 'poi'))
+        require('./quest-routes').importProfile(storedCopy.quest, root)
+      } catch (err) {
+        log.warn('未能导入空闲出击设置：' + err.message)
+      }
+    }
     this.cache = dropObsolete(deepMerge(DEFAULTS, storedCopy))
     // Write the cleaned result back, so the obsolete fields are gone from the file too
     // and not just from this process.  Best effort: reading settings must never fail

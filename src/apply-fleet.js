@@ -127,6 +127,7 @@ async function applyComposition(deckId, composition, options = {}) {
   const equipRes = await remodelFlow.applyDeckEquipment(id, equips, {
     manual: Boolean(options.manual),
     repairUniqueHolders: options.repairUniqueHolders === true,
+    current: options.current,
     byInstance: Boolean(options.byInstance),
     ignoreEmptyWithoutRemove: Boolean(options.ignoreEmptyWithoutRemove),
   })

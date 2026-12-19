@@ -539,6 +539,8 @@ class Engine {
               })
             : flow.type === 'questChain'
               ? await require('./quest-chain').runStep()
+            : flow.type === 'idleQuest'
+              ? await require('./idle-quest').runStep(flow.no)
             : flow.type === 'quest'
               ? await questFlow.runOne({ maxAccept: flow.maxAccept })
             : flow.type === 'compose'

@@ -60,6 +60,7 @@ async function optimize(q) {
       else if (line.startsWith('[空母复验]')) log.info(line)
     }
     const result = JSON.parse(await fs.readFile(file + '.result', 'utf8'))
+    if (q.args.includes('kills') && !(result.kills > 0)) throw new Error('模拟未击沉目标舰种，请核对任务地图和编队')
     const rate = result.rates['boss' + q.rank]
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new Error('无法确认 Boss ' + q.rank + ' 胜率')
     const raw = JSON.parse(await fs.readFile(file, 'utf8'))

@@ -34,13 +34,13 @@ function liveServices() {
     planCache: accountCache,
     optimize: brainoff.optimize,
     matches: plan => brainoff.matches(plan, domain.getDeckShips(1), poi.getStore('info.equips') || {}),
-    apply: plan => require('./apply-fleet').applyComposition(1, plan, { clearFirst: true, repairUniqueHolders: true }),
-    equip(plan) {
+    apply: (plan, current) => require('./apply-fleet').applyComposition(1, plan, { clearFirst: true, repairUniqueHolders: true, current }),
+    equip(plan, current) {
       const ships = domain.getDeckShips(1)
       if (ships.length !== plan.ships.length || ships.some((s, i) => Number(s.api_id) !== plan.ships[i])) {
         return { ok: false, reason: '修理后舰队已变化，已阻止出击' }
       }
-      return require('./remodel-flow').applyDeckEquipment(1, plan.equips, { repairUniqueHolders: true })
+      return require('./remodel-flow').applyDeckEquipment(1, plan.equips, { repairUniqueHolders: true, current })
     },
     sortie: options => require('./sortie-flow').runSortie(options),
     validate(q, plan, reused = false) {
@@ -76,6 +76,63 @@ function liveServices() {
       }
     },
   }
+}
+
+async function resolvePlan(q, services, cache, current, notify) {
+  const fail = reason => ({ reason })
+  const key = planKey(q)
+  let plan
+  try {
+    const saved = cache?.get(key)
+    if (saved) {
+      services.validate(q, saved, true)
+      return { plan: saved, cached: true }
+    }
+  } catch (err) {
+    notify('缓存未通过复核，重新计算：' + err.message)
+  }
+  notify('BrainOff 配队配装中')
+  try {
+    plan = await services.optimize(q)
+    if (!current()) return { stopped: true }
+    if (!Number.isFinite(plan.rate) || plan.rate < 0 || plan.rate > 100) return fail('胜率未知，跳过')
+    if (plan.rate < 30) {
+      questData.deferAcceptance(q.no)
+      return fail('Boss ' + q.rank + ' 胜率 ' + plan.rate + '% 低于 30%，跳过')
+    }
+    services.validate(q, plan)
+  } catch (err) {
+    if (!current()) return { stopped: true }
+    return fail('无法生成可用方案，跳过 · ' + err.message.slice(0, 240))
+  }
+  try { cache?.set(key, plan) }
+  catch (err) { log.warn('[连续任务] 缓存写入失败：' + err.message) }
+  return { plan }
+}
+
+async function sail(services, plan, options, current, attempt, limit, notify) {
+  const stopped = { ok: true, action: 'stopped' }
+  if (!current()) return stopped
+  if (!services.matches(plan)) {
+    notify('应用第一舰队编成与装备')
+    const result = await services.apply(plan, current)
+    if (!current()) return stopped
+    if (!result.ok) throw new Error(result.reason)
+    if (!services.matches(plan)) throw new Error('编成或装备与方案不一致，已阻止出击')
+  }
+  notify('第 ' + attempt + '/' + limit + ' 次出击')
+  return services.sortie({
+    ...options,
+    current,
+    afterRepair: async () => {
+      if (!current()) return { ok: false, reason: '连续任务已停止' }
+      if (services.matches(plan)) return { ok: true }
+      const equipped = await services.equip(plan, current)
+      if (!equipped.ok) return equipped
+      if (!current() || !services.matches(plan)) return { ok: false, reason: '修理后编成或装备不符，已阻止出击' }
+      return { ok: true }
+    },
+  })
 }
 
 // One scheduler turn handles at most one sortie. Only the quest board advances the cursor.
@@ -170,36 +227,11 @@ function createRunner(store, services) {
       label += ' ' + q.map
       if (chain.attempts >= limit) return advance('达到出击上限，任务仍未完成')
       const cache = services.planCache ? services.planCache() : memory
-      const key = planKey(q)
-      let plan
-      try {
-        const saved = cache?.get(key)
-        if (saved) {
-          services.validate(q, saved, true)
-          plan = saved
-          label += ' · 复用缓存（上次模拟）'
-        }
-      } catch (err) {
-        log.info('[连续任务] ' + label + ' · 缓存未通过复核，重新计算：' + err.message)
-      }
-      if (!plan) {
-        save(label + ' · brainoff 配队配装中')
-        try {
-          plan = await services.optimize(q)
-          if (!current()) return stopped
-          if (!Number.isFinite(plan.rate) || plan.rate < 0 || plan.rate > 100) return advance('胜率未知，跳过')
-          if (plan.rate < 30) {
-            questData.deferAcceptance(q.no)
-            return advance('Boss ' + q.rank + ' 胜率 ' + plan.rate + '% 低于 30%，跳过')
-          }
-          services.validate(q, plan)
-        } catch (err) {
-          if (!current()) return stopped
-          return advance('无法生成可用方案，跳过 · ' + err.message.slice(0, 240))
-        }
-        try { cache?.set(key, plan) }
-        catch (err) { log.warn('[连续任务] 缓存写入失败：' + err.message) }
-      }
+      const resolved = await resolvePlan(q, services, cache, current, text => save(label + ' · ' + text))
+      if (resolved.stopped) return stopped
+      if (resolved.reason) return advance(resolved.reason)
+      const { plan } = resolved
+      if (resolved.cached) label += ' · 复用缓存（上次模拟）'
       label += ' · Boss ' + q.rank + ' ' + plan.rate + '%'
       if (state.action === 'available') {
         const accepted = await sync(true)
@@ -209,26 +241,9 @@ function createRunner(store, services) {
         if (accepted.action !== 'active') throw new Error('接取未确认')
       }
       if (!current()) return stopped
-      if (!services.matches(plan)) {
-        save(label + ' · 应用第一舰队编成与装备')
-        const result = await services.apply(plan)
-        if (!current()) return stopped
-        if (!result.ok) throw new Error(result.reason)
-        if (!services.matches(plan)) throw new Error('编成或装备与方案不一致，已阻止出击')
-      }
-      save(label + ' · 第 ' + (chain.attempts + 1) + '/' + limit + ' 次出击')
       const previous = count(q)
-      const result = await services.sortie({
-        ...sortieOptions(q, plan),
-        afterRepair: async () => {
-          if (!current()) return { ok: false, reason: '连续任务已停止' }
-          if (services.matches(plan)) return { ok: true }
-          const equipped = await services.equip(plan)
-          if (!equipped.ok) return equipped
-          if (!current() || !services.matches(plan)) return { ok: false, reason: '修理后编成或装备不符，已阻止出击' }
-          return { ok: true }
-        },
-      })
+      const result = await sail(services, plan, sortieOptions(q, plan), current, chain.attempts + 1, limit,
+        message => save(label + ' · ' + message))
       if (!current()) return result
       if (result.action === 'repair-pending' || (result.action === 'skip' && /士气不足/.test(result.reason))) {
         save(label + ' · ' + result.reason)
@@ -254,4 +269,4 @@ function runStep() {
   return runner()
 }
 
-module.exports = { runStep, createRunner, sortieOptions }
+module.exports = { runStep, createRunner, sortieOptions, liveServices, resolvePlan, sail }

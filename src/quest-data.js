@@ -103,9 +103,10 @@ function preferredCategories(settings) {
   if (on('practice')) out.push(3)
   // 補給 (5) first: the pre-sortie resupply and the dock work both happen before a sortie, so a quest
   // they complete is the cheapest one to carry
-  if (on('sortie') || on('repair')) out.push(5)
+  const sorties = on('sortie') || (on('quest') && settings.quest.idleSortie)
+  if (sorties || on('repair')) out.push(5)
   if (on('expedition')) out.push(4)
-  if (on('sortie')) out.push(2, 8, 9, 10)
+  if (sorties) out.push(2, 8, 9, 10)
   return out
 }
 
@@ -141,7 +142,7 @@ function acceptanceOptions(settings) {
     extraQuestNos: MODERNIZATION_QUESTS,
     preferCategories: preferredCategories(settings),
     skip: acceptanceSkips(cfg.skipQuests),
-    meets: no => conditions.allowQuest(no, table, settings),
+    meets: no => require('./quest-routes').check(no, table, settings),
   }
 }
 

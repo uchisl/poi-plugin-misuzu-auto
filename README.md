@@ -19,6 +19,7 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 - **出击与修理**：支持周回、舰队轮换、补给、修理和大破停进。普通入渠可避开待出击舰队。
 - **演习**：可做指定演习任务，并尽量带上优先练级名单中的舰娘，也可保存固定阵容练级。使用第一舰队，按北京时间 02:00 和 14:00 刷新。本轮可挑战的对手打完后，重启 poi 也不会在刷新前重试。
 - **任务**：支持接取、领奖和开发建造日常。连续出击任务使用 brainoff 模拟，可按方案应用逐点阵型和夜战设置。预计 Boss 胜率低于 30% 或无法确认时，提示并跳过。自选奖励由玩家选择。
+- **空闲出击** — 在「任务 → 自动任务」开启，普通出击停止后按跳过名单处理日周常。每项可单独选择地图、设置舰种数量。补给舰任务选 2-2 时，请将第一舰队编成和出击预设都命名为「2-2补给」。
 
 ### 依赖
 
@@ -47,6 +48,7 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 - **Sorties and repairs**: Supports repeated sorties, fleet rotation, resupply, and repairs. It stops advancement when a ship is heavily damaged, and regular docking can skip fleets queued to sortie.
 - **Exercises**: Complete a selected exercise quest while fitting in as many priority trainees as the quest allows, or train with a saved lineup. Exercises use Fleet 1 and reset at 02:00 and 14:00 China Standard Time. Once all opponents have been played, Misuzu Assistant waits for the next reset even if poi restarts.
 - **Quests**: Accepts quests, claims rewards, and runs daily development and construction. Sortie quest chains use brainoff simulations and can apply the plan's per-node formation and night battle settings. A quest is skipped with a notice if its predicted boss win rate is below 30% or cannot be determined. Players select choice rewards.
+- **Idle sorties** run daily and weekly quests after regular sorties stop. Enable them under Automatic Quests, set maps and ship class counts per quest, and use the skip list to exclude quests. For transport hunts on 2-2, name both the Fleet 1 preset and the sortie preset `2-2补给`.
 
 ### Dependencies
 

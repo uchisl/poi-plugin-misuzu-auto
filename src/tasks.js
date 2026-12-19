@@ -809,6 +809,20 @@ const TASKS = [  /* ---------------------------- repair ------------------------
   },
   /* ---------------------------- sortie ---------------------------- */
   {
+    id: 'idleQuest',
+    title: '日周常空闲出击',
+    priority: 90,
+    evaluate(ctx) {
+      if (!ctx.settings.quest?.idleSortie || !ctx.sortieReady || !ctx.questReady) return null
+      const route = require('./idle-quest').next(ctx.settings)
+      if (!route) return null
+      return {
+        taskId: 'idleQuest', label: '空闲出击 ' + route.code + ' · ' + route.map,
+        flow: { type: 'idleQuest', no: route.no }, cooldownMs: 6000,
+      }
+    },
+  },
+  {
     id: 'sortie',
     title: '周回出击',
     priority: 60,

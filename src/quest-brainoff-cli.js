@@ -27,6 +27,7 @@ bridge.buildPlanFromOptItem = function (map, item, options) {
   }
   fs.writeFileSync(process.env.KC_PLAN_PATH + '.result', JSON.stringify({
     rates: item.result.rates, cells, bossNode: options.bossNode,
+    kills: item.result.targetMetrics?.kills?.mean,
   }))
   return plan
 }
