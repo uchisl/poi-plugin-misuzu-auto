@@ -67,6 +67,13 @@ async function run() {
   assert.equal(route(228).map, '1-5')
   assert.equal(route(220).map, '1-4')
   assert.ok(stage(220).args.includes('SS/SSV=6'))
+  assert.equal(stage(211).map, '1-4')
+  assert.deepEqual(stage(211).args, ['--obj', 'kills', '--target-stype', 'CV', '--require-stype', 'SS/SSV=6'])
+  const dailyKey = planKey(stage(211))
+  cfg.quest.idleFleets.Bd4 = ''
+  assert.notEqual(planKey(stage(211)), dailyKey)
+  assert.ok(!stage(211).args.includes('--require-stype'))
+  assert.ok(stage(220).args.includes('SS/SSV=6'))
   const key = planKey(stage(220))
   cfg.quest.idleFleets.Bw2 = 'CL=1,DD>=3'
   assert.notEqual(planKey(stage(220)), key)
