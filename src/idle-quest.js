@@ -49,7 +49,7 @@ function createIdle(store, client, services) {
   const runs = new Map()
   const skipped = new Set()
   const owner = () => String(client.getBasic()?.api_member_id || '') + '/' + data.questDay()
-  const key = route => [route.no, route.map, route.fleet].join('/')
+  const key = route => [route.no, route.map, route.fleet, route.trainees.join(',')].join('/')
   function next(cfg) {
     if (!enabled(cfg) || !Number.isFinite(data.ageMs())) return null
     const id = owner()

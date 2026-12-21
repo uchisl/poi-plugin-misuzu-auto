@@ -70,6 +70,18 @@ async function run() {
   assert.equal(stage(211).map, '1-4')
   assert.deepEqual(stage(211).args, ['--obj', 'kills', '--target-stype', 'CV', '--require-stype', 'SS/SSV=6'])
   const dailyKey = planKey(stage(211))
+  const regularKey = planKey(stage(214))
+  const weeklyKey = planKey(stage(220))
+  cfg.quest.idleTrainees = [123]
+  assert.deepEqual(stage(214).trainees, [123])
+  assert.notEqual(planKey(stage(214)), regularKey)
+  assert.deepEqual(stage(201).trainees, [123])
+  assert.deepEqual(stage(218).trainees, [])
+  assert.deepEqual(stage(211).trainees, [])
+  assert.deepEqual(stage(220).trainees, [])
+  assert.equal(planKey(stage(211)), dailyKey)
+  assert.equal(planKey(stage(220)), weeklyKey)
+  cfg.quest.idleTrainees = []
   cfg.quest.idleFleets.Bd4 = ''
   assert.notEqual(planKey(stage(211)), dailyKey)
   assert.ok(!stage(211).args.includes('--require-stype'))

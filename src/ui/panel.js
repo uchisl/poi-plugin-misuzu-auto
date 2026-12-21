@@ -2123,11 +2123,30 @@ function IdleQuestSettings({ quest, patch, skipNumbers }) {
   const mapOf = r => quest.idleMaps?.[r.code] ?? r.map
   const fleet = quest.idleFleets?.[row.code] || ''
   const preset = row.hunt === 'AP' && mapOf(row) === '2-2'
+  const chosen = quest.idleTrainees || []
+  const ships = domain.candidateShips()
+  const pick = (index, ship) => {
+    const ids = chosen.slice()
+    if (ship) ids[index] = ship.id
+    else ids.splice(index, 1)
+    patch('quest.idleTrainees', ids)
+  }
   const display = map => map.replace(/^(\d-\d)-(\d)$/, '$1 P$2')
   return h('div', null,
     h(Row, { label: '空闲出击' },
       h(Switch, { checked: Boolean(quest.idleSortie), onChange: value => patch('quest.idleSortie', value) }),
       h(Hint, null, '需开启总开关和自动任务。普通出击、连续任务、开发建造日常、特殊出击和刷闪都关闭后才执行。')),
+    h(Row, { label: '指定练级舰娘' },
+      h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+        Array.from({ length: Math.min(6, chosen.length + 1) }, (_, i) =>
+          h('div', { key: i, style: { width: 260, maxWidth: '100%' } },
+            h(SlotPicker, {
+              slot: i, picked: ships.find(ship => ship.id === chosen[i]) ||
+                (chosen[i] ? { name: '不可用 #' + chosen[i], api_lv: '?' } : null),
+              ships: ships.filter(ship => ship.id === chosen[i] || !chosen.includes(ship.id)),
+              onPick: ship => pick(i, ship),
+            }))))),
+    h(Hint, null, '空闲日周常共用此名单，所选舰娘必须全部编入，位置由 BrainOff 决定。留空恢复自动配队。Bd4、Bw2 和「2-2补给」预设不使用名单。'),
     h(Row, { label: '作战地图' },
       h(Select, { value: row.code, width: 230, onChange: choose,
         options: routes.map(r => ({ value: r.code, label: r.code + ' ' + r.title + ' · ' + display(mapOf(r)) +

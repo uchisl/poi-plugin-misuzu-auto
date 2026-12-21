@@ -1,7 +1,7 @@
 'use strict'
 
 const assert = require('assert')
-const { forQuest } = require('../src/quest-inventory')
+const { forQuest, withTrainees } = require('../src/quest-inventory')
 const { liveServices, resolvePlan } = require('../src/quest-chain')
 const poi = require('../src/poi')
 const remodel = require('../src/remodel-flow')
@@ -23,11 +23,22 @@ assert.deepStrictEqual(forQuest({ ...port, warehouse: [scout], allWarehouse: [sc
 
 async function main() {
   const services = liveServices()
+  const ships = [{ rosterId: 1, name: 'A' }, { rosterId: 2, name: 'A' }, { rosterId: 3, name: 'B' }]
+  const roster = { ships, shipByRosterId: new Map(ships.map(s => [s.rosterId, s])) }
+  const rules = { mustIncludeResolver: () => ({ keyOf: new Map([['A', 1]]), missing: [], isMust: s => s.name === 'A' }) }
+  assert.deepStrictEqual(withTrainees(roster, [2], rules).ships.map(s => s.rosterId), [2, 3])
+  assert.throws(() => withTrainees(roster, [1, 2], rules), /多个版本/)
+  assert.throws(() => withTrainees(roster, [4], rules), /不在港区/)
+  ships[1].inDock = true
+  assert.throws(() => withTrainees(roster, [2], rules), /入渠/)
   const q = { map: '4-1', no: 999, rank: 'B' }
   const plan = { ships: [1, 2], equips: [[0, 0, 239], [0, 0, 239]], rate: 95.6 }
   services.optimize = async () => plan
   poi.getShips = () => ({ 1: { api_nowhp: 50 }, 2: { api_nowhp: 50 } })
   poi.getFleets = poi.getDockStatus = () => []
+  for (const cached of [true, false]) {
+    assert.throws(() => services.validate({ ...q, trainees: [3] }, plan, cached), /指定练级/)
+  }
   let cached = false
   const cache = { get: () => null, set: () => { cached = true } }
   const run = () => resolvePlan(q, services, cache, () => true, () => {})

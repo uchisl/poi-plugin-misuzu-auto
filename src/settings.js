@@ -165,6 +165,7 @@ const DEFAULTS = {
     idleSortie: false,
     idleMaps: require('./quest-routes').defaults,
     idleFleets: { Bd4: 'SS/SSV=6', Bw2: 'SS/SSV=6' },
+    idleTrainees: [],
     idleLimit: 60,
     /**
      * How many quests one tick may accept.

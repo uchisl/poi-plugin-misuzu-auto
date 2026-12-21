@@ -20,4 +20,19 @@ function forQuest(port) {
   return { ...port, warehouse }
 }
 
-module.exports = { forQuest }
+// --include matches the whole remodel family. Keep only the selected copy of each family.
+function withTrainees(port, ids, constraints) {
+  const selected = ids.map(id => port.shipByRosterId.get(id))
+  if (selected.some(s => !s)) throw new Error('练级舰娘不在港区快照中')
+  const unavailable = selected.find(s => s.inDock || s.inExpedition)
+  if (unavailable) throw new Error(unavailable.name + ' 正在入渠或远征')
+  const names = selected.map(s => s.name)
+  const required = constraints.mustIncludeResolver(port, names)
+  if (new Set(required.keyOf.values()).size !== ids.length || required.missing.length) {
+    throw new Error('练级名单包含同一舰娘的多个版本或无法识别的舰名')
+  }
+  const ships = port.ships.filter(s => ids.includes(s.rosterId) || !required.isMust(s))
+  return { ...port, ships, shipByRosterId: new Map(ships.map(s => [s.rosterId, s])) }
+}
+
+module.exports = { forQuest, withTrainees }
