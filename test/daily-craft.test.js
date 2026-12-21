@@ -184,7 +184,7 @@ console.log('dock state')
 test('empty / building / complete are told apart', () => {
   kdock = [
     { api_id: 1, api_state: 0, api_complete_time: 0 },
-    { api_id: 2, api_state: 2, api_complete_time: 1796000000000 },
+    { api_id: 2, api_state: 2, api_complete_time: Date.now() + 60000 },
     { api_id: 3, api_state: 3, api_complete_time: 0 },
     { api_id: 4, api_state: -1, api_complete_time: 0 },
   ]
@@ -193,14 +193,14 @@ test('empty / building / complete are told apart', () => {
 
 test('api_state 2 is building, not complete (the FD4 speedup bug)', () => {
   // The old code read 2 as complete, so speedupDocks saw no building dock and skipped.
-  kdock = [{ api_id: 1, api_state: 2, api_complete_time: 1796000000000 }]
+  kdock = [{ api_id: 1, api_state: 2, api_complete_time: Date.now() + 60000 }]
   assert.strictEqual(factory.dockStates()[0], 'building')
   assert.strictEqual(factory.anyBuilding(), true)
 })
 
 test('freeDockIndex picks the first 未登録 dock', () => {
   kdock = [
-    { api_id: 1, api_state: 2, api_complete_time: 1 },
+    { api_id: 1, api_state: 2, api_complete_time: Date.now() + 60000 },
     { api_id: 2, api_state: 0, api_complete_time: 0 },
   ]
   assert.strictEqual(factory.freeDockIndex(), 1)
@@ -220,7 +220,7 @@ test('docks without a measured 選択 point do not count as free', () => {
 })
 
 test('anyBuilding is true for a building dock, false once it is complete', () => {
-  kdock = [{ api_id: 1, api_state: 2, api_complete_time: 1 }]
+  kdock = [{ api_id: 1, api_state: 2, api_complete_time: Date.now() + 60000 }]
   assert.strictEqual(factory.anyBuilding(), true)
   kdock = [{ api_id: 1, api_state: 3, api_complete_time: 0 }]
   assert.strictEqual(factory.anyBuilding(), false)
@@ -261,8 +261,8 @@ test('a collected Fd1 moves on to Fd2', () => {
 test('Fd4 with BOTH docks building resumes at the speedup (right after build1)', () => {
   global.__quests = [{ no: 608, state: 2 }]
   kdock = [
-    { api_id: 1, api_state: 2, api_complete_time: 1796000000000 },
-    { api_id: 2, api_state: 2, api_complete_time: 1796000000000 },
+    { api_id: 1, api_state: 2, api_complete_time: Date.now() + 60000 },
+    { api_id: 2, api_state: 2, api_complete_time: Date.now() + 60000 },
   ]
   const idx = factory.detectStage()
   assert.strictEqual(factory.CHAIN[idx].key, 'fd4-speedup')
@@ -274,7 +274,7 @@ test('Fd4 with ONE dock building does NOT resume into the speedup (build2/build3
   // building; resuming there must not re-run the speedup step.
   global.__quests = [{ no: 608, state: 2 }]
   kdock = [
-    { api_id: 1, api_state: 2, api_complete_time: 1796000000000 },
+    { api_id: 1, api_state: 2, api_complete_time: Date.now() + 60000 },
     { api_id: 2, api_state: 0, api_complete_time: 0 },
   ]
   const idx = factory.detectStage()

@@ -699,6 +699,22 @@ const TASKS = [  /* ---------------------------- repair ------------------------
 
   /* -------------------------- 开发建造日常 -------------------------- */
   {
+    id: 'factoryPickup',
+    title: '收取日常建造',
+    priority: 46,
+    evaluate(ctx) {
+      if (!ctx.settings.master || ctx.settings.dailyCraft?.enabled || ctx.gameNotStarted) return null
+      const factory = require('./factory-flow')
+      if (factory.isBusy() || !factory.duePickups().length) return null
+      const poi = require('./poi')
+      const sortie = require('./sortie-flow')
+      if (sortie.isBusy() || sortie.currentSortieDeck()) return null
+      const max = Number(poi.getBasic().api_max_chara)
+      if (max > 0 && Object.keys(poi.getShips()).length >= max) return null
+      return { taskId: 'factoryPickup', label: '收取日常建造', flow: { type: 'factoryPickup' }, cooldownMs: 15000 }
+    },
+  },
+  {
     id: 'dailyCraft',
     title: '开发建造日常',
     // Above everything that touches the port: the chain navigates 任務 and 工廠 screens and

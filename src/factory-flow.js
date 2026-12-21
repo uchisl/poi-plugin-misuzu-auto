@@ -134,7 +134,10 @@ function dockStates() {
     const state = Number(dock.api_state)
     const completeAt = Number(dock.api_complete_time) || 0
     if (state === 3) return 'complete'
-    if (state === 2) return 'building'
+    // Natural completion does not itself update poi's cached kdock response.
+    // This only schedules a visit. collectOne still requires the visual 完了 badge.
+    if (state === 2) return completeAt > 0 && completeAt <= Date.now() ? 'complete' : 'building'
+    if (state === 0) return 'empty'
     if (completeAt > 0) return 'building'
     return 'empty'
   })
@@ -184,7 +187,7 @@ async function waitForFactoryHub() {
 }
 
 /** Enter the 工廠 screen from the port. */
-async function goToFactory() {
+async function goToFactory({ pickup = false } = {}) {
   const expeditionFlow = require('./expedition-flow')
   const fd4 = chainRunning && CHAIN[stepIndex].key.startsWith('fd4-')
   if (fd4) {
@@ -197,7 +200,7 @@ async function goToFactory() {
   }
   const home = await recoverPort()
   if (!home.ok) return home
-  if (chainRunning) {
+  if (chainRunning || pickup) {
     const reports = await expeditionFlow.clearPendingReports({ portOnly: true })
     if (!reports.ok) return { ok: false, reason: '母港远征报告尚未清除，暂不进入工厂' }
   }
@@ -606,6 +609,9 @@ async function construct(options = {}) {
     atHub = true
     free = freeDockIndex()
   }
+  if (free < 0 && chainRunning && dockStates().slice(0, UI.docks.length).includes('building')) {
+    return { ok: true, waiting: true, reason: '等待建造渠自然完工' }
+  }
   if (free < 0 || !UI.docks[free]) return { ok: false, reason: '没有空闲建造渠' }
   if (atHub) {
     // receiveCompleted() leaves the client on the 工廠 hub; re-entering from the port would be a
@@ -627,11 +633,16 @@ async function construct(options = {}) {
   await tap(UI.start, '「建造開始」')
   try {
     await response
-    log.info(`建造已开始（渠 ${free + 1}）`)
-    return finishFactoryAction()
   } catch (_) {
     return { ok: false, reason: '没有收到建造响应（api_req_kousyou/createship）' }
   }
+  log.info(`建造已开始（渠 ${free + 1}）`)
+  if (chainRunning && ['fd4-build2', 'fd4-build3'].includes(CHAIN[stepIndex].key)) {
+    // createship can arrive just before the kdock list. Never retry a successful build.
+    for (let i = 0; i < 12 && !Number(kdock()[free]?.api_complete_time); i++) await pacing.pause(250)
+    rememberBuild(free)
+  }
+  return finishFactoryAction()
 }
 
 // Both the hub and the ship reveal keep the same factory API marker. The
@@ -733,13 +744,71 @@ async function collectOne(index, timeoutMs) {
   return { ok: false, reason: `建造渠 ${index + 1} 收取未生效，请检查舰位、装备位或弹窗` }
 }
 
+function pendingStore() {
+  const owner = poi.getBasic()?.api_member_id
+  if (!owner) return null
+  const key = 'factoryPickups_' + require('crypto').createHash('sha256').update(String(owner)).digest('hex')
+  const { settings } = require('./settings')
+  return { entries: { ...settings.readData(key, {}) }, save(entries) { settings.writeData(key, entries) } }
+}
+
+function rememberBuild(index) {
+  const store = pendingStore()
+  const dock = kdock()[index]
+  const time = Number(dock?.api_complete_time)
+  if (!store || !(time > 0)) {
+    log.warn('未取得建造完成时间，无法登记后续自动收取')
+    return
+  }
+  store.entries[index] = { time, ship: Number(dock.api_created_ship_id) || 0 }
+  store.save(store.entries)
+}
+
+function duePickups() {
+  const store = pendingStore()
+  if (!store) return []
+  const due = []
+  let changed = false
+  const docks = kdock()
+  const states = dockStates()
+  for (const [key, record] of Object.entries(store.entries)) {
+    const index = Number(key)
+    const dock = docks[index]
+    if (!dock || !UI.receive[index]) continue
+    const time = Number(dock.api_complete_time)
+    const ship = Number(dock.api_created_ship_id)
+    if (states[index] === 'empty' || (time > 0 && time !== record.time) ||
+        (ship > 0 && record.ship && ship !== record.ship)) {
+      delete store.entries[key]
+      changed = true
+    } else if (states[index] === 'complete') due.push(index)
+  }
+  if (changed) store.save(store.entries)
+  return due
+}
+
+async function collectPending() {
+  const cfg = require('./settings').settings.get()
+  if (!cfg.master || cfg.dailyCraft?.enabled || isBusy() || !duePickups().length) return { ok: true, waiting: true }
+  takeLock()
+  try {
+    const result = await receiveCompleted({ pendingOnly: true })
+    duePickups()
+    if (!result.ok) return result
+    return await recoverPort()
+  } finally {
+    releaseLock()
+  }
+}
+
 async function receiveCompleted(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 15000
-  const entered = await goToFactory()
+  const entered = await goToFactory({ pickup: options.pendingOnly })
   if (!entered.ok) return entered
   let count = 0
   for (let index = 0; index < UI.receive.length; index += 1) {
     if (dockStates()[index] !== 'complete') continue
+    if (options.pendingOnly && !duePickups().includes(index)) continue
     const collected = await collectOne(index, timeoutMs)
     if (!collected.ok) return collected
     if (!collected.skipped) count += 1
@@ -869,6 +938,7 @@ async function speedupDocks(options = {}) {
   }
   if (!targets.length) return { ok: true, skipped: 'nothing-building' }
   for (const index of targets) {
+    if (dockStates()[index] !== 'building') continue
     // eslint-disable-next-line no-await-in-loop
     const response = poi.onceResponse(
       detail => detail && detail.path && detail.path.endsWith('api_req_kousyou/speedchange'),
@@ -1326,6 +1396,8 @@ module.exports = {
   develop,
   construct,
   receiveCompleted,
+  duePickups,
+  collectPending,
   speedupDocks,
   newSortIsActive,
   ensureNewSort,

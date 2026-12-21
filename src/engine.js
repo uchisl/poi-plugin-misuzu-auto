@@ -595,6 +595,8 @@ class Engine {
                       // the whole batch in one flow, so nothing else can take the port between two
                       // dispatches and leave a fleet idle
                       ? await expeditionFlow.dispatchAll(flow.batch)
+                      : flow.type === 'factoryPickup'
+                        ? await factoryFlow.collectPending()
                       : flow.type === 'dailyCraft'
                         ? await require('./factory-flow').runStep({ manual: Boolean(flow.manual) })
                       : await expeditionFlow.dispatch(flow.deckId, flow.missionId)
