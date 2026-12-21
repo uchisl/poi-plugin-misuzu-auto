@@ -78,6 +78,8 @@ class Engine {
     /** deck:mission keys already warned about, so the log does not repeat forever */
     this.warned = new Set()
     this.composeWarned = new Set()
+    /** deck:mission -> failed 自動編成 attempts (a failed compose may be retried, up to a cap) */
+    this.composeTries = new Map()
   }
 
   subscribe(fn) {
@@ -636,6 +638,9 @@ class Engine {
         // branch, so flow-driven sorties never advanced `sortieRuns` — the panel always showed 0
         // and the "次数上限" check in the sortie task never fired.
         if (proposal.taskId === 'sortie') this.counters.sortieRuns += 1
+        if (proposal.taskId === 'expedition-compose' && proposal.meta) {
+          this.composeTries.delete(`${proposal.meta.deckId}:${proposal.meta.missionId}`)
+        }
         if (proposal.taskId === 'sparkle' && result && result.runs) this.counters.sparkleRuns += Number(result.runs) || 0
         if (proposal.taskId === 'farm' && result && result.cycles) this.counters.farmCycles += Number(result.cycles) || 0
         if (proposal.taskId === 'farmMaterials' && result && result.cycles) {
@@ -724,6 +729,23 @@ class Engine {
       this.counters.errors += 1
       this.lastError = `${fmtClock(Date.now())} ${message}`
       this.lastRun = { taskId: proposal.taskId, label: proposal.label, at: Date.now(), ok: false, message }
+      // An expedition auto-compose that failed half-way must not block its deck for the rest of the
+      // session.  `composeWarned` is set when the plan is proposed, so one failure left the fleet in
+      // whatever partial state the flow reached (measured: fleet 4 with 4 of its 5 ships and 2 of
+      // its 3 drum carriers), the requirement check kept failing, and 遠征 21 was skipped silently
+      // forever — neither the warning nor another compose was ever produced.  Retry after the
+      // error backoff, up to a small cap so a plan that cannot be applied does not loop.
+      if (proposal.taskId === 'expedition-compose' && proposal.meta) {
+        const key = `${proposal.meta.deckId}:${proposal.meta.missionId}`
+        const tries = (this.composeTries.get(key) || 0) + 1
+        this.composeTries.set(key, tries)
+        if (tries <= 3) {
+          this.composeWarned.delete(key)
+          this.warned.delete(key)
+        } else {
+          log.warn(`远征 ${proposal.meta.missionId} 自动编成连续失败 ${tries} 次，已暂停自动编成（修改编成或重载插件后重试）`)
+        }
+      }
       const safety = settings.get().safety || {}
       const backoff = Number(safety.errorBackoff) || 60000
       this.backoffUntil = Date.now() + backoff
