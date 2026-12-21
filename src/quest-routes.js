@@ -52,7 +52,7 @@ function stage(route) {
   if (map === '7-2-1') args.push('--max-ships', '5')
   if (route.fleet) args.push('--require-stype', route.fleet)
   const trainees = route.trainees || []
-  const key = trainees.length ? 'idle-v1/train/' + trainees.join(',') : 'idle-v1'
+  const key = trainees.length ? 'idle-v1/train-flagship/' + trainees.join(',') : 'idle-v1'
   return { no, code, map, rank, args, key, trainees }
 }
 

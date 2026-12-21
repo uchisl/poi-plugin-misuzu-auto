@@ -2146,7 +2146,7 @@ function IdleQuestSettings({ quest, patch, skipNumbers }) {
               ships: ships.filter(ship => ship.id === chosen[i] || !chosen.includes(ship.id)),
               onPick: ship => pick(i, ship),
             }))))),
-    h(Hint, null, '空闲日周常共用此名单，所选舰娘必须全部编入，位置由 BrainOff 决定。留空恢复自动配队。Bd4、Bw2 和「2-2补给」预设不使用名单。'),
+    h(Hint, null, '空闲日周常共用此名单。第一艘固定为旗舰，其余所选舰娘必须编入。留空恢复自动配队。Bd4、Bw2 和「2-2补给」预设不使用名单。'),
     h(Row, { label: '作战地图' },
       h(Select, { value: row.code, width: 230, onChange: choose,
         options: routes.map(r => ({ value: r.code, label: r.code + ' ' + r.title + ' · ' + display(mapOf(r)) +

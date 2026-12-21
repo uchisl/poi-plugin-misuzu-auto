@@ -75,6 +75,7 @@ async function run() {
   cfg.quest.idleTrainees = [123]
   assert.deepEqual(stage(214).trainees, [123])
   assert.notEqual(planKey(stage(214)), regularKey)
+  assert.notEqual(planKey(stage(214)), planKey({ ...stage(214), key: 'idle-v1/train/123' }))
   assert.deepEqual(stage(201).trainees, [123])
   assert.deepEqual(stage(218).trainees, [])
   assert.deepEqual(stage(211).trainees, [])

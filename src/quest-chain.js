@@ -46,6 +46,7 @@ function liveServices() {
     validate(q, plan, reused = false) {
       const ships = poi.getShips()
       if (q.trainees?.some(id => !plan.ships.includes(id))) throw new Error('方案缺少指定练级舰娘')
+      if (q.trainees?.length && plan.ships[0] !== q.trainees[0]) throw new Error('练级名单首舰未担任旗舰')
       if (plan.ships.some(id => !ships[id])) throw new Error('港区快照与当前舰娘列表不符')
       if (plan.ships.some((id, i) => plan.equips[i][6] && !require('./equipment').expansionOpen(ships[id])))
         throw new Error('增设状态与港区快照不符，未确认已开孔')

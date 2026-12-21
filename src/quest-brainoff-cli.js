@@ -17,7 +17,8 @@ if (trainees.length) {
   const read = loader.loadPort
   loader.loadPort = (...args) => inventory.withTrainees(read(...args), trainees, constraints)
   const port = loader.loadPort(null, { quiet: true })
-  process.argv.push('--include', trainees.map(id => port.shipByRosterId.get(id).name).join(','))
+  const names = trainees.map(id => port.shipByRosterId.get(id).name)
+  process.argv.push('--include', names.join(','), '--require-flag-ship', names[0])
 }
 const bridge = require(path.join(path.dirname(cli), 'planBridge'))
 const build = bridge.buildPlanFromOptItem

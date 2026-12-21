@@ -38,6 +38,7 @@ async function main() {
   poi.getFleets = poi.getDockStatus = () => []
   for (const cached of [true, false]) {
     assert.throws(() => services.validate({ ...q, trainees: [3] }, plan, cached), /指定练级/)
+    assert.throws(() => services.validate({ ...q, trainees: [2, 1] }, plan, cached), /旗舰/)
   }
   let cached = false
   const cache = { get: () => null, set: () => { cached = true } }
@@ -46,6 +47,7 @@ async function main() {
   assert.match((await run()).reason, /#239/)
   assert.strictEqual(cached, false)
   remodel.previewLoadout = () => ({ plan: { missingCount: 0 }, donors: new Map() })
+  assert.doesNotThrow(() => services.validate({ ...q, trainees: [1, 2] }, plan))
   assert.strictEqual((await run()).plan, plan)
   assert.strictEqual(cached, true)
 }
