@@ -7,6 +7,8 @@
  */
 
 const assert = require('assert')
+const fs = require('fs')
+const os = require('os')
 const path = require('path')
 
 const SRC = path.join(__dirname, '..', 'src')
@@ -158,6 +160,68 @@ test('a teammate gives up equipment its own new loadout no longer uses', () => {
   assert.strictEqual(take.instanceId, 201)
   assert.strictEqual(take.fromShip, 10, 'the donor is named, so the executor can strip it')
 })
+
+test('a teammate gives up an expansion item its own new loadout no longer uses', () => {
+  // 雪風改二 holds the only #240 in its expansion slot and is switching to 熟練見張員 while
+  // 時雨改三 wants that #240 in its own expansion.  Claiming 雪風's current expansion item
+  // unconditionally made 時雨 report 「缺少可用装备 #240」 even though the donor is in the deck.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kan-equip-exslot-'))
+  try {
+    const modDir = path.join(root, 'plugins-extra', 'node_modules', 'poi-plugin-brainoff')
+    fs.mkdirSync(path.join(modDir, 'src', 'data'), { recursive: true })
+    fs.writeFileSync(path.join(modDir, 'package.json'),
+      JSON.stringify({ name: 'poi-plugin-brainoff', version: '1.6.0' }))
+    fs.writeFileSync(path.join(modDir, 'src', 'data', 'portLoader.js'),
+      'module.exports = { canEquipExSlotMaster: () => true }\n')
+    const previous = global.window
+    global.window = { APPDATA_PATH: root }
+    try {
+      const yukikaze = { ...makeShip(10, '雪風改二', [-1, -1, -1]), api_slot_ex: 2401 }
+      const shigure = { ...makeShip(20, '時雨改三', [-1, -1, -1, -1]), slotCount: 4, api_slot_ex: 2402 }
+      const equipsMap = {
+        2401: { api_id: 2401, api_slotitem_id: 240, api_level: 0 },
+        2402: { api_id: 2402, api_slotitem_id: 20, api_level: 4 },
+      }
+      const inventory = [
+        makeInv(2401, 240, '22号対水上電探改四(後期調整型)', 12, { holder: 10 }),
+        makeInv(2402, 20, '三式爆雷投射機', 15, { holder: 20, level: 4 }),
+        makeInv(2501, 129, '熟練見張員', 39, { holder: 0 }),
+      ]
+      const lookup = id => (id === 10 ? yukikaze : id === 20 ? shigure : null)
+      const move = equipPlan.planDeckLoadout({
+        ships: [10, 20, 0, 0, 0, 0],
+        desiredEquips: [[0, 0, 0, 0, 0, 0, 129], [0, 0, 0, 0, 0, 0, 240]],
+        shipLookup: lookup,
+        inventory,
+        equipsMap,
+      })
+      assert.strictEqual(move.warnings.length, 0, 'no missing-equipment warning: ' + move.warnings.join('；'))
+      assert.strictEqual(move.missingCount, 0)
+      assert.strictEqual(move.steps[0].slots.find(s => s.slot === 6).masterId, 129)
+      const take = move.steps[1].slots.find(s => s.slot === 6)
+      assert.strictEqual(take.action, 'equip')
+      assert.strictEqual(take.instanceId, 2401)
+      assert.strictEqual(take.fromShip, 10, 'the teammate holding the radar is named as donor')
+
+      // An unmentioned expansion slot is still left alone, so its copy stays reserved.
+      const kept = equipPlan.planDeckLoadout({
+        ships: [10, 20, 0, 0, 0, 0],
+        desiredEquips: [[0, 0, 0], [0, 0, 0, 0, 0, 0, 240]],
+        shipLookup: lookup,
+        inventory,
+        equipsMap,
+      })
+      assert.strictEqual(kept.missingCount, 1)
+      assert.match(kept.warnings[0], /時雨改三 补强增设缺少可用装备 #240/)
+    } finally {
+      if (previous === undefined) delete global.window
+      else global.window = previous
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 
 test('a teammate keeps a copy its own loadout still needs, even in another slot', () => {
   // 武蔵 still wants its FuMO25 (moving it to slot 2), so 妙高 may not take the only copy.

@@ -262,8 +262,12 @@ function planDeckLoadout(input) {
     )
     const normalCount = current.length
     // Slot 6 of a saved plan always maps to the separate expansion picker (-1).
-    // No target means leave the expansion alone, including for older presets.
-    if (ship.api_slot_ex > 0) claimed.add(ship.api_slot_ex)
+    // No target means leave the expansion alone, including for older presets — so its current
+    // item stays on the ship.  When slot 6 IS specified it is appended to `current` below and
+    // claimed only if the desired item matches; claiming it here regardless locked the donor's
+    // copy out of the deck: 雪風改二 holding the only #240 in its expansion while 時雨改三 wanted
+    // it in its own reported 「缺少可用装备」 even though the holder was giving it up.
+    if (!rawDesired[6] && ship.api_slot_ex > 0) claimed.add(ship.api_slot_ex)
     if (rawDesired[6]) {
       // An expansion-only edit must not empty the ordinary slots on a newly selected ship.
       if (!rawDesired.slice(0, 6).some(Boolean)) {
@@ -423,7 +427,8 @@ function planDeckLoadout(input) {
       const picked = candidates[0] || null
       if (!picked) {
         const label = `#${want.masterId}`
-        warnings.push(`${item.ship.name || `#${item.shipId}`} 第 ${idx + 1} 槽缺少可用装备 ${label}`)
+        const slotLabel = slot === 6 ? '补强增设' : `第 ${idx + 1} 槽`
+        warnings.push(`${item.ship.name || `#${item.shipId}`} ${slotLabel}缺少可用装备 ${label}`)
         slotPlans.push({ slot, action: 'missing', masterId: want.masterId, instanceId: 0, fromShip: 0, name: label })
         continue
       }
