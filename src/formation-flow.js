@@ -500,9 +500,41 @@ async function detectFormationScreen() {
     if (page.overlay) return { screen: 'unknown', via: 'scene', overlay: page.overlay }
   }
   if (apiScreen().screen === 'formation') return { screen: 'formation', via: 'api_get_member/preset_deck' }
-  if (!uiAnchors.ready('formation.slot1')) return { screen: 'unknown', reason: 'formation.slot1 未校准' }
-  const hit = await uiAnchors.verify(bridge, 'formation.slot1', { local: true }).catch(() => ({ ok: false }))
-  return { screen: hit.ok ? 'formation' : 'unknown', score: hit.score }
+  // Template fallback: `formation.slot1` is calibrated on few installs, but the fleet tabs
+  // (`formation.deck1..4`) usually are.  Any of them on screen is 編成.  Measured: when the scene
+  // graph and the packet both came up empty (runtime just re-installed, packet older than the
+  // window) the flow gave up on a screen it was looking at while the deck tabs were right there.
+  const names = ['formation.slot1', 'formation.deck1', 'formation.deck2', 'formation.deck3', 'formation.deck4']
+  if (!names.some(name => uiAnchors.ready(name))) return { screen: 'unknown', reason: 'formation.slot1 未校准' }
+  for (const name of names) {
+    if (!uiAnchors.ready(name)) continue
+    // eslint-disable-next-line no-await-in-loop
+    const hit = await uiAnchors.verify(bridge, name, { local: true }).catch(() => ({ ok: false }))
+    if (hit.ok) return { screen: 'formation', via: name, score: hit.score }
+  }
+  return { screen: 'unknown', reason: 'formation 模板未命中' }
+}
+
+/**
+ * Wait for 編成 to be detected, polling for up to `timeoutMs`.
+ *
+ * A single check after a fixed pause missed screens that were still drawing: the client loads
+ * `organize_*.json` and the fleet cards first, and on a busy machine that takes longer than the
+ * old 2.5 s.  The caller then pressed 母港 on a 編成 that had just appeared, the loop bounced
+ * port → 編成 → port, and it ended with 「没有进入编成界面（未收到 api_get_member/preset_deck）」
+ * while the game was in fact sitting on 編成.  Polling also means the last press of the loop is
+ * checked: previously the loop returned failure right after its final press without looking.
+ */
+async function waitForFormationScreen(timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs
+  let state = await detectFormationScreen()
+  while (state.screen !== 'formation' && Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    await pacing.pause(400)
+    // eslint-disable-next-line no-await-in-loop
+    state = await detectFormationScreen()
+  }
+  return state
 }
 
 /** Walk from the port into the 編成 screen. */
@@ -527,7 +559,8 @@ async function goToFormation(maxSteps = 4) {
     // Always press: going home is a precondition, not the goal, and a failed returnToPort must
     // not turn this loop into a silent no-op again.
     await tap(FORMATION_UI.portEntry, '母港「編成」')
-    await pacing.pause(2500)
+    const shown = await waitForFormationScreen(4000)
+    if (shown.screen === 'formation') return { ok: true }
   }
   return { ok: false, reason: '没有进入编成界面（未收到 api_get_member/preset_deck）' }
 }

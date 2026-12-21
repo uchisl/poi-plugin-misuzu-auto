@@ -150,4 +150,29 @@ test('goToFormation always presses 編成, even when going home failed', () => {
   assert.doesNotMatch(guard, /continue/, 'and the guard does not skip the press')
 })
 
+test('goToFormation checks the screen after the last press (polling, not a fixed pause)', () => {
+  // Measured: the flow pressed 編成 four times, gave up with 「没有进入编成界面（未收到
+  // api_get_member/preset_deck）」 — and the game was sitting on 編成, opened by that last press
+  // (the loop returned failure right after its final pause without ever looking).  A single check
+  // after 2.5 s also missed screens that were still loading, and the next iteration pressed 母港
+  // on a 編成 that had just appeared.
+  const src = require('fs').readFileSync(path.join(SRC, 'formation-flow.js'), 'utf8')
+  const at = src.indexOf('async function goToFormation')
+  const body = src.slice(at, at + 2600)
+  assert.match(body, /waitForFormationScreen\(/, 'it polls for the screen after pressing 編成')
+  assert.match(body, /if \(shown\.screen === 'formation'\) return \{ ok: true \}/, 'the screen opened by a press is accepted inside the loop')
+  const helper = src.slice(src.indexOf('async function waitForFormationScreen'), at)
+  assert.match(helper, /while \(state\.screen !== 'formation' && Date\.now\(\) < deadline\)/, 'polling is bounded')
+  assert.match(helper, /await pacing\.pause\(/, 'and waits between checks')
+})
+
+test('detectFormationScreen falls back to the calibrated fleet-tab templates', () => {
+  // formation.slot1 is calibrated on few installs; the deck tabs (formation.deck1..4) usually are.
+  const src = require('fs').readFileSync(path.join(SRC, 'formation-flow.js'), 'utf8')
+  const at = src.indexOf('async function detectFormationScreen')
+  const body = src.slice(at, at + 1800)
+  assert.match(body, /'formation\.slot1', 'formation\.deck1', 'formation\.deck2', 'formation\.deck3', 'formation\.deck4'/, 'all calibrated formation templates are tried')
+  assert.match(body, /uiAnchors\.verify\(bridge, name, \{ local: true \}\)/, 'each is verified on the live frame')
+})
+
 console.log(`\n${passed} tests passed`)

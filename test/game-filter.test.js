@@ -799,6 +799,65 @@ test('modernize filter builds ship plans and supports fodderIds on 改装', () =
   }
 })
 
+console.log('runtime: screen detection')
+
+// A fake scene graph: an organize overlay node that is the only thing `screen()` looks for.
+function fakeStage(children = []) {
+  return { children, _destroyed: false }
+}
+const organizeNode = () => ({
+  children: [],
+  _destroyed: false,
+  worldVisible: true,
+  deckLayer: {},
+  _onClickShipChange() {},
+})
+
+test('screen() reports organize when the 編成 overlay is in the captured stage', () => {
+  const page = fakePage()
+  const prevWin = global.window
+  const prevDoc = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({ version: 'test-screen', enabled: false, ships: [] })
+    const stage = fakeStage([organizeNode()])
+    // the runtime captures the stage from the renderer's first render call
+    page.window.PIXI.WebGLRenderer.prototype.render.call({}, stage)
+    const res = page.window.__kanauto_filter.screen()
+    assert.strictEqual(res.ok, true)
+    assert.strictEqual(res.overlay, 'organize')
+    assert.strictEqual(res.organize, true)
+  } finally {
+    global.window = prevWin
+    global.document = prevDoc
+  }
+})
+
+test('screen() still sees the stage after dispose() and a re-install on the same page', () => {
+  // A re-install with the same runtime source (same version) used to skip the render hook because
+  // it only compared `__kanauto_ver`: the old wrapper still pointed at the disposed state, the new
+  // state never captured a stage, and screen() answered "no-stage" for the rest of the page's life.
+  const page = fakePage()
+  const prevWin = global.window
+  const prevDoc = global.document
+  global.window = page.window
+  global.document = page.document
+  try {
+    gameFilterRuntime({ version: 'test-reinstall', enabled: false, ships: [] })
+    page.window.__kanauto_filter.dispose()
+    gameFilterRuntime({ version: 'test-reinstall', enabled: false, ships: [] })
+    const stage = fakeStage([organizeNode()])
+    page.window.PIXI.WebGLRenderer.prototype.render.call({}, stage)
+    const res = page.window.__kanauto_filter.screen()
+    assert.strictEqual(res.ok, true, 'stage captured by the new runtime: ' + JSON.stringify(res))
+    assert.strictEqual(res.overlay, 'organize')
+  } finally {
+    global.window = prevWin
+    global.document = prevDoc
+  }
+})
+
 Promise.all(pending).then(() => {
   console.log(`\n${passed} tests passed`)
 })

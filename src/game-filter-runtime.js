@@ -944,11 +944,15 @@ function gameFilterRuntime(payload) {
     if (!PIXI) return
 
     // 1) the stage, captured from the renderer: the cheapest reliable way to reach the scene graph
+    // The wrapper closes over THIS runtime's `state`, so a re-install (same VER, e.g. after
+    // `dispose()` deleted the old runtime) must wrap again — checking only the version left the
+    // old, disposed wrapper in place and the new `state.stage` stayed null forever, which made
+    // `screen()` answer "no-stage" and 编成 undetectable for the rest of the page's life.
     var renderers = [PIXI.WebGLRenderer, PIXI.CanvasRenderer, PIXI.Renderer]
     for (var i = 0; i < renderers.length; i += 1) {
       var R = renderers[i]
       if (!R || !R.prototype || typeof R.prototype.render !== 'function') continue
-      if (R.prototype.render.__kanauto_ver === VER) continue
+      if (R.prototype.render.__kanauto_state === state) continue
       var origRender = baseOf(R.prototype.render)
       var wrappedRender = (function (orig) {
         return function (displayObject) {
@@ -959,6 +963,7 @@ function gameFilterRuntime(payload) {
         }
       })(origRender)
       wrappedRender.__kanauto_ver = VER
+      wrappedRender.__kanauto_state = state
       wrappedRender.__kanauto_orig = origRender
       R.prototype.render = wrappedRender
     }
@@ -966,7 +971,7 @@ function gameFilterRuntime(payload) {
     // 2) every node that joins the scene passes through addChild, which is how a drawer opened
     //    later than this script is still found
     if (PIXI.Container && PIXI.Container.prototype && typeof PIXI.Container.prototype.addChild === 'function') {
-      if (PIXI.Container.prototype.addChild.__kanauto_ver !== VER) {
+      if (PIXI.Container.prototype.addChild.__kanauto_state !== state) {
         var origAdd = baseOf(PIXI.Container.prototype.addChild)
         var wrappedAdd = function () {
           var res = origAdd.apply(this, arguments)
@@ -980,6 +985,7 @@ function gameFilterRuntime(payload) {
           return res
         }
         wrappedAdd.__kanauto_ver = VER
+        wrappedAdd.__kanauto_state = state
         wrappedAdd.__kanauto_orig = origAdd
         PIXI.Container.prototype.addChild = wrappedAdd
       }
@@ -1125,6 +1131,21 @@ function gameFilterRuntime(payload) {
       var p = list[i] && list[i].prototype
       if (p && p._genFilterAndSortSlotItems && p._genFilterAndSortSlotItems.__kanauto_ver === VER) {
         p._genFilterAndSortSlotItems = p._genFilterAndSortSlotItems.__kanauto_orig
+      }
+    }
+    // Put the PIXI hooks back when they are still ours (a re-install wraps again with its own state).
+    var PIXI = W.PIXI
+    if (PIXI) {
+      var renderers = [PIXI.WebGLRenderer, PIXI.CanvasRenderer, PIXI.Renderer]
+      for (var ri = 0; ri < renderers.length; ri += 1) {
+        var RR = renderers[ri]
+        if (RR && RR.prototype && RR.prototype.render && RR.prototype.render.__kanauto_state === state) {
+          RR.prototype.render = RR.prototype.render.__kanauto_orig || baseOf(RR.prototype.render)
+        }
+      }
+      if (PIXI.Container && PIXI.Container.prototype && PIXI.Container.prototype.addChild &&
+          PIXI.Container.prototype.addChild.__kanauto_state === state) {
+        PIXI.Container.prototype.addChild = PIXI.Container.prototype.addChild.__kanauto_orig || baseOf(PIXI.Container.prototype.addChild)
       }
     }
     try {
