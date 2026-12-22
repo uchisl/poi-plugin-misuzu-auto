@@ -1,7 +1,20 @@
 'use strict'
 
 const assert = require('assert')
-const { candidate, materialize, prefer } = require('../src/quest-carrier')
+const { candidate, materialize, prefer, enginePath } = require('../src/quest-carrier')
+const fs = require('fs')
+const path = require('path')
+const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'misuzu-engine-'))
+try {
+  for (const [file, dir] of [['combat', 'rules'], ['sortie', 'sim']]) {
+    assert.strictEqual(enginePath(root, file), 'engine/' + file)
+    fs.mkdirSync(path.join(root, dir))
+    fs.writeFileSync(path.join(root, dir, file + '.js'), '')
+    assert.strictEqual(enginePath(root, file), dir + '/' + file)
+  }
+} finally {
+  fs.rmSync(root, { recursive: true, force: true })
+}
 const combat = {
   isCarrier: s => s.carrier,
   nightPlaneKind: e => e?.kind,

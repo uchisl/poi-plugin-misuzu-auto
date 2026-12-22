@@ -88,9 +88,15 @@ function candidate(base, combat, fits, fba, night) {
   return changed ? ships : null
 }
 
+// BrainOff 1.1 split engine/ into rules/ and sim/. Keep the 1.0.x layout usable.
+function enginePath(root, file) {
+  const current = file === 'combat' ? 'rules/combat' : 'sim/sortie'
+  return require('fs').existsSync(require('path').join(root, current + '.js')) ? current : 'engine/' + file
+}
+
 function refine(root, map, item, options, rank) {
   const load = file => require(require('path').join(root, file))
-  const combat = load('engine/combat')
+  const combat = load(enginePath(root, 'combat'))
   const loader = load('data/portLoader')
   const port = loader.loadPort()
   if (!item.ships.some(s => combat.isCarrier(port.shipByRosterId.get(s.rosterId)))) return item
@@ -107,7 +113,7 @@ function refine(root, map, item, options, rank) {
   }
   if (!variants.length) return item
   const { MAPS, ENEMIES } = load('data/maps')
-  const { runMonteCarlo } = load('engine/sortie')
+  const { runMonteCarlo } = load(enginePath(root, 'sortie'))
   const opts = {
     trials: 10000, seed: 7254, hqLevel: port.admiral.level, fullHpStart: true, condOverride: 49,
     formation: item.formation, nodeFormations: item.nodeFormations, routeChoices: item.routeChoices,
@@ -139,4 +145,4 @@ function prefer(result, best, baseline, key) {
       result.avgCost.buckets <= best.avgCost.buckets + 0.05)
 }
 
-module.exports = { refine, candidate, materialize, prefer }
+module.exports = { refine, candidate, materialize, prefer, enginePath }
