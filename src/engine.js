@@ -322,7 +322,7 @@ class Engine {
 
 
     if (recoverPractice) {
-      this.lastProposal = { taskId: 'practice', label: '继续确认演习结算', flow: { type: 'practice', recovery: true } }
+      this.lastProposal = { taskId: 'practice', label: '继续处理演习战斗或结算', flow: { type: 'practice', recovery: true } }
       this.notify()
       await this.runProposal(this.lastProposal)
       return

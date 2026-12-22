@@ -31,6 +31,18 @@ let resultClicks = 0
 let stall = false
 let battleScenario = ''
 let clock = 0
+let nightClicks = 0
+let formations = 0
+const sortie = require('../src/sortie-flow')
+sortie.formationScreenShowing = async () => ({ ok: battleScenario === 'slowFormation' && screen === 'waitingBattle' })
+sortie.chooseFormation = async id => {
+  assert.equal(id, 1)
+  formations++
+  clock += 5000
+  emit('/api_req_practice/battle', {}, { api_deck_id: 1, api_enemy_id: 205 - remaining })
+  screen = 'day'
+  return { ok: true }
+}
 // Preserve the central glyph but replace the entire outer gear/background.
 const marker = require('../src/result-next').resultNextTemplate()
 frames.result = { width: 1200, height: 720, data: Buffer.alloc(1200 * 720 * 4) }
@@ -79,8 +91,23 @@ require('../src/expedition-flow').returnToPort = async () => {
   return { ok: true }
 }
 anchors.grabFrame = async () => {
+  if (screen === 'starting') {
+    clock += battleScenario === 'timeoutStart' ? 181000 : 16000
+    screen = 'waitingBattle'
+    return frames.menu
+  }
+  if (screen === 'waitingBattle') {
+    if (battleScenario === 'slowStart') {
+      emit('/kcsapi/api_req_practice/battle', {}, { api_deck_id: 1, api_enemy_id: 205 - remaining })
+    }
+    if (battleScenario === 'resultOnly') {
+      screen = 'nightEnding'
+    } else {
+      screen = 'day'
+    }
+  }
   if (screen === 'day') {
-    clock += battleScenario === 'late' ? 181000 : 109000
+    clock += battleScenario === 'late' ? 181000 : nightClicks ? 2500 : 109000
     return frames.menu
   }
   if (screen === 'night') {
@@ -124,6 +151,10 @@ bridge.clickGameDirect = async (x, y, { source }) => {
   } else if (source.includes('开始演习')) {
     if (rejected) throw new Error('cancelled')
     starts++
+    if (['slowStart', 'slowFormation', 'missingStart', 'resultOnly', 'timeoutStart'].includes(battleScenario)) {
+      screen = 'starting'
+      return
+    }
     emit('/api_req_practice/battle', {}, { api_deck_id: 1, api_enemy_id: 205 - remaining })
     assert(flow.battleOpen())
     if (battleScenario) {
@@ -135,8 +166,16 @@ bridge.clickGameDirect = async (x, y, { source }) => {
     screen = 'result'
   } else if (source.includes('夜战突入')) {
     assert.equal(screen, 'day')
+    assert.deepEqual([x, y], [768, 365])
+    nightClicks++
+    if (battleScenario === 'lostClick' && nightClicks === 1) return
     screen = 'night'
     if (battleScenario === 'night') emit('/kcsapi/api_req_practice/midnight_battle', {})
+  } else if (source.includes('不追击')) {
+    assert.equal(screen, 'day')
+    assert.deepEqual([x, y], [447, 365])
+    nightClicks++
+    screen = 'nightEnding'
   } else if (source.includes('确认演习结算')) {
     assert.equal(screen, 'result')
     assert.deepEqual([x, y], [1130, 648])
@@ -238,10 +277,22 @@ async function test() {
   const night = require('../src/night-screen')
   const detect = night.nightShowing
   try {
-    night.nightShowing = async () => ({ ok: screen === 'day' && battleScenario !== 'late' })
+    night.nightShowing = async () => {
+      if (screen === 'day' && battleScenario === 'staleNight') {
+        emit('/api_port/port', {})
+        return { ok: true }
+      }
+      return { ok: screen === 'day' && battleScenario !== 'late' }
+    }
     Date.now = () => clock
-    for (battleScenario of ['night', 'nightWithoutPacket', 'late']) {
+    for (battleScenario of [
+      'night', 'nightWithoutPacket', 'late', 'slowStart', 'slowFormation',
+      'missingStart', 'resultOnly', 'timeoutStart', 'lostClick', 'staleNight',
+    ]) {
       clock = 12 * 3600000
+      nightClicks = 0
+      formations = 0
+      practice.nightBattle = battleScenario !== 'missingStart'
       settings.writeData('practiceProgress', null)
       remaining = 1
       const beforeStarts = starts
@@ -254,10 +305,28 @@ async function test() {
         emit('/kcsapi/api_req_practice/battle_result', { api_win_rank: 'A' })
         assert(flow.canRecover(), 'late receipt belongs to the timed-out automatic battle')
         assert.equal((await flow.run(true)).action, 'recovered')
+      } else if (battleScenario === 'staleNight') {
+        assert.match(result.reason, /演习已退出/)
+        assert.equal(nightClicks, 0)
+      } else if (battleScenario === 'timeoutStart') {
+        assert.match(result.reason, /未能确认演习已开始/)
+        assert(!flow.canRecover())
+        screen = 'day'
+        emit('/kcsapi/api_req_practice/battle', {}, { api_deck_id: 1, api_enemy_id: 204 })
+        assert(flow.canRecover())
+        assert.equal((await flow.run(true)).action, 'recovered')
+        assert.equal(nightClicks, 1)
+      } else if (['missingStart', 'resultOnly'].includes(battleScenario)) {
+        assert.equal(result.action, 'recheck', result.reason)
+        assert.equal(nightClicks, battleScenario === 'missingStart' ? 1 : 0)
+        assert(!flow.readProgress().opponents.includes(204), 'never infer opponent credit from the prompt')
+        assert.equal((await flow.run()).action, 'finished')
       } else {
         assert.equal(result.action, 'finished', result.reason)
+        assert.equal(nightClicks, battleScenario === 'lostClick' ? 2 : 1)
       }
       assert.equal(starts, beforeStarts + 1)
+      assert.equal(formations, battleScenario === 'slowFormation' ? 1 : 0)
       assert(!flow.battleOpen())
       assert(!flow.canRecover())
     }
