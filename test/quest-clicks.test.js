@@ -14,6 +14,7 @@ let claimingFd3 = false
 let confirmation = false
 let pager = null
 let history = []
+let recovery = null
 const fd2 = { no: 606, type: 1, state: 3 }
 const fd3 = { no: 607, type: 1, state: 1 }
 const frame = { width: 1200, height: 720, data: Buffer.alloc(1200 * 720 * 4) }
@@ -23,7 +24,11 @@ function list(...quests) {
 stub('poi', {
   onResponse: fn => { packet = fn },
   getFleets: () => [],
-  onceResponse: async () => ({}),
+  onceResponse: async () => {
+    if (recovery?.timeout) throw new Error('timeout')
+    // Failed rolls count even when no equipment was obtained.
+    return { body: { api_get_items: Array.from({ length: recovery?.rows ?? 3 }, () => ({ api_id: -1 })) } }
+  },
 })
 stub('quest-data', {
   questDay: require('../src/quest-data').questDay,
@@ -51,13 +56,22 @@ stub('bridge', {
   assertNotStopped() {}, hoverAway: async () => {},
   clickGameDirect: async (x, y) => {
     clicks.push([x, y])
-    if (x === 394 && y === 509) {
+    if (recovery && x === 850 && y === 75) {
+      port = false
+      claimingFd3 = recovery.completed
+      list({ ...fd3, state: recovery.completed ? 3 : recovery.accepted ? 2 : 1 })
+    } else if (recovery && !claimingFd3 && x === 600 && y === 200) {
+      recovery.accepted = true
+      list({ ...fd3, state: 2 })
+    } else if (x === 394 && y === 509) {
       port = false
       inFactory = true
     } else if (x === 835 && y === 70) {
+      // A resumed step may leave and reopen the board in the same mock tick.
+      await new Promise(resolve => setTimeout(resolve, 5))
       inFactory = false
-      claimingFd3 = true
-      list({ ...fd3, state: 3 }, { no: 608, type: 1, state: 1 })
+      claimingFd3 = !recovery || recovery.completed
+      list({ ...fd3, state: claimingFd3 ? 3 : 2 }, { no: 608, type: 1, state: 1 })
     } else if (claimingFd3 && x === 600 && y === 200) {
       confirmation = true
     } else if (claimingFd3 && x === 600 && y === 600) {
@@ -132,6 +146,82 @@ async function run() {
   pager = { leftPage: 1, currentPage: 1 }
   assert.strictEqual((await quests.goToPage(2)).ok, false)
   assert.deepStrictEqual(clicks, [[610, 695]])
-  console.log('6 tests passed')
+  pager = null
+  const setMode = on => {
+    paint(622, 579, 758, 607, on ? [34, 143, 144, 255] : [65, 65, 65, 255])
+    paint(664, 586, 730, 600, [250, 245, 240, 255])
+    const knob = on ? 628 : 730
+    paint(knob, 581, knob + 24, 605, [200, 240, 240, 255])
+  }
+  async function startCase(alreadyActive = false) {
+    await quests.leaveQuestScreen()
+    await new Promise(resolve => setTimeout(resolve, 5))
+    history = []
+    factory.reset()
+    recovery = { accepted: alreadyActive, rows: 1, completed: false }
+    if (!alreadyActive) assert.strictEqual((await factory.runStep()).step, 'fd3-accept')
+    clicks.length = 0
+  }
+  async function developOnce(complete, toggles = 0) {
+    recovery.completed = complete
+    await new Promise(resolve => setTimeout(resolve, 5))
+    const result = await factory.runStep()
+    assert.ok(result.ok, result.reason)
+    assert.strictEqual(factory.progress().step, complete ? 'fd4-accept' : 'fd3-develop3')
+    assert.strictEqual(clicks.filter(([x, y]) => x === 1044 && y === 650).length, 1)
+    assert.strictEqual(clicks.filter(([x, y]) => x > 620 && x < 760 && y > 578 && y < 610).length, toggles)
+    assert.strictEqual(clicks.filter(([x, y]) => x === 600 && y === 600).length, complete ? 1 : 0)
+    if (!complete) assert.deepStrictEqual(clicks.slice(-2), [[100, 550], [100, 695]])
+    clicks.length = 0
+  }
+  // The switch looked on but the response confirmed just one attempt.
+  await startCase()
+  setMode(true)
+  await developOnce(false)
+  setMode(false)
+  await developOnce(false)
+  await developOnce(true)
+  // Every attempt to toggle was swallowed. Continue in verified single mode.
+  await startCase()
+  setMode(false)
+  await developOnce(false, 3)
+  await developOnce(false)
+  await developOnce(true)
+  // Restart after one attempt. The client only reports "in progress".
+  await startCase(true)
+  await developOnce(false)
+  await developOnce(true)
+  // A lost response must not cause a second batch when FD3 is already done.
+  await startCase()
+  recovery.timeout = true
+  setMode(true)
+  await developOnce(true)
+  // A lost request is not a confirmed attempt. Singles must still be able
+  // to finish a quest that was at zero when the request timed out.
+  await startCase()
+  recovery.timeout = true
+  await developOnce(false)
+  recovery.timeout = false
+  setMode(false)
+  await developOnce(false)
+  await developOnce(false)
+  await developOnce(true)
+  // A delayed quest update after a confirmed batch only rechecks the board.
+  await startCase()
+  setMode(true)
+  recovery.rows = 3
+  assert.strictEqual((await factory.runStep()).ok, false)
+  assert.strictEqual(factory.progress().step, 'fd3-claim')
+  recovery.completed = true
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.ok((await factory.runStep()).ok)
+  assert.strictEqual(factory.progress().step, 'fd4-accept')
+  assert.strictEqual(clicks.filter(([x, y]) => x === 1044 && y === 650).length, 1)
+  // No readable switch means no authorization to start development.
+  await startCase()
+  frame.data.fill(0)
+  assert.strictEqual((await factory.runStep()).ok, false)
+  assert.ok(!clicks.some(([x, y]) => x === 1044 && y === 650))
+  console.log('13 tests passed')
 }
 run().catch(err => { console.error(err); process.exitCode = 1 })

@@ -560,7 +560,8 @@ async function finishFactoryAction() {
 
 /** 開発 once (or three at once with 集中開発). */
 async function develop(options = {}) {
-  const concentrated = options.concentrated === true
+  const fd3 = chainRunning && CHAIN[stepIndex].key === 'fd3-develop3'
+  const concentrated = options.concentrated === true && !(fd3 && fd3Single)
   const timeoutMs = Number(options.timeoutMs) || 20000
   const entered = await goToFactory()
   if (!entered.ok) return entered
@@ -569,7 +570,14 @@ async function develop(options = {}) {
   // Set the mode explicitly, both ways.  The switch keeps whatever the player left it in, so
   // "concentrated: false" has to *close* it — a leftover 集中開発 would otherwise spend three times
   // the materials on a one-item quest.
-  const mode = await setConcentrate(concentrated)
+  let mode = await setConcentrate(concentrated)
+  if (fd3 && concentrated && !mode.ok && mode.on === false) {
+    // The toggle stayed off. Verify normal mode again in case the last tap
+    // was delayed. Never start on an unidentified screen.
+    fd3Single = true
+    log.warn('FD3 集中开发未开启，改为逐次普通开发')
+    mode = await setConcentrate(false)
+  }
   if (!mode.ok) {
     log.warn(`集中開発 开关识别/切换失败：${mode.reason}`)
     await leaveFactory().catch(() => {})
@@ -581,13 +589,26 @@ async function develop(options = {}) {
   )
   response.catch(() => {})
   await tap(UI.start, '「開発開始」')
+  let detail
   try {
-    await response
-    log.info(concentrated ? '集中開発（3 次）已执行' : '開発 1 次已执行')
-    return finishFactoryAction()
+    detail = await response
   } catch (_) {
-    return { ok: false, reason: '没有收到開発响应（api_req_kousyou/createitem）' }
+    if (!fd3) return { ok: false, reason: '没有收到開発响应（api_req_kousyou/createitem）' }
+    // The server may have accepted the request. Check the quest before
+    // spending again instead of repeating a batch on the next tick.
+    log.warn('FD3 开发响应超时，先核对任务状态')
   }
+  // Each attempt has a row, including failed rolls with item id -1.
+  const items = detail?.body?.api_get_items
+  const count = Array.isArray(items) ? items.length : 0
+  if (fd3) {
+    fd3Single = true
+    fd3Attempts += count
+    fd3Unconfirmed = count ? 0 : fd3Unconfirmed + 1
+    if (mode.on && count === 1) log.warn('FD3 实际仅开发 1 次，剩余次数改为普通开发')
+  }
+  log.info(count ? `开发回包确认 ${count} 次` : '开发次数未确认，按任务状态核对')
+  return finishFactoryAction()
 }
 
 /**
@@ -1110,6 +1131,16 @@ async function claimByNo(no, options = {}) {
     return { ok: true, skipped: 'already-collected' }
   }
   if (Number(found.state) !== questData.STATE.COMPLETED) {
+    if (no === 607 && chainRunning && CHAIN[stepIndex].key === 'fd3-claim' &&
+        Number(found.state) === questData.STATE.IN_PROGRESS) {
+      // A claim may run immediately after development or on a later tick.
+      // Always leave this visit so a stale list cannot be reused indefinitely.
+      await questFlow.dismissArtworkIfCovering()
+      await leaveQuestIfDone(questFlow, 'fd3-develop3')
+      if (fd3Unconfirmed >= 3) return { ok: false, reason: 'FD3 连续 3 次未确认开发结果，停止追加开发' }
+      if (fd3Attempts < 3) return { ok: true, retryDevelopment: true }
+      return { ok: false, reason: 'FD3 已达到开发次数上限，稍后重新核对任务，不追加开发' }
+    }
     await leaveQuestIfDone(questFlow, options.nextKey)
     return { ok: false, reason: `#${no} 还没有完成（状态 ${found.state}）` }
   }
@@ -1175,6 +1206,17 @@ const CHAIN = [
 let stepIndex = 0
 let started = false
 let pendingHome = false
+// A newly accepted FD3 can use a batch. On resume the percentage marker
+// cannot distinguish zero from one, so verify progress after each single.
+let fd3Single = false
+let fd3Attempts = 0
+let fd3Unconfirmed = 0
+
+function startFd3(single) {
+  fd3Single = single
+  fd3Attempts = 0
+  fd3Unconfirmed = 0
+}
 
 /**
  * Where the chain should resume from, read from the live quest states.
@@ -1250,6 +1292,7 @@ async function resume() {
     return progress()
   }
   stepIndex = detectStage()
+  if (CHAIN[stepIndex]?.key === 'fd3-develop3') startFd3(true)
   if (!CHAIN[stepIndex] || !QUEST_STEPS.has(CHAIN[stepIndex].key)) {
     const home = await questFlow.leaveQuestScreen()
     pendingHome = Boolean(home && !home.ok)
@@ -1304,6 +1347,14 @@ function reset() {
   stepIndex = 0
   started = false
   pendingHome = false
+  startFd3(false)
+}
+
+function retryFd3() {
+  fd3Single = true
+  stepIndex = CHAIN.findIndex(item => item.key === 'fd3-develop3')
+  log.info('FD3 仍在进行中，下一步普通开发 1 次后重新核对')
+  return pendingHome ? homeRetry() : { ok: true, step: 'fd3-claim', retryDevelopment: true }
 }
 
 /**
@@ -1332,6 +1383,7 @@ async function runStep(options = {}) {
     // flow into 工廠 before Fd1 was even accepted.
     chainRunning = true
     const result = await step.run()
+    if (result?.retryDevelopment) return retryFd3()
     if (result && result.waiting) {
       log.info(`工廠日常：${step.label}（${result.reason || '等待中'}）`)
       return { ok: true, waiting: true, step: step.key, reason: result.reason }
@@ -1360,8 +1412,9 @@ async function runStep(options = {}) {
         log.warn(`工廠日常：${step.label} 后仍未确认为進行中，停在本步`)
         return { ok: false, step: step.key, reason: '接取后未确认为進行中，未进入下一步' }
       }
+      if (step.key === 'fd3-accept') startFd3(result.skipped === 'in-progress')
     }
-    log.info(`工廠日常：${step.label} 完成`)
+    if (step.key !== 'fd3-develop3') log.info(`工廠日常：${step.label} 完成`)
     stepIndex += 1
     if (result.openClaim) {
       const claim = CHAIN[stepIndex]
@@ -1369,6 +1422,7 @@ async function runStep(options = {}) {
       if (!exit.ok) return { ok: false, step: claim.key, reason: exit.reason }
       if (exit.via === 'quest') {
         const reward = await claim.run()
+        if (reward.retryDevelopment) return retryFd3()
         if (!reward.ok) {
           log.warn(`工廠日常：${claim.label} 失败 —— ${reward.reason}`)
           return { ...reward, step: claim.key }
