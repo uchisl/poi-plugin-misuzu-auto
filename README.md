@@ -24,7 +24,7 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 ### 依赖
 
 - **远征**：识别、派遣和回收使用 poi 的游戏数据和画面，无需另装插件。推荐在 poi 插件管理器安装 `poi-plugin-ezexped`，用于编队校验和大成功规则。未安装或加载失败时，美铃小助手 使用覆盖范围较小的内置规则。
-- **连续出击任务**：通过 npm 安装 美铃小助手 时会同时安装 [BrainOff](https://github.com/Sasye/kc-BrainOff)（`poi-plugin-brainoff@^1.0.5`）。手动挂载 美铃小助手 时可直接复用 poi 已安装的兼容版本。请在 poi 中启用 BrainOff 并回一次母港，确认已导出港区快照。如果插件列表里没有 BrainOff，请用 poi 插件管理器安装。
+- **连续出击任务**：通过 npm 安装美铃小助手时会同时安装 [BrainOff](https://github.com/Sasye/kc-BrainOff)（`poi-plugin-brainoff@^1.1.0`）。手动挂载美铃小助手时可直接复用 poi 已安装的兼容版本。请在 poi 中启用 BrainOff 并回一次母港，确认已导出港区快照。如果插件列表里没有 BrainOff，请用 poi 插件管理器安装。
 - **任务资料**：推荐在 poi 插件管理器安装 `poi-plugin-quest-planner`，用于读取更多任务名称、条件和代号。缺少时只使用内置任务资料和游戏任务编号。
 
 在「演习」页选择模式并配置阵容后，再打开演习和总开关。任务模式会核对编成和任务栏，自选奖励留给玩家。固定模式保留舰娘当前装备。
@@ -53,7 +53,7 @@ This plugin was written entirely by AI using models including ds4.1, hy4, gemini
 ### Dependencies
 
 - **Expeditions**: Recognition, dispatch, and report collection use poi's game data and screen. Install `poi-plugin-ezexped` through poi's plugin manager for fleet checks and great success rules. If ezexped is missing or fails to load, Misuzu Assistant uses its built-in rules, which cover fewer cases.
-- **Sortie quest chains**: npm installs [BrainOff](https://github.com/Sasye/kc-BrainOff) (`poi-plugin-brainoff@^1.0.5`) with Misuzu Assistant. A manually linked checkout can reuse a compatible copy installed in poi. Enable BrainOff in poi and return to port to export a snapshot. If BrainOff is missing from the plugin list, install it through poi's plugin manager.
+- **Sortie quest chains**: npm installs [BrainOff](https://github.com/Sasye/kc-BrainOff) (`poi-plugin-brainoff@^1.1.0`) with Misuzu Assistant. A manually linked checkout can reuse a compatible copy installed in poi. Enable BrainOff in poi and return to port to export a snapshot. If BrainOff is missing from the plugin list, install it through poi's plugin manager.
 - **Quest data**: Install `poi-plugin-quest-planner` through poi's plugin manager for more quest names, requirements, and codes. Without it, Misuzu Assistant uses built-in quest data and in-game quest IDs.
 
 Choose a mode and configure the fleet in the Exercises tab, then enable Exercises and the master switch. Quest mode checks fleet requirements and the quest list. Players select choice rewards, and fixed lineups keep their current equipment.

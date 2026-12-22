@@ -17,20 +17,22 @@ function install(base, version) {
 
 try {
   const checkout = path.join(root, 'checkout')
-  const npm = install(checkout, '1.0.5')
+  const npm = install(checkout, '1.2.0')
   const poi = install(path.join(root, 'plugins'), '1.1.0')
-  install(path.join(root, 'plugins-extra'), '1.0.3')
+  const extra = install(path.join(root, 'plugins-extra'), '1.1.0')
   fs.mkdirSync(path.join(checkout, 'src'))
   for (const file of ['package.json', 'src/brainoff-path.js']) {
     fs.copyFileSync(path.join(__dirname, '..', file), path.join(checkout, file))
   }
   global.window = { APPDATA_PATH: root }
   const resolve = require(path.join(checkout, 'src/brainoff-path'))
+  assert.equal(resolve('cli.js'), path.join(extra, 'cli.js'))
+  install(path.join(root, 'plugins-extra'), '1.0.6')
   assert.equal(resolve('cli.js'), path.join(poi, 'cli.js'))
   install(path.join(root, 'plugins'), '2.0.0')
   assert.equal(resolve('data', 'portLoader'), path.join(npm, 'data', 'portLoader'))
-  install(checkout, '1.0.4')
-  assert.throws(() => resolve('cli.js'), /poi-plugin-brainoff@\^1\.0\.5/)
+  install(checkout, '1.0.5')
+  assert.throws(() => resolve('cli.js'), /poi-plugin-brainoff@\^1\.1\.0/)
 } finally {
   delete global.window
   fs.rmSync(root, { recursive: true, force: true })
