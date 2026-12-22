@@ -45,6 +45,8 @@ function liveServices() {
     sortie: options => require('./sortie-flow').runSortie(options),
     validate(q, plan, reused = false) {
       const ships = poi.getShips()
+      if (q.trainees?.some(id => !plan.ships.includes(id))) throw new Error('方案缺少指定练级舰娘')
+      if (q.trainees?.length && plan.ships[0] !== q.trainees[0]) throw new Error('练级名单首舰未担任旗舰')
       if (plan.ships.some(id => !ships[id])) throw new Error('港区快照与当前舰娘列表不符')
       if (plan.ships.some((id, i) => plan.equips[i][6] && !require('./equipment').expansionOpen(ships[id])))
         throw new Error('增设状态与港区快照不符，未确认已开孔')
@@ -61,18 +63,19 @@ function liveServices() {
           throw new Error('旧版空母配装需重新复验')
         }
         if (plan.tactics?.map !== q.map) throw new Error('海域与缓存战术不符')
-        const sailing = require('./formation-flow').sailingShipIds()
-        const docked = domain.dockedShipIds()
-        for (const id of plan.ships) {
-          if (sailing.has(id)) throw new Error('舰娘正在远征')
-          if (docked.has(id)) throw new Error('舰娘正在入渠')
-          if (!(ships[id].api_nowhp > 0)) throw new Error('舰娘耐久异常')
-        }
-        const preview = require('./remodel-flow').previewLoadout(1, plan.ships, plan.equips, { repairUniqueHolders: true })
-        if (preview.plan.missingCount) throw new Error(preview.plan.warnings.join('；'))
-        if (preview.donors.size && preview.donors.size > (Number(poi.getResourceMap()['桶']) || 0)) {
-          throw new Error('取用唯一装备所需的高速修复桶不足')
-        }
+      }
+      // The port may have changed during optimization. Check before caching or rebuilding the fleet.
+      const sailing = require('./formation-flow').sailingShipIds()
+      const docked = domain.dockedShipIds()
+      for (const id of plan.ships) {
+        if (sailing.has(id)) throw new Error('舰娘正在远征')
+        if (docked.has(id)) throw new Error('舰娘正在入渠')
+        if (!(ships[id].api_nowhp > 0)) throw new Error('舰娘耐久异常')
+      }
+      const preview = require('./remodel-flow').previewLoadout(1, plan.ships, plan.equips, { repairUniqueHolders: true })
+      if (preview.plan.missingCount) throw new Error(preview.plan.warnings.join('；'))
+      if (preview.donors.size && preview.donors.size > (Number(poi.getResourceMap()['桶']) || 0)) {
+        throw new Error('取用唯一装备所需的高速修复桶不足')
       }
     },
   }

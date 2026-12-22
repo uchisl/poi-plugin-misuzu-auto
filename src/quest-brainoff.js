@@ -53,6 +53,7 @@ async function optimize(q) {
       // The child has to outlive its own wall cap: 5 min of search plus start-up and the plan push.
       windowsHide: true, timeout: 420000, maxBuffer: 4 * 1024 * 1024,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KC_PLAN_PATH: file,
+        MISUZU_TRAINEES: JSON.stringify(q.trainees || []),
         MISUZU_BOSS_RANK: q.args.includes('kills') ? '' : q.rank },
     })
     for (const line of stdout.split(/\r?\n/)) {

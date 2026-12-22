@@ -134,7 +134,10 @@ function dockStates() {
     const state = Number(dock.api_state)
     const completeAt = Number(dock.api_complete_time) || 0
     if (state === 3) return 'complete'
-    if (state === 2) return 'building'
+    // Natural completion does not itself update poi's cached kdock response.
+    // This only schedules a visit. collectOne still requires the visual 完了 badge.
+    if (state === 2) return completeAt > 0 && completeAt <= Date.now() ? 'complete' : 'building'
+    if (state === 0) return 'empty'
     if (completeAt > 0) return 'building'
     return 'empty'
   })
@@ -184,7 +187,7 @@ async function waitForFactoryHub() {
 }
 
 /** Enter the 工廠 screen from the port. */
-async function goToFactory() {
+async function goToFactory({ pickup = false } = {}) {
   const expeditionFlow = require('./expedition-flow')
   const fd4 = chainRunning && CHAIN[stepIndex].key.startsWith('fd4-')
   if (fd4) {
@@ -197,7 +200,7 @@ async function goToFactory() {
   }
   const home = await recoverPort()
   if (!home.ok) return home
-  if (chainRunning) {
+  if (chainRunning || pickup) {
     const reports = await expeditionFlow.clearPendingReports({ portOnly: true })
     if (!reports.ok) return { ok: false, reason: '母港远征报告尚未清除，暂不进入工厂' }
   }
@@ -557,7 +560,8 @@ async function finishFactoryAction() {
 
 /** 開発 once (or three at once with 集中開発). */
 async function develop(options = {}) {
-  const concentrated = options.concentrated === true
+  const fd3 = chainRunning && CHAIN[stepIndex].key === 'fd3-develop3'
+  const concentrated = options.concentrated === true && !(fd3 && fd3Single)
   const timeoutMs = Number(options.timeoutMs) || 20000
   const entered = await goToFactory()
   if (!entered.ok) return entered
@@ -566,7 +570,14 @@ async function develop(options = {}) {
   // Set the mode explicitly, both ways.  The switch keeps whatever the player left it in, so
   // "concentrated: false" has to *close* it — a leftover 集中開発 would otherwise spend three times
   // the materials on a one-item quest.
-  const mode = await setConcentrate(concentrated)
+  let mode = await setConcentrate(concentrated)
+  if (fd3 && concentrated && !mode.ok && mode.on === false) {
+    // The toggle stayed off. Verify normal mode again in case the last tap
+    // was delayed. Never start on an unidentified screen.
+    fd3Single = true
+    log.warn('FD3 集中开发未开启，改为逐次普通开发')
+    mode = await setConcentrate(false)
+  }
   if (!mode.ok) {
     log.warn(`集中開発 开关识别/切换失败：${mode.reason}`)
     await leaveFactory().catch(() => {})
@@ -578,13 +589,26 @@ async function develop(options = {}) {
   )
   response.catch(() => {})
   await tap(UI.start, '「開発開始」')
+  let detail
   try {
-    await response
-    log.info(concentrated ? '集中開発（3 次）已执行' : '開発 1 次已执行')
-    return finishFactoryAction()
+    detail = await response
   } catch (_) {
-    return { ok: false, reason: '没有收到開発响应（api_req_kousyou/createitem）' }
+    if (!fd3) return { ok: false, reason: '没有收到開発响应（api_req_kousyou/createitem）' }
+    // The server may have accepted the request. Check the quest before
+    // spending again instead of repeating a batch on the next tick.
+    log.warn('FD3 开发响应超时，先核对任务状态')
   }
+  // Each attempt has a row, including failed rolls with item id -1.
+  const items = detail?.body?.api_get_items
+  const count = Array.isArray(items) ? items.length : 0
+  if (fd3) {
+    fd3Single = true
+    fd3Attempts += count
+    fd3Unconfirmed = count ? 0 : fd3Unconfirmed + 1
+    if (mode.on && count === 1) log.warn('FD3 实际仅开发 1 次，剩余次数改为普通开发')
+  }
+  log.info(count ? `开发回包确认 ${count} 次` : '开发次数未确认，按任务状态核对')
+  return finishFactoryAction()
 }
 
 /**
@@ -605,6 +629,9 @@ async function construct(options = {}) {
     if (collected.count) log.info(`没有空闲建造渠，已先收取 ${collected.count} 艘完成舰娘`)
     atHub = true
     free = freeDockIndex()
+  }
+  if (free < 0 && chainRunning && dockStates().slice(0, UI.docks.length).includes('building')) {
+    return { ok: true, waiting: true, reason: '等待建造渠自然完工' }
   }
   if (free < 0 || !UI.docks[free]) return { ok: false, reason: '没有空闲建造渠' }
   if (atHub) {
@@ -627,11 +654,16 @@ async function construct(options = {}) {
   await tap(UI.start, '「建造開始」')
   try {
     await response
-    log.info(`建造已开始（渠 ${free + 1}）`)
-    return finishFactoryAction()
   } catch (_) {
     return { ok: false, reason: '没有收到建造响应（api_req_kousyou/createship）' }
   }
+  log.info(`建造已开始（渠 ${free + 1}）`)
+  if (chainRunning && ['fd4-build2', 'fd4-build3'].includes(CHAIN[stepIndex].key)) {
+    // createship can arrive just before the kdock list. Never retry a successful build.
+    for (let i = 0; i < 12 && !Number(kdock()[free]?.api_complete_time); i++) await pacing.pause(250)
+    rememberBuild(free)
+  }
+  return finishFactoryAction()
 }
 
 // Both the hub and the ship reveal keep the same factory API marker. The
@@ -733,13 +765,71 @@ async function collectOne(index, timeoutMs) {
   return { ok: false, reason: `建造渠 ${index + 1} 收取未生效，请检查舰位、装备位或弹窗` }
 }
 
+function pendingStore() {
+  const owner = poi.getBasic()?.api_member_id
+  if (!owner) return null
+  const key = 'factoryPickups_' + require('crypto').createHash('sha256').update(String(owner)).digest('hex')
+  const { settings } = require('./settings')
+  return { entries: { ...settings.readData(key, {}) }, save(entries) { settings.writeData(key, entries) } }
+}
+
+function rememberBuild(index) {
+  const store = pendingStore()
+  const dock = kdock()[index]
+  const time = Number(dock?.api_complete_time)
+  if (!store || !(time > 0)) {
+    log.warn('未取得建造完成时间，无法登记后续自动收取')
+    return
+  }
+  store.entries[index] = { time, ship: Number(dock.api_created_ship_id) || 0 }
+  store.save(store.entries)
+}
+
+function duePickups() {
+  const store = pendingStore()
+  if (!store) return []
+  const due = []
+  let changed = false
+  const docks = kdock()
+  const states = dockStates()
+  for (const [key, record] of Object.entries(store.entries)) {
+    const index = Number(key)
+    const dock = docks[index]
+    if (!dock || !UI.receive[index]) continue
+    const time = Number(dock.api_complete_time)
+    const ship = Number(dock.api_created_ship_id)
+    if (states[index] === 'empty' || (time > 0 && time !== record.time) ||
+        (ship > 0 && record.ship && ship !== record.ship)) {
+      delete store.entries[key]
+      changed = true
+    } else if (states[index] === 'complete') due.push(index)
+  }
+  if (changed) store.save(store.entries)
+  return due
+}
+
+async function collectPending() {
+  const cfg = require('./settings').settings.get()
+  if (!cfg.master || cfg.dailyCraft?.enabled || isBusy() || !duePickups().length) return { ok: true, waiting: true }
+  takeLock()
+  try {
+    const result = await receiveCompleted({ pendingOnly: true })
+    duePickups()
+    if (!result.ok) return result
+    return await recoverPort()
+  } finally {
+    releaseLock()
+  }
+}
+
 async function receiveCompleted(options = {}) {
   const timeoutMs = Number(options.timeoutMs) || 15000
-  const entered = await goToFactory()
+  const entered = await goToFactory({ pickup: options.pendingOnly })
   if (!entered.ok) return entered
   let count = 0
   for (let index = 0; index < UI.receive.length; index += 1) {
     if (dockStates()[index] !== 'complete') continue
+    if (options.pendingOnly && !duePickups().includes(index)) continue
     const collected = await collectOne(index, timeoutMs)
     if (!collected.ok) return collected
     if (!collected.skipped) count += 1
@@ -869,6 +959,7 @@ async function speedupDocks(options = {}) {
   }
   if (!targets.length) return { ok: true, skipped: 'nothing-building' }
   for (const index of targets) {
+    if (dockStates()[index] !== 'building') continue
     // eslint-disable-next-line no-await-in-loop
     const response = poi.onceResponse(
       detail => detail && detail.path && detail.path.endsWith('api_req_kousyou/speedchange'),
@@ -1040,6 +1131,16 @@ async function claimByNo(no, options = {}) {
     return { ok: true, skipped: 'already-collected' }
   }
   if (Number(found.state) !== questData.STATE.COMPLETED) {
+    if (no === 607 && chainRunning && CHAIN[stepIndex].key === 'fd3-claim' &&
+        Number(found.state) === questData.STATE.IN_PROGRESS) {
+      // A claim may run immediately after development or on a later tick.
+      // Always leave this visit so a stale list cannot be reused indefinitely.
+      await questFlow.dismissArtworkIfCovering()
+      await leaveQuestIfDone(questFlow, 'fd3-develop3')
+      if (fd3Unconfirmed >= 3) return { ok: false, reason: 'FD3 连续 3 次未确认开发结果，停止追加开发' }
+      if (fd3Attempts < 3) return { ok: true, retryDevelopment: true }
+      return { ok: false, reason: 'FD3 已达到开发次数上限，稍后重新核对任务，不追加开发' }
+    }
     await leaveQuestIfDone(questFlow, options.nextKey)
     return { ok: false, reason: `#${no} 还没有完成（状态 ${found.state}）` }
   }
@@ -1105,6 +1206,17 @@ const CHAIN = [
 let stepIndex = 0
 let started = false
 let pendingHome = false
+// A newly accepted FD3 can use a batch. On resume the percentage marker
+// cannot distinguish zero from one, so verify progress after each single.
+let fd3Single = false
+let fd3Attempts = 0
+let fd3Unconfirmed = 0
+
+function startFd3(single) {
+  fd3Single = single
+  fd3Attempts = 0
+  fd3Unconfirmed = 0
+}
 
 /**
  * Where the chain should resume from, read from the live quest states.
@@ -1180,6 +1292,7 @@ async function resume() {
     return progress()
   }
   stepIndex = detectStage()
+  if (CHAIN[stepIndex]?.key === 'fd3-develop3') startFd3(true)
   if (!CHAIN[stepIndex] || !QUEST_STEPS.has(CHAIN[stepIndex].key)) {
     const home = await questFlow.leaveQuestScreen()
     pendingHome = Boolean(home && !home.ok)
@@ -1234,6 +1347,14 @@ function reset() {
   stepIndex = 0
   started = false
   pendingHome = false
+  startFd3(false)
+}
+
+function retryFd3() {
+  fd3Single = true
+  stepIndex = CHAIN.findIndex(item => item.key === 'fd3-develop3')
+  log.info('FD3 仍在进行中，下一步普通开发 1 次后重新核对')
+  return pendingHome ? homeRetry() : { ok: true, step: 'fd3-claim', retryDevelopment: true }
 }
 
 /**
@@ -1262,6 +1383,7 @@ async function runStep(options = {}) {
     // flow into 工廠 before Fd1 was even accepted.
     chainRunning = true
     const result = await step.run()
+    if (result?.retryDevelopment) return retryFd3()
     if (result && result.waiting) {
       log.info(`工廠日常：${step.label}（${result.reason || '等待中'}）`)
       return { ok: true, waiting: true, step: step.key, reason: result.reason }
@@ -1290,8 +1412,9 @@ async function runStep(options = {}) {
         log.warn(`工廠日常：${step.label} 后仍未确认为進行中，停在本步`)
         return { ok: false, step: step.key, reason: '接取后未确认为進行中，未进入下一步' }
       }
+      if (step.key === 'fd3-accept') startFd3(result.skipped === 'in-progress')
     }
-    log.info(`工廠日常：${step.label} 完成`)
+    if (step.key !== 'fd3-develop3') log.info(`工廠日常：${step.label} 完成`)
     stepIndex += 1
     if (result.openClaim) {
       const claim = CHAIN[stepIndex]
@@ -1299,6 +1422,7 @@ async function runStep(options = {}) {
       if (!exit.ok) return { ok: false, step: claim.key, reason: exit.reason }
       if (exit.via === 'quest') {
         const reward = await claim.run()
+        if (reward.retryDevelopment) return retryFd3()
         if (!reward.ok) {
           log.warn(`工廠日常：${claim.label} 失败 —— ${reward.reason}`)
           return { ...reward, step: claim.key }
@@ -1326,6 +1450,8 @@ module.exports = {
   develop,
   construct,
   receiveCompleted,
+  duePickups,
+  collectPending,
   speedupDocks,
   newSortIsActive,
   ensureNewSort,

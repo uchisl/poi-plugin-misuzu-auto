@@ -12,6 +12,10 @@
  *   → wait for `api_req_kaisou/powerup` / consumed fodder → dismiss animation → 母港
  */
 
+const fs = require('fs')
+const path = require('path')
+const png = require('./vision/png')
+const { match } = require('./vision/match')
 const bridge = require('./bridge')
 const poi = require('./poi')
 const uiAnchors = require('./ui-anchors')
@@ -305,10 +309,11 @@ async function waitSelection(gameFilter, matches, phase) {
     if (n) await pacing.pause(300)
     view = await gameFilter.remodelSelection(phase).catch(() => null)
     if (view?.ok && matches(view)) return view
+    if (phase === 'confirm' && ['expired-powerup', 'different-powerup'].includes(view?.reason)) break
     if (phase === 'confirm' && view?.ok && view.target > 0 && Array.isArray(view.fodder)) break
   }
   if (!view?.ok) {
-    log.warn(phase === 'confirm' ? '改修确认弹窗已出现，但无法读取本次改修数据' : '未读取到改装选船界面')
+    log.warn(phase === 'confirm' ? `改修确认弹窗已出现，但无法读取本次改修数据（${view?.reason || '无响应'}）` : '未读取到改装选船界面')
     return null
   }
   log.warn(`改修界面未就绪，其他舰列表=${!!view?.other} 页=${view?.page ?? '?'} 选中=${view?.selected ?? '?'} 目标=${view?.target ?? '?'} 素材=${view?.fodder?.join(',') ?? '?'}`)
@@ -374,15 +379,44 @@ async function verifyBatch(target, ids, gameFilter, phase) {
     ids.every(id => view.fodder.includes(id)), phase))
 }
 
+function powerupButton(frame) {
+  return uiAnchors.verify(bridge, 'modernize.confirm', {
+    frame, local: true, marginX: 18, marginY: 14, threshold: 0.85,
+  }).catch(() => null)
+}
+
 async function waitPowerupConfirm() {
   for (let n = 0; n < 8; n++) {
     if (n) await pacing.pause(300)
-    const button = await uiAnchors.verify(bridge, 'modernize.confirm', {
-      local: true, marginX: 18, marginY: 14, threshold: 0.85,
-    }).catch(() => null)
+    const button = await powerupButton()
     if (button?.ok) return button
   }
   return null
+}
+
+// Only dismiss a dialog opened by this batch. The green buttons also appear
+// in other dialogs, so require the specific title and both labels in one frame.
+async function cancelPowerup() {
+  const frame = await uiAnchors.grabFrame(bridge)
+  if (frame?.width !== 1200 || frame.height !== 720) return false
+  const yes = await powerupButton(frame)
+  if (!yes?.ok) return false
+  const find = (name, dx, dy) => {
+    const template = png.decode(fs.readFileSync(path.join(__dirname, '..', 'assets', 'templates', 'modernize-' + name + '.png')))
+    const x = Math.round(yes.gx + dx - template.width / 2) - 16
+    const y = Math.round(yes.gy + dy - template.height / 2) - 12
+    const w = template.width + 32
+    const h = template.height + 24
+    if (x < 0 || y < 0 || x + w > frame.width || y + h > frame.height) return null
+    const hit = match(png.crop(frame, x, y, w, h), template, { coarseStep: 1, threshold: 0.88, maxResults: 1 })[0]
+    return hit && { gx: x + hit.centerX, gy: y + hit.centerY }
+  }
+  if (!find('title', -34, -580)) return false
+  const no = find('cancel', -262, 0)
+  if (!no) return false
+  await tap(no, '取消近代化改修「いいえ」')
+  await pacing.pause(900)
+  return true
 }
 
 /**
@@ -547,13 +581,19 @@ async function runModernize(planInput, options = {}) {
     recover = false
     await pressAnchor('modernize.start', '点击「近代化改修開始」')
     await pacing.pause(1000)
-    const confirm = await waitPowerupConfirm()
-    if (!confirm) return { ok: false, reason: '未识别改修确认弹窗「はい」，未提交' }
-    if (!(await verifyBatch(target, fodderIds, gameFilter, 'confirm'))) {
-      return { ok: false, reason: '改修确认时未能核对本次目标和素材，未提交' }
-    }
+    if (!(await waitPowerupConfirm())) return { ok: false, reason: '未识别改修确认弹窗「はい」，未提交' }
+    const verified = await verifyBatch(target, fodderIds, gameFilter, 'confirm')
+    // The live read can span several seconds. Never use the old button location.
+    const confirm = verified && await powerupButton()
     const finalCheck = assertFodderStillSafe(fodderIds, target.id, maxLv)
-    if (!finalCheck.ok) return { ok: false, reason: finalCheck.reason }
+    if (!verified || !confirm?.ok || !finalCheck.ok) {
+      const reason = !verified ? '改修确认时未能核对本次目标和素材'
+        : !confirm?.ok ? '改修确认弹窗已变化' : finalCheck.reason
+      if (manualRun || require('./settings').settings.get().master) {
+        recover = await cancelPowerup().catch(() => false)
+      }
+      return { ok: false, reason: reason + (recover ? '，已取消改修' : '，未提交，请检查弹窗') }
+    }
     await tap(confirm, '确认执行近代化改修')
 
     const settled = await waitForPowerupResult(target.id, fodderIds, waiter, 15000)

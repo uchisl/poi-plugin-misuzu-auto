@@ -31,26 +31,35 @@ let busy = false
 let atBattle = false
 let pendingStart = false
 let awaitingAutoResult = false
-let pendingResult = null
+let pendingReceipt = null
+
+function confirmAutoStart() {
+  pendingStart = false
+  awaitingAutoResult = true
+  atBattle = true
+}
 
 poi.onResponse(event => {
   const path = String(event.path || '')
-  if (path.endsWith(PATH.battle)) {
-    awaitingAutoResult = pendingStart
-    pendingResult = null
+  // A missed day packet must not orphan the night prompt or a direct result.
+  // Only a start we clicked can grant ownership of an automatic practice.
+  if (pendingStart && [PATH.battle, PATH.midnight, PATH.result].some(p => path.endsWith(p))) {
+    confirmAutoStart()
+    pendingReceipt = event
+  } else if (path.endsWith(PATH.battle) && !awaitingAutoResult) {
+    pendingReceipt = null
     atBattle = true
-    pendingStart = false
   }
   // The per-run observer is removed on timeout. Keep the receipt for this
   // automated battle until the lobby/port, even if it arrives after that.
   if (path.endsWith(PATH.result) && awaitingAutoResult && atBattle) {
     awaitingAutoResult = false
-    pendingResult = event
+    pendingReceipt = event
     if (!busy) log.info('已收到迟到的演习战果，等待继续结算')
   }
   if (path.endsWith(PATH.port) || path.endsWith(PATH.list)) {
     awaitingAutoResult = false
-    pendingResult = null
+    pendingReceipt = null
     atBattle = false
     pendingStart = false
   }
@@ -206,8 +215,9 @@ async function syncQuest(quest, config, key, accept) {
   return result.action
 }
 
-async function finishBattle(events, from, config) {
-  let choseNight = false
+async function finishBattle(events, from, config, detail) {
+  let sentFormation = false
+  let nightClicks = 0
   let nightStarted = false
   let resultClicks = 0
   let settling = false
@@ -216,7 +226,16 @@ async function finishBattle(events, from, config) {
   // renderer can otherwise hide a result already in the event queue.
   while (true) {
     const result = eventAfter(events, from, PATH.result)
-    if (result && (eventAfter(events, from, PATH.port) || eventAfter(events, from, PATH.list))) return result
+    if (eventAfter(events, from, PATH.port) || eventAfter(events, from, PATH.list)) {
+      if (result) return result
+      throw new Error('演习已退出，未收到本场战果')
+    }
+    // Consume the start once. If it arrives after this loop times out, the
+    // engine can resume here without sending another start or formation.
+    if (pendingReceipt && !result) {
+      pendingReceipt = null
+      deadline = Date.now() + 180000
+    }
     if (!result && !nightStarted && eventAfter(events, from, PATH.midnight)) {
       nightStarted = true
       deadline = Date.now() + 120000
@@ -227,18 +246,44 @@ async function finishBattle(events, from, config) {
     }
     if (Date.now() >= deadline) break
     const frame = await anchors.grabFrame(bridge)
+    // A response may have arrived during capture. Never act on a stale frame.
+    if (!battleOpen() || (!result && pendingReceipt)) continue
+    if (!settings.get().master || !settings.get().practice.enabled) throw new Error('演习已停用')
     if (result && ui.locate(frame, 'list') && !ui.locate(frame, 'fleet') && !ui.locate(frame, 'challenge')) {
       atBattle = false
       awaitingAutoResult = false
-      pendingResult = null
+      pendingReceipt = null
       return result
     }
-    if (!result && !choseNight && !nightStarted && (await night.nightShowing(frame)).ok) {
-      choseNight = true
-      const enter = settings.get().practice.nightBattle === true && config.nightBattle === true
+    // Formation is optional and its animation can delay the day packet.
+    if (pendingStart && detail && !sentFormation && (await sortie.formationScreenShowing(frame)).ok) {
+      if (!pendingStart) continue
+      const enemy = detail.body?.api_deck?.api_ships || []
+      const ships = enemy.flatMap(ship => {
+        const master = domain.shipMaster(ship?.api_ship_id)
+        return master ? [Number(master.api_stype)] : []
+      })
+      const allSubmarines = ships.length > 0 && ships.every(type => type === 13 || type === 14)
+      const selected = await sortie.chooseFormation(allSubmarines ? 5 : 1, { timeoutMs: 5000 })
+      if (!selected.ok && pendingStart) throw new Error(selected.reason)
+      sentFormation = true
+      continue
+    }
+    if (!result && !nightStarted && nightClicks < 3 && (await night.nightShowing(frame)).ok) {
+      if (!battleOpen() || pendingReceipt || eventAfter(events, from, PATH.midnight)) continue
+      if (pendingStart) {
+        log.warn('未收到演习开战响应，已识别夜战选择界面')
+        confirmAutoStart()
+      }
+      if (!awaitingAutoResult) throw new Error('未确认自动演习，停止选择夜战')
+      const live = settings.get()
+      if (!live.master || !live.practice.enabled) throw new Error('演习已停用')
+      const enter = live.practice.nightBattle === true && config.nightBattle === true
+      nightClicks++
+      if (nightClicks > 1) log.warn('演习夜战选择界面仍在，重试选择')
       await tap(enter ? night.NIGHT_AT.enter : night.NIGHT_AT.decline, enter ? '夜战突入' : '不追击')
       deadline = Date.now() + 120000
-      await sleep(1300)
+      await sleep(2000)
       continue
     }
     const next = result && (ui.resultButton(frame) || (await resultNext.resultNextShowing(frame)).at)
@@ -250,7 +295,8 @@ async function finishBattle(events, from, config) {
       await sleep(600)
     }
   }
-  if (!settling) throw new Error(`演习${nightStarted ? '夜战' : choseNight ? '追击选择后' : '昼战'}等待战果超时，收到战果后将继续结算`)
+  if (pendingStart) throw new Error('未能确认演习已开始，收到响应后将继续处理')
+  if (!settling) throw new Error(`演习${nightStarted ? '夜战' : nightClicks ? '追击选择后' : '昼战'}等待战果超时，收到战果后将继续结算`)
   throw new Error(`演习已收到战果，点击「次」${resultClicks} 次后未确认退出`)
 }
 
@@ -278,6 +324,7 @@ async function fight(row, events, config, key, expectedFleet) {
   if (!current(config, key) || domain.deckShipIds(1).join(',') !== expectedFleet ||
       !start || ui.fleetTabs(frame)?.active !== 1)
     throw new Error('演习时段、设置或第一舰队已变化')
+  const startFrom = events.length
   pendingStart = true
   try {
     await tap(start, '开始演习')
@@ -285,33 +332,20 @@ async function fight(row, events, config, key, expectedFleet) {
     pendingStart = false
     throw error
   }
-  // One to three ships may enter a battle without showing a formation prompt.
-  const deadline = Date.now() + 15000
-  let sentFormation = false
-  while (Date.now() < deadline && !eventAfter(events, from, PATH.battle)) {
-    if (!sentFormation && (await sortie.formationScreenShowing()).ok) {
-      const enemy = detail.body?.api_deck?.api_ships || []
-      const ships = enemy.flatMap(ship => {
-        const master = domain.shipMaster(ship?.api_ship_id)
-        return master ? [Number(master.api_stype)] : []
-      })
-      const singleLine = ships.length > 0 && ships.every(type => type === 13 || type === 14)
-      const selected = await sortie.chooseFormation(singleLine ? 5 : 1, { timeoutMs: 5000 })
-      if (!selected.ok) throw new Error(selected.reason)
-      sentFormation = true
-    }
-    await sleep(350)
+  const result = await finishBattle(events, startFrom, config, detail)
+  const battle = eventAfter(events, startFrom, PATH.battle)
+  if (!battle) {
+    log.warn('演习已结算，缺少开战信息，下次读取对手列表核对进度')
+    return false
   }
-  const battle = eventAfter(events, from, PATH.battle)
-  if (!battle) throw new Error('未能确认演习已开始')
   const deck = Number(battle.postBody?.api_deck_id ?? battle.body?.api_deck_id)
   const opponent = Number(battle.postBody?.api_enemy_id ?? row.id)
-  const result = await finishBattle(events, from, config)
   if (deck !== 1 || opponent !== row.id) throw new Error('演习结算的舰队或对手与计划不一致')
   const rank = result.body?.api_win_rank
   if (!rank) throw new Error('未读取到演习战果')
   recordOpponents(key, [row.id])
   log.info(`演习第 ${row.index + 1} 场结算 ${rank}`)
+  return true
 }
 
 async function run(recovery = false) {
@@ -319,17 +353,17 @@ async function run(recovery = false) {
   const { master, practice: config } = settings.get()
   const now = Date.now()
   const { key } = plan.windowAt(now)
-  if (!master || (recovery ? !config.enabled || !pendingResult : !plan.planDue(config, readProgress(), now))) {
+  if (!master || (recovery ? !config.enabled || !pendingReceipt : !plan.planDue(config, readProgress(), now))) {
     return { ok: true, action: 'skip' }
   }
   busy = true
   const { events, off } = observe()
   try {
     if (recovery) {
-      // One retry for our own timed-out result. The next normal run reads
+      // One retry for our own delayed start or result. The next normal run reads
       // opponent states from the lobby before it can start another battle.
-      events.push(pendingResult)
-      pendingResult = null
+      events.push(pendingReceipt)
+      pendingReceipt = null
       await finishBattle(events, 0, config)
       return { ok: true, action: 'recovered' }
     }
@@ -365,7 +399,8 @@ async function run(recovery = false) {
       rows = await openLobby(events)
     }
     while (remaining().length && current(config, key)) {
-      await fight(remaining()[0], events, config, key, expectedFleet)
+      const verified = await fight(remaining()[0], events, config, key, expectedFleet)
+      if (!verified) return { ok: true, action: 'recheck' }
       const done = !remaining().length
       if (done) completeWindow(key)
       if (!current(config, key)) return { ok: true, action: 'skip' }
@@ -393,4 +428,4 @@ async function run(recovery = false) {
   }
 }
 
-module.exports = { run, readProgress, battleOpen, canRecover: () => !busy && atBattle && !!pendingResult }
+module.exports = { run, readProgress, battleOpen, canRecover: () => !busy && atBattle && !!pendingReceipt }

@@ -34,7 +34,8 @@ function routeFor(no, cfg) {
   const [world, n] = map.split('-').map(Number)
   const preset = row.hunt === 'AP' && map === '2-2' ? '2-2补给' : ''
   const fleet = preset ? '' : String(cfg.quest.idleFleets?.[row.code] || '').trim()
-  return { ...row, map, world, mapIndex: n - 1, preset, fleet }
+  const trainees = preset || row.hunt === 'CV' ? [] : [...new Set(cfg.quest.idleTrainees || [])]
+  return { ...row, map, world, mapIndex: n - 1, preset, fleet, trainees }
 }
 
 function check(no, table, cfg) {
@@ -50,7 +51,9 @@ function stage(route) {
   if (map === '1-5') args.push('--max-ships', '4')
   if (map === '7-2-1') args.push('--max-ships', '5')
   if (route.fleet) args.push('--require-stype', route.fleet)
-  return { no, code, map, rank, args, key: 'idle-v1' }
+  const trainees = route.trainees || []
+  const key = trainees.length ? 'idle-v1/train-flagship/' + trainees.join(',') : 'idle-v1'
+  return { no, code, map, rank, args, key, trainees }
 }
 
 // Import only the first time this profile upgrades. Subsequent edits in poi win.

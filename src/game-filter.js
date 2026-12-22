@@ -432,7 +432,7 @@ async function status() {
  *
  * `install` runs once per frame that does not have this exact runtime yet.
  */
-async function queryGame(script, install) {
+async function queryGame(script, install, confirming = false) {
   let bridge
   try {
     // eslint-disable-next-line global-require
@@ -442,6 +442,11 @@ async function queryGame(script, install) {
   }
   const contents = bridge.getGameWebContents()
   const frames = framesOf(contents)
+  if (confirming) {
+    // Avoid waiting for unrelated wrapper frames before the live dialog.
+    const game = frames.findIndex(frame => /\/kcs2\//.test(String(frame?.url || '')))
+    if (game > 0) frames.unshift(frames.splice(game, 1)[0])
+  }
   for (const frame of frames) {
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -453,6 +458,7 @@ async function queryGame(script, install) {
       // eslint-disable-next-line no-await-in-loop
       const res = await evaluate(frame, script)
       if (res && typeof res === 'object' && res.ok) return res
+      if (confirming && ['expired-powerup', 'different-powerup'].includes(res?.reason)) return res
     } catch (_) {
       // same: keep looking
     }
@@ -474,28 +480,42 @@ async function screen() {
   const payload = payloadFor(saved.plan, saved.enabled, null, { label: saved.label, fodderIds: saved.fodderIds })
   const install = `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
   const script = 'window.__kanauto_filter && window.__kanauto_filter.screen ? window.__kanauto_filter.screen() : null'
+  // Only a real screen answer counts.  The install itself returns `status()`, which also has
+  // `ok: true` but no `overlay`; returning that as the screen made every caller read it as "no
+  // overlay" and conclude the 編成 screen was not showing right after the runtime was (re)installed.
+  const isScreenAnswer = res => Boolean(res) && typeof res === 'object' && res.ok === true && typeof res.overlay === 'string'
 
   const first = await queryGame(script, install)
-  if (first) return first
+  if (isScreenAnswer(first)) return first
   // The stage is captured from the renderer, so the very first call after an install has no scene
   // graph to walk yet.  One short retry covers that one frame.
   await new Promise(resolve => setTimeout(resolve, 150))
   const second = await queryGame(script, null)
-  return second || { ok: false, reason: '找不到游戏画面' }
+  if (isScreenAnswer(second)) return second
+  return { ok: false, reason: '找不到游戏画面' }
 }
 
 // Read either the current 改装 target selection or the open fodder picker.
 async function readRemodelView(method, arg) {
+  const script =
+    'window.__kanauto_filter && window.__kanauto_filter.' + method + ' ? window.__kanauto_filter.' + method + '(' + JSON.stringify(arg || null) + ') : null'
+  // Never reinstall after prepare: a slow version probe would call setPlan(),
+  // which clears the only live reference to the task behind this dialog.
+  if (method === 'remodelSelection' && arg === 'confirm') {
+    return (await queryGame(script, null, true)) || { ok: false, reason: 'no-powerup-response' }
+  }
   const saved = read()
   const payload = payloadFor(saved.plan, saved.enabled, null, { label: saved.label, fodderIds: saved.fodderIds })
   const install = `(${gameFilterRuntime.toString()})(${JSON.stringify(payload)})`
-  const script =
-    'window.__kanauto_filter && window.__kanauto_filter.' + method + '(' + JSON.stringify(arg || null) + ')'
+  // Same guard as `screen()`: an install answers `status()`, which is `ok: true` but is not a view.
+  const isViewAnswer = res => Boolean(res) && typeof res === 'object' && res.ok === true &&
+    (method === 'fodderOrder' ? Array.isArray(res.ids) : (res.selected !== undefined || res.fodder !== undefined))
 
   const first = await queryGame(script, install)
-  if (first && first.ok) return first
+  if (isViewAnswer(first)) return first
   await new Promise(resolve => setTimeout(resolve, 150))
   const second = await queryGame(script, null)
+  if (isViewAnswer(second)) return second
   return second || first || { ok: false, reason: '找不到游戏画面' }
 }
 

@@ -2123,11 +2123,30 @@ function IdleQuestSettings({ quest, patch, skipNumbers }) {
   const mapOf = r => quest.idleMaps?.[r.code] ?? r.map
   const fleet = quest.idleFleets?.[row.code] || ''
   const preset = row.hunt === 'AP' && mapOf(row) === '2-2'
+  const chosen = quest.idleTrainees || []
+  const ships = domain.candidateShips()
+  const pick = (index, ship) => {
+    const ids = chosen.slice()
+    if (ship) ids[index] = ship.id
+    else ids.splice(index, 1)
+    patch('quest.idleTrainees', ids)
+  }
   const display = map => map.replace(/^(\d-\d)-(\d)$/, '$1 P$2')
   return h('div', null,
     h(Row, { label: '空闲出击' },
       h(Switch, { checked: Boolean(quest.idleSortie), onChange: value => patch('quest.idleSortie', value) }),
       h(Hint, null, '需开启总开关和自动任务。普通出击、连续任务、开发建造日常、特殊出击和刷闪都关闭后才执行。')),
+    h(Row, { label: '指定练级舰娘' },
+      h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+        Array.from({ length: Math.min(6, chosen.length + 1) }, (_, i) =>
+          h('div', { key: i, style: { width: 260, maxWidth: '100%' } },
+            h(SlotPicker, {
+              slot: i, picked: ships.find(ship => ship.id === chosen[i]) ||
+                (chosen[i] ? { name: '不可用 #' + chosen[i], api_lv: '?' } : null),
+              ships: ships.filter(ship => ship.id === chosen[i] || !chosen.includes(ship.id)),
+              onPick: ship => pick(i, ship),
+            }))))),
+    h(Hint, null, '空闲日周常共用此名单。第一艘固定为旗舰，其余所选舰娘必须编入。留空恢复自动配队。Bd4、Bw2 和「2-2补给」预设不使用名单。'),
     h(Row, { label: '作战地图' },
       h(Select, { value: row.code, width: 230, onChange: choose,
         options: routes.map(r => ({ value: r.code, label: r.code + ' ' + r.title + ' · ' + display(mapOf(r)) +
@@ -2211,7 +2230,7 @@ function QuestTab() {
           checked: Boolean(cfg.dailyCraft && cfg.dailyCraft.enabled),
           onChange: value => patch('dailyCraft.enabled', value),
         }),
-        h(Hint, null, 'Fd1→Fd5 期间暂停其他自动流程，保留待解体舰娘。完成后自动关闭，手动关闭也会解除暂停。'),
+        h(Hint, null, 'Fd1→Fd5 期间暂停其他自动流程，保留待解体舰娘。完成后自动关闭日常。总开关开启时，最后两艘自然建造完成后会在空闲时收取。'),
       ),
       h(
         Row,

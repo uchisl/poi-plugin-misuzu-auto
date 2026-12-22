@@ -1001,6 +1001,7 @@ module.exports = {
   refreshQuestList,
   beginQuestVisit,
   currentBoard,
+  dismissArtworkIfCovering,
   readTab,
   goToPage,
   claimReward,
