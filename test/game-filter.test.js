@@ -624,6 +624,51 @@ test('powerup confirmation reads the same live task behind a modal, never cached
   assert(!read('confirm').ok)
 })
 
+test('a slow powerup dialog keeps a bounded live reference through the 33s confirmation delay', () => {
+  const { page } = runRuntime({ version: 'slow-powerup', enabled: true, fodderIds: [44] })
+  const read = page.window.__kanauto_filter.remodelSelection
+  const task = { memShipId: 22, targetShips: [33, 44] }
+  const scene = { _onClickKindaika() {}, _selectShipView: { mem_ship_id: 22 }, _taskKindaika: task }
+  page.window.PIXI.WebGLRenderer.prototype.render.call({}, { children: [scene] })
+  const now = Date.now
+  let clock = now()
+  try {
+    Date.now = () => clock
+    assert.equal(read('prepare').target, 22)
+    scene.worldVisible = false
+    clock += 33000
+    assert.deepStrictEqual(read('confirm').fodder, [33, 44])
+    task.targetShips[0] = 55
+    assert.deepStrictEqual(read('confirm').fodder, [55, 44])
+    clock += 90000
+    assert.equal(read('confirm').reason, 'expired-powerup')
+  } finally {
+    Date.now = now
+  }
+})
+
+test('confirmation goes straight to the game without reinstalling the filter', async () => {
+  const bridge = require('../src/bridge')
+  const original = bridge.getGameWebContents
+  const calls = []
+  const framesInSubtree = [
+    { url: 'wrapper', executeJavaScript: async () => { calls.push('wrapper') } },
+    { url: '/kcs2/index.php', executeJavaScript: async script => {
+      calls.push(script)
+      return { ok: false, reason: 'different-powerup' }
+    } },
+  ]
+  bridge.getGameWebContents = () => ({ mainFrame: { framesInSubtree } })
+  try {
+    const view = await gameFilter.remodelSelection('confirm')
+    assert.equal(view.reason, 'different-powerup')
+    assert.equal(calls.length, 1)
+    assert.match(calls[0], /\.remodelSelection\("confirm"\)/)
+  } finally {
+    bridge.getGameWebContents = original
+  }
+})
+
 test('a previous modernization drawer cannot supply rows for the next one', () => {
   const { page } = runRuntime({ version: 'new-drawer', enabled: false, ships: [] })
   const drawer = id => ({ _taskKindaika: { taskShipChoice: { targets: [{ memID: id }] } } })

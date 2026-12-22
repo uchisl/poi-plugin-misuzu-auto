@@ -669,7 +669,9 @@ function gameFilterRuntime(payload) {
           pendingPowerup = null
           return { ok: false, reason: 'different-powerup' }
         }
-        if (phase === 'prepare' && task) pendingPowerup = { node: node, task: task, view: view, until: Date.now() + 15000 }
+        // Capture/IPC stalls can exceed 30s. Only retain the same live objects,
+        // never extend the deadline on a confirmation read or reuse old IDs.
+        if (phase === 'prepare' && task) pendingPowerup = { node: node, task: task, view: view, until: Date.now() + 90000 }
         var snapshot = powerupSelection(task, view)
         if (phase) return snapshot
         snapshot.other = Boolean(other)

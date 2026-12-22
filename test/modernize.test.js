@@ -425,7 +425,7 @@ async function main() {
 
   for (const mode of ['success', 'stale screen', 'slow ui', 'already other', 'swapped rows', 'swapped picks', 'duplicate pick',
     'replaced pick', 'wrong row', 'wrong target', 'wrong fodder', 'missing picker', 'unknown rows', 'stuck pager',
-    'modal', 'missing confirm', 'changed at confirm', 'changed material', 'lost task']) {
+    'modal', 'missing confirm', 'dialog gone', 'changed at confirm', 'changed material', 'lost task', 'foreign dialog']) {
     await test('fleetless modernization / ' + mode, async () => {
       setupSampleRoster()
       mockFleets[0].api_ship[0] = -1
@@ -442,9 +442,28 @@ async function main() {
       const saved = { ...filter }
       const anchors = require('../src/ui-anchors')
       const originalVerify = anchors.verify
+      const originalGrab = anchors.grabFrame
+      let confirmations = 0
       anchors.verify = async (bridge, key, options) => {
-        if (key === 'modernize.confirm' && mode === 'missing confirm') return { ok: false }
+        if (key === 'modernize.confirm') {
+          confirmations++
+          if (mode === 'missing confirm' || (mode === 'dialog gone' && confirmations > 1)) return { ok: false }
+          return { ok: true, gx: 729, gy: 611 }
+        }
         return originalVerify(bridge, key, options)
+      }
+      anchors.grabFrame = async () => {
+        if (!clicks.some(c => c.source === '点击「近代化改修開始」')) return originalGrab()
+        const frame = { width: 1200, height: 720, data: Buffer.alloc(1200 * 720 * 4) }
+        for (const [name, x, y] of [['cancel', 427, 598], ['title', 609, 18]]) {
+          if (name === 'title' && mode === 'foreign dialog') continue
+          const image = require('../src/vision/png').decode(fs.readFileSync(path.join(SRC, '../assets/templates/modernize-' + name + '.png')))
+          const stride = image.width * 4
+          for (let i = 0; i < image.height; i++) {
+            image.data.copy(frame.data, ((y + i) * frame.width + x) * 4, i * stride, (i + 1) * stride)
+          }
+        }
+        return frame
       }
       const exp = require('../src/expedition-flow')
       const originalReturn = exp.returnToPort
@@ -481,6 +500,7 @@ async function main() {
         const picked = clicks.some(c => c.gx === 315 && c.gy === 265)
         const started = clicks.some(c => c.source === '点击「近代化改修開始」')
         if (phase === 'prepare' && !started) prepared = true
+        if (started && mode === 'foreign dialog') return { ok: false, reason: 'expired-powerup' }
         if (started && (mode === 'lost task' || (mode === 'modal' && (!prepared || phase !== 'confirm')))) return null
         const fodder = plan.fodderIds.slice(0, clicks.filter(c => c.source.startsWith('近代化：选素材')).length)
         if (started && mode === 'changed material') fodder[0] = 207
@@ -504,6 +524,12 @@ async function main() {
         }
         assert.strictEqual(result.ok, success, result.reason)
         assert.strictEqual(clicks.some(c => c.source === '确认执行近代化改修'), success)
+        if (success) assert.equal(confirmations, 2)
+        const cancelled = clicks.filter(c => c.source === '取消近代化改修「いいえ」')
+        if (['changed at confirm', 'changed material', 'lost task'].includes(mode)) {
+          assert.deepStrictEqual(cancelled.map(c => [c.gx, c.gy]), [[467, 611]])
+          assert.equal(recoveries, 1)
+        } else assert.equal(cancelled.length, 0)
         assert.strictEqual(JSON.stringify(mockFleets), before)
         assert.strictEqual(clicks.some(c => c.gx === 402), mode !== 'already other')
         if (mode === 'wrong fodder' || mode === 'swapped picks') assert.equal(clicks.filter(c => c.source.startsWith('近代化：选素材')).length, 1)
@@ -513,6 +539,7 @@ async function main() {
         assert.ok(clicks.length < 30)
       } finally {
         anchors.verify = originalVerify
+        anchors.grabFrame = originalGrab
         exp.returnToPort = originalReturn
         Object.assign(filter, saved)
         onConfirmPowerup = null
