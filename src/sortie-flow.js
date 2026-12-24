@@ -85,8 +85,9 @@ function formationPrompt() {
 
 /** Guard so two sorties never overlap. */
 let busy = false
+let preparingAir = false
 function isBusy() {
-  return busy
+  return busy || preparingAir
 }
 
 /**
@@ -451,6 +452,12 @@ async function beginSortie(options = {}) {
   const worldReady = await confirm('map', `切换第 ${world} 海域`)
   if (!worldReady.ok) return worldReady
 
+  const map = world + '-' + (mapIndex + 1)
+  let orders
+  if (options.lbas?.enabled) {
+    orders = await require('./lbas-flow').prepare(map, options.lbas, tap, options.current, options.air)
+  }
+
   // 4) map number inside the world.  Later pages exist only where the world has more than four maps,
   //    and world 7 has four and draws no page-turn arrow at all — pressing where it would be lands on
   //    whatever is underneath.
@@ -475,22 +482,29 @@ async function beginSortie(options = {}) {
   await tap(sortieUi.SORTIE_UI.mapDecide, '「決定」')
 
   // 5) fleet select, then the fleet tab and the red 出撃 button
-  const fleetScreen = await confirm('fleet', '「決定」')
-  if (!fleetScreen.ok) return fleetScreen
+  // With LBAS deployed, the normal red start button moves up to fit a status banner.
+  if (orders) await require('./lbas-flow').fleetScreen(map)
+  else {
+    const fleetScreen = await confirm('fleet', '「決定」')
+    if (!fleetScreen.ok) return fleetScreen
+  }
 
   const fleet = sortieUi.fleetPoint(fleetId)
   if (!fleet) return { ok: false, reason: `没有第 ${fleetId} 舰队的坐标` }
   await tap(fleet, `第 ${fleetId} 舰队`)
   await pacing.pause(1200)
+  const start = orders ? (await require('./lbas-flow').fleetScreen(map, fleetId)).start : sortieUi.SORTIE_UI.start
 
   // 6) the client answers `api_req_map/start`.  The listener is armed *here*, not at the top of the
   //    function: it used to start 30 s of waiting before the first press, so the whole navigation —
   //    出撃 menu, area grid, card, 決定, fleet tab — had to fit inside those 20 s.  Measured: a run
   //    that took 32 s to reach the red button timed out with "no api_req_map/start" while the sortie
   //    was about to start normally.
-  const startProof = waitForResponse(SORTIE_START_PATHS, 20000)
+  if (options.current && !options.current()) return { ok: false, reason: '设置已变更，已取消出击' }
+  const startProof = waitForResponse(SORTIE_START_PATHS, orders ? 90000 : 20000)
   startProof.catch(() => {})
-  await tap(sortieUi.SORTIE_UI.start, '「出撃」')
+  await tap(start, '「出撃」')
+  if (orders) await require('./lbas-flow').dispatch(map, orders, tap)
 
   // 7) that response is the proof the fleet is at sea
   try {
@@ -1232,7 +1246,31 @@ async function playNode(deckId, options = {}) {
  * @returns {Promise<object>} what happened, and the fleet's HP at the end
  */
 async function runSortie(options = {}) {
-  if (busy) return { ok: false, reason: '出击流程已在执行' }
+  if (isBusy()) return { ok: false, reason: '出击流程已在执行' }
+  const sortie = options.sortiePreset || require('./settings').settings.get().sortie || {}
+  const world = Number(options.world) || Number(sortie.world) || 1
+  const mapIndex = Number(options.mapIndex ?? sortie.mapIndex) || 0
+  const map = world + '-' + (mapIndex + 1)
+  const lbas = !options.questChain && !options.farmStop && sortie.lbas?.[map]
+  const run = { ...options, world, mapIndex, lbas }
+  if (!lbas?.enabled) return runPreparedSortie(run)
+  if (options.manual && require('./engine').engine.flowBusy) return { ok: false, reason: '已有操作在执行中' }
+  preparingAir = true
+  try {
+    const current = require('./lbas-auto').guard(map, lbas, options)
+    if (!current()) return { ok: true, action: 'stopped', nodes: 0 }
+    run.current = current
+    return lbas.auto
+      ? await require('./lbas-auto').run(map, lbas, run, runPreparedSortie)
+      : await runPreparedSortie(run)
+  } catch (err) {
+    return { ok: false, reason: err.message, nodes: 0 }
+  } finally {
+    preparingAir = false
+  }
+}
+
+async function runPreparedSortie(options) {
   const cfg = require('./settings').settings.get()
   const live = options.sortiePreset ? { ...cfg, sortie: options.sortiePreset } : cfg
   if (!live.master && !options.manual) return { ok: false, reason: '总开关已关闭，未执行' }
@@ -1242,7 +1280,7 @@ async function runSortie(options = {}) {
 
   // `let`, because fleet rotation may move to another deck before the run begins.
   let deckId = Number(options.fleetId) || 1
-  const guardOn = options.questChain || (live.safety || {}).guardTaiha !== false
+  const guardOn = options.questChain || options.lbas?.enabled || (live.safety || {}).guardTaiha !== false
   // Resource farming is the only caller allowed to say this.  It still sails the first node of the
   // map; what it skips is the ordinary "大破 means retreat at the 進撃/撤退 prompt" rule, because the
   // reward is on the road after that prompt rather than in the next battle.
@@ -1255,6 +1293,7 @@ async function runSortie(options = {}) {
   // the setting existed and worked, it just never arrived.  Defaulting here means a caller that forgets
   // gets the player's configuration rather than a silent "no".
   const sortieCfg = live.sortie || {}
+  const { world, mapIndex, lbas } = options
   // The morale floor is the player's setting, and a caller that does not carry it must not
   // silently lose it: rotation used to pass `options.condFloor` straight through, so a flow that
   // never supplied one judged every fleet as fit to sail.  The one deliberate exception is the
@@ -1312,7 +1351,7 @@ async function runSortie(options = {}) {
   // fleet, so it has to go through the rotation path rather than the plain one-fleet path.
   const rotationEntries = rotation.rotationEntries(sortieCfg)
   const readBucketPolicy = options.manual || options.farmStop ? undefined : require('./preflight').readBucketPolicy
-  const rotationOn = !options.questChain && (rotationEntries.length > 1 || (rotationEntries.length === 1 && Boolean(rotationEntries[0].preset)))
+  const rotationOn = !options.questChain && !options.air && (rotationEntries.length > 1 || (rotationEntries.length === 1 && Boolean(rotationEntries[0].preset)))
   if (rotationOn) {
     const picked = await rotation.pickFleet(sortieCfg, {
       readBucketPolicy,
@@ -1430,8 +1469,7 @@ async function runSortie(options = {}) {
 
     if (options.current && !options.current()) return { ok: true, action: 'stopped', nodes: 0 }
     const begun = await beginSortie({
-      mapIndex: options.mapIndex === undefined ? Number((live.sortie || {}).mapIndex) || 0 : Number(options.mapIndex) || 0,
-      world: Number(options.world) || Number((live.sortie || {}).world) || 1,
+      mapIndex, world, lbas, air: options.air, current: options.current,
       fleetId: deckId,
     })
     if (!begun.ok) return { ok: false, reason: begun.reason, nodes: 0 }

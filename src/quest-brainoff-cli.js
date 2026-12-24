@@ -24,7 +24,8 @@ const bridge = require(path.join(path.dirname(cli), 'planBridge'))
 const build = bridge.buildPlanFromOptItem
 bridge.buildPlanFromOptItem = function (map, item, options) {
   const rank = process.env.MISUZU_BOSS_RANK
-  if (['S', 'A', 'B'].includes(rank) && item.result.rates['boss' + rank] >= 30 && !item.support?.fleets?.length) {
+  const air = item.lbas?.options?.squadrons?.length ? require('./lbas-plan').planesFrom(item.lbas) : undefined
+  if (!air && ['S', 'A', 'B'].includes(rank) && item.result.rates['boss' + rank] >= 30 && !item.support?.fleets?.length) {
     try {
       item = require('./quest-carrier').refine(path.dirname(cli), map, item, options, rank)
     } catch (err) {
@@ -40,6 +41,7 @@ bridge.buildPlanFromOptItem = function (map, item, options) {
     ...require(path.join(data, 'empiricalComps')).POI_NODE_LETTER?.[base],
   }
   fs.writeFileSync(process.env.KC_PLAN_PATH + '.result', JSON.stringify({
+    air,
     rates: item.result.rates, cells, bossNode: options.bossNode,
     kills: item.result.targetMetrics?.kills?.mean,
   }))

@@ -17,7 +17,7 @@ function sortieOptions(q, plan = {}) {
   }
 }
 
-function liveServices() {
+function liveServices({ manual = false } = {}) {
   const domain = require('./domain')
   const poi = require('./poi')
   return {
@@ -34,13 +34,13 @@ function liveServices() {
     planCache: accountCache,
     optimize: brainoff.optimize,
     matches: plan => brainoff.matches(plan, domain.getDeckShips(1), poi.getStore('info.equips') || {}),
-    apply: (plan, current) => require('./apply-fleet').applyComposition(1, plan, { clearFirst: true, repairUniqueHolders: true, current }),
+    apply: (plan, current) => require('./apply-fleet').applyComposition(1, plan, { manual, clearFirst: true, repairUniqueHolders: true, current }),
     equip(plan, current) {
       const ships = domain.getDeckShips(1)
       if (ships.length !== plan.ships.length || ships.some((s, i) => Number(s.api_id) !== plan.ships[i])) {
         return { ok: false, reason: '修理后舰队已变化，已阻止出击' }
       }
-      return require('./remodel-flow').applyDeckEquipment(1, plan.equips, { repairUniqueHolders: true, current })
+      return require('./remodel-flow').applyDeckEquipment(1, plan.equips, { manual, repairUniqueHolders: true, current })
     },
     sortie: options => require('./sortie-flow').runSortie(options),
     validate(q, plan, reused = false) {
@@ -100,7 +100,7 @@ async function resolvePlan(q, services, cache, current, notify) {
     if (!current()) return { stopped: true }
     if (!Number.isFinite(plan.rate) || plan.rate < 0 || plan.rate > 100) return fail('胜率未知，跳过')
     if (plan.rate < 30) {
-      questData.deferAcceptance(q.no)
+      if (q.no) questData.deferAcceptance(q.no)
       return fail('Boss ' + q.rank + ' 胜率 ' + plan.rate + '% 低于 30%，跳过')
     }
     services.validate(q, plan)

@@ -46,8 +46,8 @@ function accountCache(store = settings, client = poi) {
       if (String(client.getBasic()?.api_member_id) !== owner) return
       const ships = client.getShips()
       const masters = plan.ships.map(id => ships[id].api_ship_id)
-      const { equips, tactics, rate, source } = plan
-      store.writeData(name, { ...read(), [key]: JSON.stringify({ ships: plan.ships, masters, equips, tactics, rate, source, carrierVersion: 1 }) })
+      const { equips, tactics, rate, source, air } = plan
+      store.writeData(name, { ...read(), [key]: JSON.stringify({ ships: plan.ships, masters, equips, tactics, rate, source, air, carrierVersion: 1 }) })
     },
   }
 }

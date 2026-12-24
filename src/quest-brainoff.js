@@ -65,7 +65,7 @@ async function optimize(q) {
     const rate = result.rates['boss' + q.rank]
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new Error('无法确认 Boss ' + q.rank + ' 胜率')
     const raw = JSON.parse(await fs.readFile(file, 'utf8'))
-    return { ...composition(q, raw, result), rate }
+    return { ...composition(q, raw, result), rate, ...(result.air ? { air: result.air } : {}) }
   } finally {
     await fs.unlink(file).catch(() => {})
     await fs.unlink(file + '.result').catch(() => {})

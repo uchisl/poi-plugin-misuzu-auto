@@ -1278,6 +1278,7 @@ function SortieTab({ status }) {
     try {
       const result = await sortieFlow.runSortie({
         fleetId: Number(sortie.fleet) || 1,
+        world: Number(sortie.world) || 1,
         mapIndex: Number(sortie.mapIndex) || 0,
         formationId: Number(sortie.formation) || 1,
         minCond: Number(sortie.moraleMin) || 0,
@@ -1362,6 +1363,7 @@ function SortieTab({ status }) {
           },
         }),
       ),
+      h(require('./lbas-tab').Lbas, { sortie, patch }),
       h(
         Row,
         { label: '捞船目标' },

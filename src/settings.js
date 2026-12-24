@@ -209,6 +209,7 @@ const DEFAULTS = {
   },
   sortie: {
     enabled: false,
+    lbas: {},
     mapId: '1-1',
     /**
      * Which world (海域) the map belongs to: 1-7.
