@@ -2,6 +2,7 @@
 
 const { deepMerge, Emitter } = require('./util')
 const { log } = require('./log')
+const planStore = require('./plan-store')
 
 /**
  * Settings that were removed and must not be resurrected from an old config.
@@ -74,6 +75,23 @@ function dropObsolete(target) {
  * persisted next to the game settings and survives plugin reloads.
  */
 const CONFIG_ROOT = 'plugin.kanauto'
+
+/**
+ * Data keys that live in their own file rather than in poi's config.cson.
+ * The quest plan cache is large and would otherwise be rewritten with every config save.
+ */
+const PLAN_DATA_PREFIX = 'questPlans_'
+
+/**
+ * Writes to config.cson are coalesced over this window (ms).  poi rewrites the whole file on
+ * every `config.set`, so a burst of small updates (engine ticks, learned stats, quest progress)
+ * is merged into one write.  Set to 0 to write immediately.
+ */
+const FLUSH_MS_DEFAULT = 1200
+function flushInterval() {
+  const raw = Number(process.env.KAN_AUTO_FLUSH_MS)
+  return Number.isFinite(raw) && raw >= 0 ? raw : FLUSH_MS_DEFAULT
+}
 
 const DEFAULTS = {
   /** Master switch. Nothing clicks while this is off. */
@@ -478,6 +496,11 @@ class Settings {
     this.cache = null
     /** same-session overlay for `readData`/`writeData` */
     this.dataOverlay = {}
+    /** pending `config.set` calls, coalesced by `flush()` */
+    this.pending = new Map()
+    this.timer = null
+    /** quest plans from older configs are moved out of config.cson once */
+    this.legacyPlansChecked = false
   }
 
   get config() {
@@ -485,7 +508,56 @@ class Settings {
     return (typeof window !== 'undefined' && window.config) || null
   }
 
+  /**
+   * Queue a config write; it is flushed after FLUSH_MS, or immediately by flush().
+   * Values are cloned at call time so a later mutation of the caller's object cannot leak in.
+   */
+  scheduleSet(path, value) {
+    if (!this.config) return
+    this.pending.set(path, clone(value))
+    const wait = flushInterval()
+    if (wait <= 0) {
+      this.flush()
+      return
+    }
+    if (this.timer) return
+    const schedule = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+      ? window.setTimeout.bind(window)
+      : setTimeout
+    this.timer = schedule(() => {
+      this.timer = null
+      this.flush()
+    }, wait)
+    if (this.timer && typeof this.timer.unref === 'function') this.timer.unref()
+  }
+
+  /** Write all pending values to poi's config now.  Safe to call when nothing is pending. */
+  flush() {
+    if (this.timer) {
+      const cancel = typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
+        ? window.clearTimeout.bind(window)
+        : clearTimeout
+      cancel(this.timer)
+      this.timer = null
+    }
+    const cfg = this.config
+    if (!cfg || !this.pending.size) return false
+    const entries = Array.from(this.pending.entries())
+    this.pending.clear()
+    let ok = true
+    for (const [path, value] of entries) {
+      try {
+        cfg.set(path, value)
+      } catch (err) {
+        ok = false
+        log.error(`保存配置失败（${path}）：${err && err.message}`)
+      }
+    }
+    return ok
+  }
+
   read() {
+    this.flush()
     const cfg = this.config
     let stored = {}
     if (cfg) {
@@ -514,7 +586,7 @@ class Settings {
     // because the config could not be written.
     if (cfg && stored && typeof stored === 'object' && JSON.stringify(stored) !== JSON.stringify(this.cache)) {
       try {
-        cfg.set(`${CONFIG_ROOT}.settings`, this.cache)
+        this.scheduleSet(`${CONFIG_ROOT}.settings`, this.cache)
       } catch (err) {
         log.warn(`写回清理后的配置失败：${err && err.message}`)
       }
@@ -535,7 +607,7 @@ class Settings {
     const cfg = this.config
     if (cfg) {
       try {
-        cfg.set(`${CONFIG_ROOT}.settings`, this.cache)
+        this.scheduleSet(`${CONFIG_ROOT}.settings`, this.cache)
       } catch (err) {
         log.error(`保存配置失败：${err && err.message}`)
       }
@@ -560,6 +632,39 @@ class Settings {
   }
 
   /**
+   * Move any `questPlans_*` entries left in config.cson into the plan file once.
+   * They are large, so leaving them in the config would keep every rewrite expensive.
+   */
+  migrateLegacyPlans() {
+    if (this.legacyPlansChecked) return
+    this.legacyPlansChecked = true
+    const cfg = this.config
+    if (!cfg) return
+    try {
+      const root = cfg.get(CONFIG_ROOT) || {}
+      for (const key of Object.keys(root)) {
+        if (!key.startsWith(PLAN_DATA_PREFIX)) continue
+        const short = key.slice(PLAN_DATA_PREFIX.length)
+        if (!planStore.has(short)) {
+          try {
+            planStore.write(short, root[key])
+          } catch (err) {
+            log.warn(`迁移方案缓存失败（${short}）：${err && err.message}`)
+            continue
+          }
+        }
+        try {
+          if (typeof cfg.delete === 'function') cfg.delete(`${CONFIG_ROOT}.${key}`)
+        } catch (err) {
+          log.warn(`清理旧方案缓存失败（${short}）：${err && err.message}`)
+        }
+      }
+    } catch (err) {
+      log.warn(`检查旧方案缓存失败：${err && err.message}`)
+    }
+  }
+
+  /**
    * Persist arbitrary data outside the settings tree (learned stats, presets).
    *
    * poi's config object lives in the main process behind `@electron/remote`, and
@@ -569,6 +674,17 @@ class Settings {
    */
   readData(key, fallback = null) {
     if (key in this.dataOverlay) return this.dataOverlay[key]
+    if (key.startsWith(PLAN_DATA_PREFIX)) {
+      this.migrateLegacyPlans()
+      try {
+        const value = planStore.read(key.slice(PLAN_DATA_PREFIX.length), fallback)
+        this.dataOverlay[key] = value
+        return value
+      } catch (err) {
+        log.warn(`读取方案缓存失败：${err && err.message}`)
+        return fallback
+      }
+    }
     const cfg = this.config
     if (!cfg) return fallback
     try {
@@ -586,10 +702,19 @@ class Settings {
 
   writeData(key, value) {
     this.dataOverlay[key] = value
+    if (key.startsWith(PLAN_DATA_PREFIX)) {
+      this.migrateLegacyPlans()
+      try {
+        planStore.write(key.slice(PLAN_DATA_PREFIX.length), value)
+      } catch (err) {
+        log.error(`保存方案缓存失败：${err && err.message}`)
+      }
+      return
+    }
     const cfg = this.config
     if (!cfg) return
     try {
-      cfg.set(`${CONFIG_ROOT}.${key}`, value)
+      this.scheduleSet(`${CONFIG_ROOT}.${key}`, value)
     } catch (err) {
       log.error(`保存 ${key} 失败：${err && err.message}`)
     }
@@ -600,4 +725,4 @@ class Settings {
   }
 }
 
-module.exports = { settings: new Settings(), DEFAULTS, CONFIG_ROOT }
+module.exports = { settings: new Settings(), Settings, DEFAULTS, CONFIG_ROOT }
