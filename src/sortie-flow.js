@@ -925,6 +925,12 @@ async function waitForFormationOrBattle(options = {}) {
   const branchHandled = []
   let branchSaidOnce = false
   const branchCfg = options.branch || (((require('./settings').settings.get() || {}).sortie || {}).branch) || {}
+  // Continuous-quest plans carry the route brainoff simulated (`tactics.routeChoices`, e.g.
+  // `{ A: 'D' }`).  Forward it together with the base map id so the branch point can press the
+  // target node icon the plan asks for; manual `sortie.branch` points stay as the fallback.
+  const branchMap = options.branchMap || (options.tactics && options.tactics.map) || ''
+  const routeChoices = (options.tactics && options.tactics.routeChoices) || options.routeChoices || null
+  const branchFcd = options.fcd || poi.getStore('fcd.map')
 
   let compassTaps = 0
   try {
@@ -960,10 +966,13 @@ async function waitForFormationOrBattle(options = {}) {
       // compass is an animation that resolves by being tapped.  Pressing the compass spot on a
       // branch point would agree to nothing and the run would sit there.
       //
-      // The press comes from the settings — the client says *that* there is a choice but never
-      // which way to take, so the direction is the player's, given as a coordinate per cell.
+      // The press comes from the plan's route (continuous quests: brainoff's routeChoices) or,
+      // when the plan names none, from the manual per-cell coordinates in the settings: the
+      // client says *that* there is a choice but never which way to take.
       // eslint-disable-next-line no-await-in-loop
-      const branch = await branchPoint.chooseDirection({ tap, cfg: branchCfg, bridge })
+      const branch = await branchPoint.chooseDirection({
+        tap, cfg: branchCfg, bridge, map: branchMap, routeChoices, fcd: branchFcd,
+      })
       if (branch.handled) {
         branchHandled.push({ cell: branch.cell, x: branch.x, y: branch.y })
         // Then wait, and go round again.  The player asked for ten seconds, and for the wait to end
@@ -1466,6 +1475,10 @@ async function runPreparedSortie(options) {
     // cell must not be mistaken for this one's.
     branchPoint.subscribe()
     branchPoint.reset()
+    // Base map id ("4-5") for 能動分岐 coordinates, also when the tactics map carries a phase
+    // suffix ("5-6-2").
+    const branchMap = options.branchMap || (Number.isFinite(Number(world)) && Number.isFinite(Number(mapIndex))
+      ? world + '-' + (Number(mapIndex) + 1) : '')
 
     if (options.current && !options.current()) return { ok: true, action: 'stopped', nodes: 0 }
     const begun = await beginSortie({
@@ -1491,6 +1504,8 @@ async function runPreparedSortie(options) {
         policy: runPolicy,
         tactics: options.tactics,
         branch: options.branch,
+        branchMap,
+        routeChoices: options.routeChoices,
         // 2-4 forces smoke and both resource maps force 単縦陣 from their own settings; without
         // forwarding these overrides the ordinary per-node plan would quietly win again.
         smoke: options.smoke,

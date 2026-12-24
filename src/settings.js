@@ -352,6 +352,11 @@ const DEFAULTS = {
      * `x`/`y` are game coordinates (1200x720) of the direction button to press.  Matching on the
      * cell rather than "the first branch point seen" means a map with two of them can be steered
      * differently at each, and a map whose cells shift cannot silently press the wrong way.
+     *
+     * Continuous quests do not need this block: the brainoff plan already names the route it was
+     * simulated along (`routeChoices`), and the sortie flow presses the target node's coordinate
+     * from `branch-coords` automatically.  These manual points are the fallback for sorties with
+     * no planned route (or when the plan's direction cannot be applied at the live branch).
      */
     branch: {
       enabled: false,

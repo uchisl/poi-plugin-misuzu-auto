@@ -63,6 +63,11 @@ function liveServices({ manual = false } = {}) {
           throw new Error('旧版空母配装需重新复验')
         }
         if (plan.tactics?.map !== q.map) throw new Error('海域与缓存战术不符')
+        // A cache written before branch routes were carried in tactics cannot steer the planned
+        // 能動分岐; recompute once so the continuous quest follows the simulated route.
+        if (require('./branch-coords').hasBranches(q.map) && !plan.tactics.routeChoices) {
+          throw new Error('旧版方案缺少分歧路线，重新计算')
+        }
       }
       // The port may have changed during optimization. Check before caching or rebuilding the fleet.
       const sailing = require('./formation-flow').sailingShipIds()

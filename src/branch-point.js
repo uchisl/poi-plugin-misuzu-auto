@@ -23,6 +23,7 @@
  */
 
 const { log } = require('./log')
+const coords = require('./branch-coords')
 
 /** `api_event_id` for a 能動分岐 cell. */
 const EVENT_BRANCH = 6
@@ -186,21 +187,52 @@ function validPoint(point) {
 }
 
 /**
+ * The press a planned route asks for at the current branch, if there is one.
+ *
+ * A brainoff plan names one direction per branch node (`routeChoices`, e.g. `{ A: 'D' }`), and
+ * `branch-coords` turns that into the target node icon's screen position.  A plan route takes
+ * precedence over the manual `sortie.branch` points: the plan was simulated along that route,
+ * and walking another way would make its win rate meaningless.  Manual points remain the
+ * fallback when the plan names no usable direction for this branch.
+ *
+ * @returns {{press: object|null, reason: string}}
+ */
+function plannedPress(input = {}) {
+  if (!current || !input.map || !input.routeChoices) return { press: null, reason: '' }
+  const pick = coords.routePick({
+    map: input.map,
+    cell: current.cell,
+    choices,
+    routeChoices: input.routeChoices,
+    fcd: input.fcd,
+  })
+  if (!pick.ok) return { press: null, reason: pick.reason || '' }
+  return {
+    press: {
+      cell: pick.cell, x: pick.x, y: pick.y,
+      exact: true, auto: true, from: pick.from, to: pick.to,
+    },
+    reason: '',
+  }
+}
+
+/**
  * Choose the direction, if this is a branch point the player has configured.
  *
  * Returns what it did so the caller can log it and decide whether to keep waiting.  Never
  * throws: a missing configuration means "no branch handling", not a failed sortie.
  *
- * @param {{tap: function, cfg: object}} input
+ * @param {{tap: function, cfg: object, map?: string, routeChoices?: object, fcd?: object}} input
  * @returns {Promise<{handled: boolean, reason?: string, cell?: number, x?: number, y?: number}>}
  */
 async function chooseDirection(input) {
-  const { tap, cfg, bridge, confirmScreen } = input || {}
+  const { tap, cfg, bridge, confirmScreen, map, routeChoices, fcd } = input || {}
   // Not a branch point is the ordinary case — most screen polls land here — so it answers
   // quietly instead of handing the caller something to warn about.
   if (!atBranchPoint()) return { handled: false }
 
-  const press = pressFor(cfg, current)
+  const planned = plannedPress({ map, routeChoices, fcd })
+  const press = planned.press || pressFor(cfg, current)
   if (!press) {
     // Reported once per branch: the loop asks repeatedly while the prompt is up, and repeating
     // this line every second would bury the rest of the log.
@@ -208,7 +240,8 @@ async function chooseDirection(input) {
     const ways = choices.length ? `可选 ${choices.join(' / ')}` : '方向未知'
     return {
       handled: false,
-      reason: `能动分歧（${at}，${ways}）没有配置点击位置`,
+      reason: `能动分歧（${at}，${ways}）` +
+        (planned.reason ? `，方案路线不可用：${planned.reason}` : '没有配置点击位置'),
       cell: current ? current.cell : null,
     }
   }
@@ -232,7 +265,7 @@ async function chooseDirection(input) {
   const ways = choices.length ? `（可选 ${choices.join(' / ')}）` : ''
   log.info(
     `能动分歧：${current ? `cell ${current.cell}` : '位置未知'}${ways}，点击 (${press.x}, ${press.y})` +
-      (press.exact ? '' : '，未绑定 cell 按通用位置'),
+      (press.auto ? `，按方案 ${press.from}→${press.to}` : press.exact ? '' : '，未绑定 cell 按通用位置'),
   )
   // Cleared before the press: a slow tap must not let the next poll press the same spot again.
   clearChoice()

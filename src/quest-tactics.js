@@ -1,6 +1,7 @@
 'use strict'
 
 const { FORMATIONS } = require('./sortie-ui')
+const { normalizeRouteChoices } = require('./branch-coords')
 
 function formationId(value) {
   const id = Number(value)
@@ -24,10 +25,14 @@ function fromPlan(plan, result = {}) {
       if (typeof enabled === 'boolean') nights[node.trim().toUpperCase()] = enabled
     }
   }
+  const routeChoices = normalizeRouteChoices(plan.routeChoices)
   return {
     map, defaultFormation, byNode, nights,
     bossNight: typeof plan.bossNight === 'boolean' ? plan.bossNight : map !== '1-5',
     cells: result.cells || {}, bossNode: result.bossNode || '',
+    // 能動分岐: the route the plan was simulated along (source letter -> target letter).  The
+    // sortie flow presses it at branch points so a continuous quest follows it.
+    ...(Object.keys(routeChoices).length ? { routeChoices } : {}),
   }
 }
 

@@ -1589,7 +1589,7 @@ function SortieTab({ status }) {
           checked: Boolean(branchCfg.enabled),
           onChange: value => patch('sortie.branch.enabled', value),
         }),
-        h('span', { style: { color: C.dim, fontSize: 11 } }, '到分歧点时按下面配置的位置点一下选择方向'),
+        h('span', { style: { color: C.dim, fontSize: 11 } }, '手动兜底：到分歧点时按下面配置的位置点一下；连续任务按 brainoff 方案路线自动选择'),
       ),
       h(
         Row,
