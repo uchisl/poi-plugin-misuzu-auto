@@ -53,6 +53,9 @@ const CHARGE_PATHS = ['api_req_hokyu/charge']
 /** How long to wait for the charge reply after pressing 補給. */
 const CHARGE_TIMEOUT_MS = 15000
 
+/** How many times to press the fleet tab + 補給 before giving up. */
+const SUPPLY_ATTEMPTS = 3
+
 let busy = false
 
 /** Is a resupply running? */
@@ -179,45 +182,88 @@ async function run(deckId, options = {}) {
     // cycle at 22:09, the reload put the client on a fresh port, the report arrived after the clear,
     // the 補給 press landed on it and dismissed it, the screen never opened, and the whole cycle failed.
     // Pressing again after clearing is cheap and turns that into a normal run.
-    let opened = false
-    for (let attempt = 1; attempt <= 2 && !opened; attempt += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await press(SUPPLY_UI.portEntry, `母港「補給」${attempt > 1 ? `（重试 ${attempt}）` : ''}`, Boolean(options.manual))
-      // Park the cursor before reading anything: a button left hovering animates, and the
-      // animation is what makes a template match fail on a screen that is plainly there.
-      // eslint-disable-next-line no-await-in-loop
-      await pacing.pause(1800)
-
-      // 1b) Confirm the supply screen actually opened.  There is no API for it, so the test is that
-      //     the port's own buttons are gone — if they are still there the press did not take.
-      // eslint-disable-next-line no-await-in-loop
-      opened = await supplyScreenShowing()
-      if (!opened && attempt === 1) {
-        log.warn('点击「補給」后仍停在母港，清掉挡住的东西再试一次')
+    const openSupplyScreen = async () => {
+      let opened = false
+      for (let attempt = 1; attempt <= 2 && !opened; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop
-        await require('./expedition-flow').clearPortOverlays({ manual: Boolean(options.manual), knownCovered: true }).catch(() => {})
+        await press(SUPPLY_UI.portEntry, `母港「補給」${attempt > 1 ? `（重试 ${attempt}）` : ''}`, Boolean(options.manual))
+        // Park the cursor before reading anything: a button left hovering animates, and the
+        // animation is what makes a template match fail on a screen that is plainly there.
+        // eslint-disable-next-line no-await-in-loop
+        await pacing.pause(1800)
+
+        // 1b) Confirm the supply screen actually opened.  There is no API for it, so the test is that
+        //     the port's own buttons are gone — if they are still there the press did not take.
+        // eslint-disable-next-line no-await-in-loop
+        opened = await supplyScreenShowing()
+        if (!opened && attempt === 1) {
+          log.warn('点击「補給」后仍停在母港，清掉挡住的东西再试一次')
+          // eslint-disable-next-line no-await-in-loop
+          await require('./expedition-flow').clearPortOverlays({ manual: Boolean(options.manual), knownCovered: true }).catch(() => {})
+        }
       }
+      return opened
     }
+    const opened = await openSupplyScreen()
     if (!opened) {
       log.warn('清掉弹窗后仍无法打开补给界面')
       return { ok: false, reason: '点击「補給」后没有离开母港' }
     }
 
-    // 2) pick the fleet
-    await press(tab, `补给：第 ${id} 舰队`, Boolean(options.manual))
-    await pacing.pause(1200)
-
-    // 3) press 補給 and wait for the client to say it happened
-    const proof = waitForCharge()
-    proof.catch(() => {})
-    await press(SUPPLY_UI.apply, '「補給」', Boolean(options.manual))
-
+    // 2) pick the fleet and press 補給, waiting for the client to say it happened.
+    //
+    // A press can miss: the fleet tab or the 補給 button may land while the screen is still
+    // animating, or the hover animation swallows the tap.  Measured at 19:27: 補給 pressed, no
+    // charge for 15 s, and the sortie was aborted with 「补给失败」.  Re-selecting the tab and
+    // pressing again is cheap (a full fleet simply ignores it), so give a missed press a few
+    // retries before letting the failure reach the caller.
     let charged = false
-    try {
-      await proof
-      charged = true
-    } catch (_) {
-      charged = false
+    let attempts = 0
+    for (let attempt = 1; attempt <= SUPPLY_ATTEMPTS && !charged; attempt += 1) {
+      attempts = attempt
+      if (attempt > 1) {
+        log.warn(`点击「補給」后没有收到 charge，重试第 ${attempt}/${SUPPLY_ATTEMPTS} 次`)
+        // A stray press can leave the supply screen; return to the port and open it again.
+        // eslint-disable-next-line no-await-in-loop
+        if (!(await supplyScreenShowing())) {
+          // eslint-disable-next-line no-await-in-loop
+          await press(SUPPLY_UI.portBack, '补给页「母港」', Boolean(options.manual)).catch(() => {})
+          // eslint-disable-next-line no-await-in-loop
+          await pacing.pause(1500)
+          // eslint-disable-next-line no-await-in-loop
+          if (!(await atPort())) {
+            // eslint-disable-next-line no-await-in-loop
+            const back = await require('./expedition-flow').returnToPort()
+            if (!back.ok) break
+          }
+          // eslint-disable-next-line no-await-in-loop
+          if (!(await openSupplyScreen())) break
+        }
+      }
+      const retryLabel = attempt > 1 ? `（重试 ${attempt}）` : ''
+      // eslint-disable-next-line no-await-in-loop
+      await press(tab, `补给：第 ${id} 舰队${retryLabel}`, Boolean(options.manual))
+      // eslint-disable-next-line no-await-in-loop
+      await pacing.pause(1200)
+
+      const proof = waitForCharge()
+      proof.catch(() => {})
+      // eslint-disable-next-line no-await-in-loop
+      await press(SUPPLY_UI.apply, `「補給」${retryLabel}`, Boolean(options.manual))
+
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await proof
+        charged = true
+      } catch (_) {
+        charged = false
+        // The reply may have arrived just after the wait timed out (or been missed).  The fleet's
+        // fuel/ammo is the ground truth: if it reads full now, the charge did happen.
+        if (!needsSupply(id).needs) {
+          log.info(`未收到 charge 回应，但第 ${id} 舰队油弹已满，视为补给成功`)
+          charged = true
+        }
+      }
     }
 
     if (!charged) {
@@ -225,7 +271,8 @@ async function run(deckId, options = {}) {
       // screen is not the 母港 the retry expects.
       await press(SUPPLY_UI.portBack, '补给页「母港」', Boolean(options.manual)).catch(() => {})
       await pacing.pause(1500)
-      return { ok: false, reason: '点击「補給」后没有收到 charge', charged: false }
+      const tried = attempts > 1 ? `（已重试 ${attempts} 次）` : ''
+      return { ok: false, reason: `点击「補給」后没有收到 charge${tried}`, charged: false }
     }
 
     const after = needsSupply(id)
@@ -272,6 +319,7 @@ module.exports = {
   SUPPLY_UI,
   CHARGE_PATHS,
   CHARGE_TIMEOUT_MS,
+  SUPPLY_ATTEMPTS,
   isBusy,
   needsSupply,
   atPort,

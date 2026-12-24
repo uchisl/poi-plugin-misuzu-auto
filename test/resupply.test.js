@@ -71,6 +71,21 @@ test('a failed charge still leaves the client on the port', () => {
   assert.match(failBlock, /portBack/, 'it navigates back before returning')
 })
 
+test('a missed 補給 press is retried a few times before failing', () => {
+  // Measured at 19:27: 補給 pressed, no charge for 15 s, and the sortie aborted as 补给失败.
+  // A missed tab/button press should be re-tried (re-select fleet + press 補給) instead of
+  // immediately aborting the sortie.
+  assert.match(source, /const SUPPLY_ATTEMPTS = 3/)
+  const loopStart = source.indexOf('for (let attempt = 1; attempt <= SUPPLY_ATTEMPTS && !charged; attempt += 1)')
+  assert.ok(loopStart > 0, 'the charge wait sits in a retry loop')
+  const loopEnd = source.indexOf('if (!charged)', loopStart)
+  const body = source.slice(loopStart, loopEnd)
+  assert.match(body, /await press\(tab,/, 're-selects the fleet tab on every try')
+  assert.match(body, /waitForCharge\(\)/, 'waits for charge on every try')
+  assert.match(body, /await press\(SUPPLY_UI\.apply,/, 'presses 補給 on every try')
+  assert.match(body, /重试第/, 'logs the retry')
+})
+
 console.log('when to resupply')
 
 // The decision itself is pure: rebuild it from the source so the test does not need poi loaded.
