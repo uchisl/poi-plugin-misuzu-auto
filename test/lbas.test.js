@@ -6,6 +6,7 @@ const plan = require('../src/lbas-plan')
 const screen = require('../src/lbas-screen')
 const flow = require('../src/lbas-flow')
 const auto = require('../src/lbas-auto')
+const { settings } = require('../src/settings')
 const { accountCache, planKey } = require('../src/quest-plan-cache')
 const def = { sortieSquadrons: 2, distances: { J: 4, M: 5 } }
 const pairs = [['M', 'M'], ['M', 'M']]
@@ -24,9 +25,71 @@ test('default boss pairs and independent custom waves for each active base', () 
   assert.throws(() => plan.verifyGroups([group(), group()], targets))
   const info = { api_cleared: 1 }
   const q = auto.request('6-5', targets, info)
+  assert.ok(!q.args.includes('--healthy'), 'regular LBAS planning no longer filters damaged ships')
   assert.deepEqual(q.args.slice(-3), ['J,M;M,M', '--phase', 'post'])
   assert.notEqual(planKey(q), planKey(auto.request('6-5', pairs, info)))
   assert.notEqual(planKey(q), planKey(auto.request('6-5', targets, {})))
+})
+
+test('continuous quests plan and sail with LBAS using the current aircraft config', async t => {
+  const chain = require('../src/quest-chain')
+  const flowSortie = require('../src/sortie-flow')
+  const poi = require('../src/poi')
+  const air = [group(1, 2, 3, 4), group(5, 6, 7, 8)]
+  air[0].targets = ['J', 'M']
+  const config = { enabled: true, auto: true, targets: [['J', 'M']] }
+  const saved = settings.save({
+    ...settings.get(), sortie: { ...settings.get().sortie, lbas: { '6-5': config } },
+  })
+  try {
+    t.mock.method(plan, 'spec', () => ({ ...def, area: 6 }))
+    t.mock.method(flow, 'bases', () => [base(1, 1, 2, 3, 4), base(2, 5, 6, 7, 8)])
+    t.mock.method(poi, 'getStore', key => key === 'info.maps' ? { 65: { api_cleared: 1 } } : undefined)
+    t.mock.method(poi, 'getShips', () => ({}))
+    const events = []
+    const q = { no: 9999, code: 'BwQ', key: 'q', map: '6-5', rank: 'S', args: ['--obj', 'bossS'] }
+    const services = {
+      optimize(task) {
+        events.push(task.args.join(' '))
+        return { ships: [1], equips: [[0]], rate: 81, tactics: { map: '6-5' }, air }
+      },
+      validate() { events.push('validated') },
+      planCache: () => null,
+    }
+    const resolved = await chain.resolvePlan(q, services, null, () => true, () => {})
+    assert.equal(resolved.plan.air, air)
+    assert.deepEqual(events, ['--obj bossS --lbas auto --lbas-targets J,M;M,M --phase post', 'validated'])
+    assert.ok(!events[0].includes('--healthy'))
+    assert.ok(!q.args.includes('--lbas'), 'the quest catalog object is not mutated')
+    const options = chain.sortieOptions(q, resolved.plan)
+    assert.equal(options.questChain, true)
+    assert.deepEqual(options.lbas, config)
+    assert.equal(options.air, air)
+    assert.equal(chain.sortieOptions(q, { tactics: { map: '6-5' } }).air, undefined)
+    assert.equal(chain.sortieOptions({ ...q, map: '2-5' }).lbas, undefined)
+    // lbas-auto requests already carry the flags; resolvePlan must not duplicate them.
+    events.length = 0
+    await chain.resolvePlan(auto.request('6-5', pairs, {}), services, null, () => true, () => {})
+    assert.equal((events[0].match(/--lbas-targets/g) || []).length, 1)
+    assert.equal(events[0].split(' ').filter(x => x === '--lbas').length, 1)
+    // real validate rejects an LBAS-enabled plan that has no aircraft composition.
+    const validate = chain.liveServices().validate
+    assert.throws(() => validate({ map: '6-5', args: [] },
+      { ships: [], equips: [[0]], rate: 80, tactics: { map: '6-5' } }), /缺少陆航出击编成/)
+    // quest-chain sortie options carry LBAS while regular sorties keep reading the page map.
+    assert.equal(flowSortie.sortieLbas({ questChain: true, lbas: config }, '6-5', { lbas: {} }), config)
+    assert.equal(flowSortie.sortieLbas({ questChain: true }, '6-5', { lbas: { '6-5': config } }), undefined)
+    assert.equal(flowSortie.sortieLbas({ farmStop: true }, '6-5', { lbas: { '6-5': config } }), undefined)
+    assert.equal(flowSortie.sortieLbas({}, '6-5', { lbas: { '6-5': config } }), config)
+    // the quest LBAS guard stops if the config changes mid-sortie.
+    let live = { sortie: { lbas: { '6-5': { ...config } } } }
+    const guard = auto.guardQuest('6-5', config, { current: () => true }, { get: () => live })
+    assert.ok(guard())
+    live = { sortie: { lbas: { '6-5': { ...config, targets: [['M', 'M']] } } } }
+    assert.ok(!guard())
+  } finally {
+    settings.save(saved)
+  }
 })
 
 test('turning off or changing the map invalidates the outstanding BrainOff job', () => {

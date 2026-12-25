@@ -6,14 +6,18 @@ const { log } = require('./log')
 const poi = require('./poi')
 const plan = require('./lbas-plan')
 
-function request(map, pairs, info) {
-  const args = ['--obj', 'bossS', '--healthy', '--lbas', 'auto', '--lbas-targets',
-    pairs.map(pair => pair.join(',')).join(';')]
+function lbasArgs(map, pairs, info) {
+  const args = ['--lbas', 'auto', '--lbas-targets', pairs.map(pair => pair.join(',')).join(';')]
   if (info?.api_cleared === 1) args.push('--phase', 'post')
   else if (map === '6-5' && info?.api_defeat_count >= 0 && info.api_defeat_count < 6) {
     args.push('--gauge-left', String(6 - info.api_defeat_count))
   }
-  return { map, code: '陆航 ' + map, key: 'lbas', rank: 'S', args }
+  return args
+}
+
+function request(map, pairs, info) {
+  return { map, code: '陆航 ' + map, key: 'lbas', rank: 'S',
+    args: ['--obj', 'bossS', ...lbasArgs(map, pairs, info)] }
 }
 
 function guard(map, config, options, store = settings) {
@@ -25,6 +29,14 @@ function guard(map, config, options, store = settings) {
       map === Number(s.world) + '-' + (Number(s.mapIndex) + 1) && Number(s.fleet || 1) === Number(options.fleetId || 1) &&
       JSON.stringify(s.lbas?.[map]) === snapshot
   }
+}
+
+// The continuous quest already planned its fleet and LBAS; only the LBAS snapshot has to stay
+// unchanged while the sortie prepares and dispatches (the quest's `current` owns the rest).
+function guardQuest(map, config, options, store = settings) {
+  const snapshot = JSON.stringify(config)
+  return () => (!options.current || options.current()) &&
+    JSON.stringify(store.get().sortie?.lbas?.[map]) === snapshot
 }
 
 async function run(map, config, options, sortie) {
@@ -46,10 +58,6 @@ async function run(map, config, options, sortie) {
       validate(q, fleet, reused)
       plan.verifyGroups(fleet.air, pairs)
       require('./lbas-flow').checkStock(active, fleet.air)
-      if (reused && fleet.ships.some(id => {
-        const ship = poi.getShips()[id]
-        return ship.api_nowhp <= ship.api_maxhp / 2
-      })) throw new Error('缓存舰娘已中破或大破')
     }
     const result = await chain.resolvePlan(q, services, services.planCache(), current, notify)
     if (result.stopped) return stopped
@@ -65,4 +73,4 @@ async function run(map, config, options, sortie) {
   }
 }
 
-module.exports = { run, request, guard }
+module.exports = { run, request, guard, guardQuest, lbasArgs }

@@ -7,13 +7,34 @@ const { log } = require('./log')
 const questData = require('./quest-data')
 const { accountCache, planKey } = require('./quest-plan-cache')
 
+function lbasFor(q, store = settings) {
+  const config = store.get().sortie?.lbas?.[q.map]
+  return config?.enabled ? config : null
+}
+
+// Continuous quests run the same 6-4 / 6-5 / 7-4 LBAS simulation as regular auto sorties:
+// append the BrainOff LBAS flags to the quest's own args so the plan carries `air` and the
+// cache key changes with the map gauge / targets.  `lbas-auto`'s own requests already carry
+// the flags and must not add them twice.
+function withLbasArgs(q, store = settings) {
+  const config = lbasFor(q, store)
+  if (!config?.auto || (q.args || []).includes('--lbas')) return q
+  const lbasPlan = require('./lbas-plan')
+  const def = lbasPlan.spec(q.map)
+  const pairs = lbasPlan.targets(q.map, config, def)
+  const info = require('./poi').getStore('info.maps')?.[q.map.replace('-', '')]
+  return { ...q, args: [...(q.args || []), ...require('./lbas-auto').lbasArgs(q.map, pairs, info)] }
+}
+
 function sortieOptions(q, plan = {}) {
   const [world, map] = q.map.split('-').map(Number)
+  const lbas = lbasFor(q)
   return {
     questChain: true, fleetId: 1, world, mapIndex: map - 1,
     nodes: [], policy: 'perNode',
     tactics: plan.tactics || require('./quest-tactics').fromPlan(q),
     bossStop: { rank: 'off' }, dropTargets: '', repairPerShip: {},
+    ...(lbas ? { lbas, ...(plan.air ? { air: plan.air } : {}) } : {}),
   }
 }
 
@@ -57,6 +78,13 @@ function liveServices({ manual = false } = {}) {
         const master = domain.shipMaster(ships[id].api_ship_id)
         return master && [13, 14].includes(Number(master.api_stype))
       }).length < 3) throw new Error('6-1 方案缺少潜水舰')
+      const lbas = lbasFor(q)
+      if (lbas?.auto) {
+        const lbasPlan = require('./lbas-plan')
+        const pairs = lbasPlan.targets(q.map, lbas, lbasPlan.spec(q.map))
+        if (!Array.isArray(plan.air) || !plan.air.length) throw new Error('方案缺少陆航出击编成')
+        lbasPlan.verifyGroups(plan.air, pairs)
+      }
       if (reused) {
         if (!plan.carrierVersion && plan.ships.some(id =>
           [7, 11, 18].includes(Number(domain.shipMaster(ships[id].api_ship_id)?.api_stype)))) {
@@ -88,6 +116,11 @@ function liveServices({ manual = false } = {}) {
 
 async function resolvePlan(q, services, cache, current, notify) {
   const fail = reason => ({ reason })
+  try {
+    q = withLbasArgs(q)
+  } catch (err) {
+    return fail('陆航配置不可用，跳过 · ' + err.message)
+  }
   const key = planKey(q)
   let plan
   try {

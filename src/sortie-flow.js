@@ -1235,6 +1235,15 @@ async function playNode(deckId, options = {}) {
   const settled = await settleBattle(deckId, options)
   return { ...settled, entry: next.state }
 }
+
+function sortieLbas(options, map, sortie) {
+  // Continuous quests already planned their own map, so their LBAS config travels with the
+  // quest's sortie options rather than the sortie page's selected map.  Resource farming
+  // never uses LBAS.
+  if (options.questChain) return options.lbas?.enabled ? options.lbas : undefined
+  return options.farmStop ? undefined : sortie.lbas?.[map]
+}
+
 /**
  * Run a sortie from 母港 to its end, node by node.
  *
@@ -1260,9 +1269,17 @@ async function runSortie(options = {}) {
   const world = Number(options.world) || Number(sortie.world) || 1
   const mapIndex = Number(options.mapIndex ?? sortie.mapIndex) || 0
   const map = world + '-' + (mapIndex + 1)
-  const lbas = !options.questChain && !options.farmStop && sortie.lbas?.[map]
+  const lbas = sortieLbas(options, map, sortie)
   const run = { ...options, world, mapIndex, lbas }
   if (!lbas?.enabled) return runPreparedSortie(run)
+  if (options.questChain) {
+    // The quest chain has already resolved its fleet, equipment and LBAS aircraft, so
+    // lbas-auto must not re-plan here; just keep the LBAS snapshot fresh until dispatch.
+    const current = require('./lbas-auto').guardQuest(map, lbas, options)
+    if (!current()) return { ok: true, action: 'stopped', nodes: 0 }
+    run.current = current
+    return runPreparedSortie(run)
+  }
   if (options.manual && require('./engine').engine.flowBusy) return { ok: false, reason: '已有操作在执行中' }
   preparingAir = true
   try {
@@ -1773,6 +1790,7 @@ module.exports = {
   FORMATIONS: sortieUi.FORMATIONS,
   isBusy,
   isBattlePath,
+  sortieLbas,
   fleetShips,
   poiFleetShips,
   rememberBattle,
